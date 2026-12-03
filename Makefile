@@ -382,6 +382,23 @@ else ifeq ($(platform), libnx)
     CFLAGS += -std=gnu11
     STATIC_LINKING = 1
 
+# Nintendo Switch 2 (libounce)
+else ifeq ($(platform), libounce)
+	include $(DEVKITPRO)/libounce/switch2_rules
+	TARGET := $(TARGET_NAME)_libretro_$(platform).elf
+	TARGET_NRO := $(TARGET:.elf=.nro)
+
+	fpic := -fPIC
+
+	CFLAGS += -fomit-frame-pointer $(CPPFLAGS)
+	CFLAGS += -DHAVE_LIBNX
+	CFLAGS += -ftree-vectorize
+
+	CXXFLAGS += $(CFLAGS)
+
+	LDFLAGS += -shared
+	LDFLAGS += -Wl,-soname,$(TARGET_NRO)
+
 # Nintendo WiiU
 else ifeq ($(platform), wiiu)
    TARGET := $(TARGET_NAME)_libretro_$(platform).a
@@ -867,6 +884,10 @@ include $(THEOS_MAKE_PATH)/library.mk
 else
 all: $(TARGET)
 
+ifeq ($(platform), libounce)
+all: $(TARGET_NRO)
+endif
+
 $(TARGET): $(OBJECTS)
 ifeq ($(STATIC_LINKING), 1)
 	$(AR) rcs $@ $(OBJECTS)
@@ -881,7 +902,7 @@ clean-objs:
 	rm -rf $(OBJECTS)
 
 clean:
-	rm -f $(OBJECTS) $(TARGET)
+	rm -f $(OBJECTS) $(TARGET) $(TARGET_NRO)
 
 .PHONY: clean
 endif
