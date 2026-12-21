@@ -343,7 +343,10 @@ static void R_AddDynamicLights(void)
    for (word = 0; word < num_words; word++) {
       bits = surf->dlightbits[word];
       while (bits) {
-         int rad_i, minlight_i, local0;
+         int local0;
+#if defined(LMAP_SSE2) || defined(LMAP_NEON)
+         int rad_i, minlight_i;
+#endif
          lnum = (word << 5) + compat_ctz(bits);
          bits &= bits - 1;
 
@@ -378,8 +381,10 @@ static void R_AddDynamicLights(void)
           * scalar code subtracts s*16 from local[0] as floats but the
           * 1/16 lightmap grid means fractional bits are below the
           * comparison granularity.  Cast to int once outside the loop. */
+#if defined(LMAP_SSE2) || defined(LMAP_NEON)
          rad_i      = (int)(rad * 256.0f);
          minlight_i = (int)(minlight * 256.0f);
+#endif
          local0     = (int)local[0];
 
          for (t = 0; t < tmax; t++) {

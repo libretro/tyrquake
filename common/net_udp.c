@@ -121,10 +121,12 @@ int
 UDP_Init(void)
 {
    int i;
+#if !defined(__PS3__) && !defined(VITA)
    int err;
    char buff[MAXHOSTNAMELEN];
-   char *colon;
    struct hostent *local;
+#endif
+   char *colon;
    netadr_t addr;
 
    if (COM_CheckParm("-noudp"))
@@ -135,12 +137,11 @@ UDP_Init(void)
    /* determine my name & address, default to loopback */
    myAddr.ip.l = htonl(INADDR_LOOPBACK);
    myAddr.port = htons(DEFAULTnet_hostport);
-#if defined(__PS3__)
-#elif defined (VITA)
+#if defined(VITA)
    SceNetCtlInfo info;
    sceNetCtlInetGetInfo(SCE_NETCTL_INFO_GET_IP_ADDRESS, &info);
    sceNetInetPton(SCE_NET_AF_INET, info.ip_address, &myAddr.ip.l);
-#else
+#elif !defined(__PS3__)
    err = gethostname(buff, MAXHOSTNAMELEN);
    if (err) {
       Con_Printf("%s: WARNING: gethostname failed (%s)\n", __func__,

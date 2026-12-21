@@ -381,7 +381,7 @@ static void BGM_UpdateStream (void)
 	int	bufferSamples;
 	int	fileSamples;
 	int	fileBytes;
-	byte	raw[16384];
+	union { byte data[16384]; float f; int16_t s; } raw;
 	/* True iff the most recent S_CodecRewindStream succeeded
 	 * and we haven't yet seen a non-empty read from the rewound
 	 * stream. Used to break the rewind-then-immediate-EOF spin
@@ -424,7 +424,7 @@ static void BGM_UpdateStream (void)
 		}
 
 		/* Read */
-		res = S_CodecReadStream(bgmstream, fileBytes, raw);
+		res = S_CodecReadStream(bgmstream, fileBytes, raw.data);
 		if (res < fileBytes)
 		{
 			fileBytes = res;
@@ -437,7 +437,7 @@ static void BGM_UpdateStream (void)
 			S_RawSamples(fileSamples, bgmstream->info.rate,
 							bgmstream->info.width,
 							bgmstream->info.channels,
-							raw, bgmvolume.value);
+							raw.data, bgmvolume.value);
 		}
 		else if (res == 0)	/* EOF */
 		{

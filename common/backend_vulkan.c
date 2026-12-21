@@ -2468,7 +2468,6 @@ backend_vk_create_resources(void)
     VkDescriptorPoolCreateInfo              dp_ci;
     VkDescriptorSetAllocateInfo             ds_alloc;
     VkDescriptorImageInfo                   ds_image_infos[3];
-    VkWriteDescriptorSet                    ds_writes[3];
     /* Phase 4h: overlay render-pass + graphics-pipeline locals.
      * Kept inline rather than factored into a helper so the
      * single-function create-resources structure is preserved;
@@ -4107,7 +4106,6 @@ backend_vk_create_resources(void)
         VkDescriptorSetAllocateInfo   w_set_alloc;
         VkDescriptorImageInfo         w_img_info[3];
         VkDescriptorBufferInfo        w_buf_info;
-        VkWriteDescriptorSet          w_writes[4];
         VkPushConstantRange           w_push_range;
         VkPipelineLayoutCreateInfo    w_pl_ci;
         VkComputePipelineCreateInfo   w_cp_ci;

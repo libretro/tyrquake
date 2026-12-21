@@ -20,6 +20,8 @@
  * OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
  */
 
+#include <retro_posix_source.h>
+
 #include <stdint.h>
 #include <ctype.h>
 #include <string.h>
@@ -207,6 +209,10 @@ char *string_trim_whitespace(char *const s)
  * regular Latin characters - i.e. it will not wrap
  * correctly any text containing so-called 'wide' Unicode
  * characters (e.g. CJK languages, emojis, etc.).
+ * @s and @src must NOT overlap: the copy is performed
+ * with strlcpy(), which has undefined behaviour for
+ * overlapping buffers (and aborts via __chk_fail_overlap
+ * with fortified libc on macOS).
  **/
 size_t word_wrap(
       char *s,         size_t len,
@@ -215,10 +221,12 @@ size_t word_wrap(
 {
    char *last_space    = NULL;
    unsigned counter    = 0;
+   unsigned space_counter = 0;
+   bool space_on_line  = false;
    unsigned lines      = 1;
    const char *src_end = src + src_len;
    char *s_start       = s;
-   size_t _len         = len;
+   size_t text_len     = 0;
 
    /* Prevent buffer overflow */
    if (len < src_len + 1)
@@ -229,54 +237,66 @@ size_t word_wrap(
    if (src_len < (size_t)line_width)
       return strlcpy(s, src, len);
 
+   /* Only whitespace changes; rewound spans already contain their text. */
+   text_len = strlcpy(s, src, len);
+
    while (*src != '\0')
    {
-      unsigned char_len = (unsigned)(utf8skip(src, 1) - src);
+      unsigned char_len = (unsigned char)*src < 0x80
+         ? 1 : (unsigned)(utf8skip(src, 1) - src);
       counter++;
 
       if (*src == ' ')
+      {
          last_space = s; /* Remember the location of the whitespace */
+         space_counter = counter;
+         space_on_line = true;
+      }
       else if (*src == '\n')
       {
          /* If newlines embedded in the input,
           * reset the index */
          lines++;
          counter   = 0;
+         space_on_line = false;
 
          /* Early return if remaining src string
           * length is less than line width */
          if (src_end - src <= line_width)
-         {
-            _len = len - (size_t)(s - s_start);
-            return (size_t)(s - s_start) + strlcpy(s, src, _len);
-         }
+            return text_len;
       }
 
-      while (char_len--)
-         *s++ = *src++;
+      s   += char_len;
+      src += char_len;
 
       if (counter >= (unsigned)line_width)
       {
+         unsigned scanned = counter;
          counter = 0;
 
          if (last_space && (max_lines == 0 || lines < max_lines))
          {
+            const char *restart = src - (s - last_space - 1);
             /* Replace nearest (previous) whitespace
              * with newline character */
             *last_space = '\n';
             lines++;
 
-            src        -= s - last_space - 1;
-            s           = last_space + 1;
+            if (space_on_line)
+               counter = scanned - space_counter;
+            else
+            {
+               /* A saved space may precede an embedded newline. */
+               src = restart;
+               s   = last_space + 1;
+            }
             last_space  = NULL;
+            space_on_line = false;
 
             /* Early return if remaining src string
              * length is less than line width */
-            if (src_end - src < line_width)
-            {
-               _len = len - (size_t)(s - s_start);
-               return (size_t)(s - s_start) + strlcpy(s, src, _len);
-            }
+            if (src_end - restart < line_width)
+               return text_len;
          }
       }
    }
@@ -317,6 +337,10 @@ size_t word_wrap(
  * if @src string contains 'wide' Unicode characters whose
  * on-screen pixel width deviates greatly from the set
  * @wideglyph_width value.
+ * @s and @src must NOT overlap: the copy is performed
+ * with strlcpy(), which has undefined behaviour for
+ * overlapping buffers (and aborts via __chk_fail_overlap
+ * with fortified libc on macOS).
  **/
 size_t word_wrap_wideglyph(char *s, size_t len,
       const char *src, size_t src_len, int line_width,
@@ -327,6 +351,8 @@ size_t word_wrap_wideglyph(char *s, size_t len,
    const char *src_end               = src + src_len;
    char *s_start                     = s;
    unsigned lines                    = 1;
+   unsigned space_counter            = 0;
+   bool space_on_line                = false;
    /* 'line_width' means max numbers of characters per line,
     * but this metric is only meaningful when dealing with
     * 'regular' glyphs that have an on-screen pixel width
@@ -353,35 +379,64 @@ size_t word_wrap_wideglyph(char *s, size_t len,
    int additional_counter_normalized = wideglyph_width - 100;
 
    /* Early return if src string length is less
-    * than line width */
+    * than line width.
+    *
+    * NOTE on the strlcpy clamp: strlcpy returns strlen(src),
+    * which exceeds bytes-actually-written if the destination
+    * was too small (truncation case).  Callers (xmb, ozone,
+    * materialui messagebox helpers) use the returned value as
+    * the length argument to memchr() over the destination
+    * buffer; an inflated return walks memchr past the buffer
+    * end into adjacent stack memory.  Clamp the return to the
+    * true bytes-written count: min(strlen(src), len - 1). */
    if (src_end - src < line_width)
-      return strlcpy(s, src, len);
+   {
+      size_t copied = strlcpy(s, src, len);
+      if (copied >= len)
+         copied = (len > 0) ? len - 1 : 0;
+      return copied;
+   }
 
    while (*src != '\0')
    {
       size_t remaining;
-      unsigned char_len   = (unsigned)(utf8skip(src, 1) - src);
+      unsigned char_len   = (unsigned char)*src < 0x80
+         ? 1 : (unsigned)(utf8skip(src, 1) - src);
       counter_normalized += 100;
 
-      /* Prevent buffer overflow */
-      if (char_len >= len)
+      /* Prevent buffer overflow.  `remaining` is computed from
+       * the original `len` and the current write offset rather
+       * than tracking it via `len -= char_len` -- the rewinds
+       * at lastspace/lastwideglyph below move `s` backwards
+       * without a matching `len += ...`, which would otherwise
+       * desync the two and break the buffer-space accounting
+       * for the early-return strlcpys. */
+      remaining = len - (size_t)(s - s_start);
+      if (char_len >= remaining)
          break;
 
       if (*src == ' ')
-         lastspace          = s; /* Remember the location of the whitespace */
+      {
+         lastspace     = s;
+         space_counter = counter_normalized;
+         space_on_line = true;
+      }
       else if (*src == '\n')
       {
          /* If newlines embedded in the input,
           * reset the index */
          lines++;
          counter_normalized = 0;
+         space_on_line      = false;
 
          /* Early return if remaining src string
           * length is less than line width */
          if (src_end - src <= line_width)
          {
-            remaining = len - (size_t)(s - s_start);
-            return (size_t)(s - s_start) + strlcpy(s, src, remaining);
+            size_t copied = strlcpy(s, src, remaining);
+            if (copied >= remaining)
+               copied = (remaining > 0) ? remaining - 1 : 0;
+            return (size_t)(s - s_start) + copied;
          }
       }
       else if (char_len >= 3)
@@ -392,17 +447,49 @@ size_t word_wrap_wideglyph(char *s, size_t len,
          counter_normalized += additional_counter_normalized;
       }
 
-      len -= char_len;
+      /* A break before this glyph need not copy and decode it twice. */
+      if (lastwideglyph == s && char_len >= 3
+            && counter_normalized >= (unsigned)line_width_normalized
+            && (max_lines == 0 || lines < max_lines)
+            && (unsigned)wideglyph_width < (unsigned)line_width_normalized
+            && char_len + 1 < remaining)
+      {
+         *s++ = '\n';
+         lines++;
+         if (src_end - src <= line_width)
+         {
+            size_t copied;
+            remaining--;
+            copied = strlcpy(s, src, remaining);
+            if (copied >= remaining)
+               copied = remaining - 1;
+            return (size_t)(s - s_start) + copied;
+         }
+         lastwideglyph       = s;
+         counter_normalized = (unsigned)wideglyph_width;
+         space_on_line      = false;
+         memcpy(s, src, char_len);
+         s   += char_len;
+         src += char_len;
+         continue;
+      }
+
       while (char_len--)
          *s++ = *src++;
 
       if (counter_normalized >= (unsigned)line_width_normalized)
       {
+         unsigned scanned = counter_normalized;
+         bool carry_space = space_on_line;
          counter_normalized = 0;
+         space_on_line      = false;
 
          if (max_lines != 0 && lines >= max_lines)
             continue;
-         else if (lastwideglyph 
+         /* Not before a glyph that starts its line: one wider than
+          * the line would be put on a line of its own for ever */
+         else if (lastwideglyph
+              && lastwideglyph != s_start && lastwideglyph[-1] != '\n'
               && (!lastspace || lastwideglyph > lastspace))
          {
             /* Insert newline character */
@@ -411,13 +498,19 @@ size_t word_wrap_wideglyph(char *s, size_t len,
             src           -= s - lastwideglyph;
             s              = lastwideglyph + 1;
             lastwideglyph  = NULL;
+            /* A space before it is on the line ended here */
+            lastspace      = NULL;
 
             /* Early return if remaining src string
              * length is less than line width */
             if (src_end - src <= line_width)
             {
+               size_t copied;
                remaining = len - (size_t)(s - s_start);
-               return (size_t)(s - s_start) + strlcpy(s, src, remaining);
+               copied    = strlcpy(s, src, remaining);
+               if (copied >= remaining)
+                  copied = (remaining > 0) ? remaining - 1 : 0;
+               return (size_t)(s - s_start) + copied;
             }
          }
          else if (lastspace)
@@ -426,6 +519,14 @@ size_t word_wrap_wideglyph(char *s, size_t len,
              * with newline character */
             *lastspace = '\n';
             lines++;
+            /* The tail after this space has already been measured. */
+            if (carry_space
+                  && src_end - (src - (s - lastspace - 1)) >= line_width)
+            {
+               counter_normalized = scanned - space_counter;
+               lastspace = NULL;
+               continue;
+            }
             src       -= s - lastspace - 1;
             s          = lastspace + 1;
             lastspace  = NULL;
@@ -434,8 +535,12 @@ size_t word_wrap_wideglyph(char *s, size_t len,
              * length is less than line width */
             if (src_end - src < line_width)
             {
+               size_t copied;
                remaining = len - (size_t)(s - s_start);
-               return (size_t)(s - s_start) + strlcpy(s, src, remaining);
+               copied    = strlcpy(s, src, remaining);
+               if (copied >= remaining)
+                  copied = (remaining > 0) ? remaining - 1 : 0;
+               return (size_t)(s - s_start) + copied;
             }
          }
       }
@@ -443,6 +548,59 @@ size_t word_wrap_wideglyph(char *s, size_t len,
 
    *s = '\0';
    return (size_t)(s - s_start);
+}
+
+size_t word_wrap_offset(const char *src, size_t at,
+      const char *wrapped, size_t wrapped_len)
+{
+   const char *end = wrapped + wrapped_len;
+   const char *z   = NULL; /* the next '\0' of the wrap, or its end */
+   const char *nl  = NULL; /* the next '\n' */
+   size_t      i   = 0;
+   size_t      d   = 0;
+   while (i < at && d < wrapped_len)
+   {
+      size_t r;
+      char   c;
+      /* Up to its next line end the wrap is the source byte for byte,
+       * so that much is compared as one run */
+      if (!z || z < wrapped + d)
+         if (!(z = (const char*)memchr(wrapped + d, '\0', wrapped_len - d)))
+            z = end;
+      if (!nl || nl < wrapped + d)
+         if (!(nl = (const char*)memchr(wrapped + d, '\n', wrapped_len - d)))
+            nl = end;
+      r = (size_t)((nl < z ? nl : z) - (wrapped + d));
+      if (r > at - i)
+         r = at - i;
+      if (r)
+      {
+         if (memcmp(wrapped + d, src + i, r))
+         {
+            /* The wrap holds a byte the source does not: stop there */
+            while (wrapped[d] == src[i])
+            {
+               i++;
+               d++;
+            }
+            break;
+         }
+         i += r;
+         d += r;
+         continue;
+      }
+      /* A line end: one the wrap made of a space or kept, or one it put
+       * before a wide glyph, which takes no byte of src */
+      c = src[i];
+      if (c == wrapped[d] || c == ' ' || c == '\n')
+         i++;
+      d++;
+   }
+   /* At a glyph a line end was put before: the glyph, not the end */
+   if (i == at && src[i] != ' ' && src[i] != '\n')
+      while (d < wrapped_len && (wrapped[d] == '\0' || wrapped[d] == '\n'))
+         d++;
+   return d;
 }
 
 /**
@@ -495,9 +653,15 @@ char* string_tokenize(char **str, const char *delim)
    if (!(token = (char *)malloc((_len + 1) * sizeof(char))))
       return NULL;
 
-   /* Copy token */
+   /* Copy token.  strlcpy already NUL-terminates within the
+    * `_len + 1` byte limit -- _len is bounded above by
+    * strlen(str_ptr) (computed at lines 489-492), so the
+    * terminator lands exactly at token[_len] without needing
+    * a separate write here.  The redundant token[_len] = '\0'
+    * also tripped -Wstringop-overflow under some gcc
+    * configurations (the analyser couldn't constrain _len
+    * relative to the malloc'd size). */
    strlcpy(token, str_ptr, (_len + 1) * sizeof(char));
-   token[_len] = '\0';
    /* Update input string pointer */
    *str = delim_ptr ? delim_ptr + delim_len : NULL;
    return token;
@@ -604,6 +768,49 @@ unsigned string_hex_to_unsigned(const char *str)
    return (unsigned)strtoul(hex_str, NULL, 16);
 }
 
+static int string_hexval(char c)
+{
+   if (c >= '0' && c <= '9')
+      return c - '0';
+   if (c >= 'a' && c <= 'f')
+      return c - 'a' + 10;
+   if (c >= 'A' && c <= 'F')
+      return c - 'A' + 10;
+   return -1;
+}
+
+/* Both digits are read before anything is written, so s == src
+ * (in place) is safe. */
+int string_percent_decode(char *s, size_t len, const char *src)
+{
+   size_t _len = 0;
+   if (!s || !len || !src)
+      return -1;
+   while (*src)
+   {
+      char c = *src;
+      if (c == '%')
+      {
+         int hi = string_hexval(src[1]);
+         int lo = (hi >= 0) ? string_hexval(src[2]) : -1;
+         if (lo >= 0)
+         {
+            c    = (char)((hi << 4) | lo);
+            src += 2;
+         }
+      }
+      if (_len + 1 >= len)
+      {
+         s[_len] = '\0';
+         return -1;
+      }
+      s[_len++] = c;
+      src++;
+   }
+   s[_len] = '\0';
+   return (int)_len;
+}
+
 /**
  * string_count_occurrences_single_character:
  *
@@ -681,6 +888,51 @@ size_t string_remove_all_whitespace(char *s, const char *str)
 }
 
 /**
+ * strlcpy_append:
+ *
+ * See header (libretro-common/include/string/stdstring.h) for the
+ * full contract.  Bound-checked append; advances *pos by
+ * strlen(@src) on success, returns -1 on truncation.
+ *
+ * Truncation is signalled when *pos >= len already, or when
+ * strlcpy returns a value >= the remaining capacity.  In either
+ * case the destination is left NUL-terminated (strlcpy guarantees
+ * this when its size argument is non-zero) and *pos is clamped to
+ * len - 1 so subsequent calls in a chain become no-ops that also
+ * return -1.
+ **/
+int strlcpy_append(char *s, size_t len, size_t *pos, const char *src)
+{
+   size_t remaining;
+   size_t n;
+
+   if (!s || !pos || !src || len == 0)
+      return -1;
+
+   if (*pos >= len)
+   {
+      /* Already saturated; clamp and report truncation. */
+      *pos = len - 1;
+      return -1;
+   }
+
+   remaining = len - *pos;
+   n         = strlcpy(s + *pos, src, remaining);
+
+   if (n >= remaining)
+   {
+      /* strlcpy truncated.  s + len - 1 is NUL-terminated by
+       * strlcpy's contract.  Clamp *pos so subsequent appends
+       * short-circuit. */
+      *pos = len - 1;
+      return -1;
+   }
+
+   *pos += n;
+   return 0;
+}
+
+/**
  * Retrieve the last occurrence of the given character in a string.
  */
 int string_index_last_occurance(const char *str, char c)
@@ -719,4 +971,108 @@ void string_copy_only_ascii(char *s, const char *str)
       if (*str > 0x1F && *str < 0x7F)
          *s++ = *str;
    *s = '\0';
+}
+
+/**
+ * string_ext_list_find:
+ *
+ * Checks whether a single extension token already exists
+ * in a '|'-delimited string. Exact token matching only.
+ **/
+bool string_ext_list_find(const char *delim_str, size_t delim_len,
+      const char *ext, size_t ext_len)
+{
+   const char *p   = delim_str;
+   const char *end = delim_str + delim_len;
+
+   /* Search for possible starts instead of visiting every delimiter.
+    * An empty token starts at a leading or repeated separator. */
+   if (ext_len > delim_len)
+      return false;
+   while (p < end)
+   {
+      p = (const char*)memchr(p, ext_len ? *ext : '|', end - p);
+      if (!p || (size_t)(end - p) < ext_len)
+         return false;
+      if ((p == delim_str || p[-1] == '|')
+            && (p + ext_len == end || p[ext_len] == '|')
+            && (!ext_len || !memcmp(p, ext, ext_len)))
+         return !ext_len || !memchr(ext, '|', ext_len);
+      p++;
+   }
+   return false;
+}
+
+/**
+ * string_has_token:
+ *
+ * Every occurrence is tried, so a longer token earlier in the list
+ * that starts with @token does not hide @token itself.
+ **/
+bool string_has_token(const char *list, char delim, const char *token)
+{
+   size_t tok_len;
+   const char *pos;
+
+   if (!list || !token || !*token)
+      return false;
+
+   tok_len = strlen(token);
+   for (pos = list; (pos = strstr(pos, token)); pos += tok_len)
+   {
+      if (     (pos == list || pos[-1] == delim)
+            && (pos[tok_len] == delim || pos[tok_len] == '\0'))
+         return true;
+   }
+
+   return false;
+}
+
+/**
+ * string_ext_list_append_dedup:
+ *
+ * Appends a single extension to a '|'-delimited destination buffer,
+ * but only if that extension is not already present.
+ **/
+void string_ext_list_append_dedup(char *dst, size_t *dst_len,
+      size_t dst_size, const char *ext, size_t ext_len)
+{
+   if (ext_len == 0)
+      return;
+   if (string_ext_list_find(dst, *dst_len, ext, ext_len))
+      return;
+   if (*dst_len + 1 + ext_len + 1 > dst_size)
+      return;
+
+   if (*dst_len > 0)
+      dst[(*dst_len)++] = '|';
+
+   memcpy(dst + *dst_len, ext, ext_len);
+   *dst_len += ext_len;
+   dst[*dst_len] = '\0';
+}
+
+/**
+ * string_ext_list_merge_dedup:
+ *
+ * Splits a '|'-delimited source string and appends each unique
+ * extension to the destination buffer via string_ext_list_append_dedup.
+ **/
+void string_ext_list_merge_dedup(char *dst, size_t *dst_len,
+      size_t dst_size, const char *src)
+{
+   const char *p;
+   if (!src)
+      return;
+
+   for (p = src; *p; )
+   {
+      const char *start = p;
+      while (*p && *p != '|')
+         p++;
+      if (p != start)
+         string_ext_list_append_dedup(dst, dst_len, dst_size, start, p - start);
+      if (*p)
+         p++;
+   }
 }

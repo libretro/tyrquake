@@ -2,7 +2,7 @@ DEBUG=0
 FRONTEND_SUPPORTS_RGB565=1
 TARGET_NAME=tyrquake
 STATIC_LINKING=0
-GIT_VERSION := " $(shell git rev-parse --short HEAD || echo unknown)"
+GIT_VERSION := " $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 ifneq ($(GIT_VERSION)," unknown")
 	CFLAGS += -DGIT_VERSION=\"$(GIT_VERSION)\"
 endif
@@ -20,9 +20,6 @@ USE_CODEC_UMX=0
 
 # which library to use for mp3 decoding: mad or mpg123
 MP3LIB=mad
-# ogg decoding uses the vendored fixed-point Tremor (libvorbisidec) decoder
-# under deps/tremor for deterministic int16 PCM
-VORBISLIB=tremor
 
 ifeq ($(platform),)
 platform = unix
@@ -184,7 +181,7 @@ else ifneq (,$(filter $(platform), ps3 psl1ght))
 	CC = $(PS3DEV)/ppu/bin/ppu-$(COMMONLV)gcc$(EXE_EXT)
 	AR = $(PS3DEV)/ppu/bin/ppu-$(COMMONLV)ar$(EXE_EXT)
 	ifeq ($(platform), psl1ght)
-		CFLAGS += -D__PSL1GHT__ -I$(PS3DEV)/ppu/include
+		CFLAGS += -D__PSL1GHT__ -DHAVE_SOCKET_LEGACY -I$(PS3DEV)/ppu/include
 	endif
 
 # PSP1
@@ -753,9 +750,6 @@ ifneq ($(DEBUG), 1)
 $(CORE_DIR)/common/snd_mix.o: CFLAGS += -O3
 $(CORE_DIR)/common/r_alias.o: CFLAGS += -O3
 endif
-ifneq ($(VORBISLIB),tremor)
-$(error Invalid VORBISLIB setting (only 'tremor' is supported; the float libvorbis decoder was removed))
-endif
 ifneq ($(MP3LIB),mpg123)
 ifneq ($(MP3LIB),mad)
 $(error Invalid MP3LIB setting)
@@ -768,13 +762,6 @@ endif
 ifeq ($(MP3LIB),mpg123)
 mp3_obj=snd_mpg123.o
 lib_mp3dec=-lmpg123
-endif
-ifeq ($(VORBISLIB),tremor)
-# Vendored fixed-point Tremor (deps/tremor) is compiled directly into the
-# core via Makefile.common; only the -DVORBIS_USE_TREMOR define is needed
-# here and no system Vorbis library is linked.
-cpp_vorbisdec=-DVORBIS_USE_TREMOR
-lib_vorbisdec=
 endif
 
 CODECLIBS  :=
@@ -795,8 +782,7 @@ CFLAGS+= $(shell pkg-config --cflags opusfile)
 CODECLIBS+= $(shell pkg-config --libs   opusfile)
 endif
 ifeq ($(USE_CODEC_VORBIS),1)
-CFLAGS+= -DUSE_CODEC_VORBIS $(cpp_vorbisdec)
-CODECLIBS+= $(lib_vorbisdec)
+CFLAGS+= -DUSE_CODEC_VORBIS
 endif
 ifeq ($(USE_CODEC_MP3),1)
 CFLAGS+= -DUSE_CODEC_MP3

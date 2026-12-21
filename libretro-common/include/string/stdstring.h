@@ -203,6 +203,10 @@ char *string_trim_whitespace(char *const s);
  * regular Latin characters - i.e. it will not wrap
  * correctly any text containing so-called 'wide' Unicode
  * characters (e.g. CJK languages, emojis, etc.).
+ * @dst and @src must NOT overlap: the copy is performed
+ * with strlcpy(), which has undefined behaviour for
+ * overlapping buffers (and aborts via __chk_fail_overlap
+ * with fortified libc on macOS).
  **/
 size_t word_wrap(char *dst, size_t dst_size, const char *src, size_t src_len,
       int line_width, int wideglyph_width, unsigned max_lines);
@@ -240,12 +244,35 @@ size_t word_wrap(char *dst, size_t dst_size, const char *src, size_t src_len,
  * if @src string contains 'wide' Unicode characters whose
  * on-screen pixel width deviates greatly from the set
  * @wideglyph_width value.
+ * @dst and @src must NOT overlap: the copy is performed
+ * with strlcpy(), which has undefined behaviour for
+ * overlapping buffers (and aborts via __chk_fail_overlap
+ * with fortified libc on macOS).
  **/
 size_t word_wrap_wideglyph(
       char *dst, size_t dst_size,
       const char *src, size_t src_len,
       int line_width, int wideglyph_width,
       unsigned max_lines);
+
+/**
+ * word_wrap_offset:
+ * @src                : the string that was wrapped.
+ * @at                 : a byte offset into @src.
+ * @wrapped            : @src as word_wrap() or word_wrap_wideglyph()
+ *                       wrapped it; its line ends may since have been
+ *                       made '\0'.
+ * @wrapped_len        : the length the wrap returned.
+ *
+ * A wrap only turns whitespace into line ends and adds line ends
+ * before wide glyphs, so where a byte of @src landed can be read off
+ * the wrapped text, without wrapping a copy of @src up to it.
+ *
+ * Returns: the offset into @wrapped of @src's byte @at, or
+ * @wrapped_len when @at lies past what the wrap holds.
+ **/
+size_t word_wrap_offset(const char *src, size_t at,
+      const char *wrapped, size_t wrapped_len);
 
 /**
  * string_tokenize:
@@ -306,6 +333,16 @@ void string_replace_all_chars(char *str, char find, char replace);
 unsigned string_to_unsigned(const char *str);
 
 /**
+ * string_percent_decode:
+ *
+ * Decode %XX escapes from @src into @s.  A '%' not followed by two
+ * hex digits is copied as is; '+' is left alone.  @s may equal @src.
+ * Returns the decoded length, or -1 when @s is too small (@s holds
+ * the truncated, terminated prefix).
+ **/
+int string_percent_decode(char *s, size_t len, const char *src);
+
+/**
  * string_hex_to_unsigned:
  * @str                : input string (must be non-NULL, otherwise UB)
  *
@@ -355,6 +392,38 @@ void string_replace_multi_space_with_single_space(char *str);
  **/
 size_t string_remove_all_whitespace(char *str_trimmed, const char *str);
 
+/**
+ * strlcpy_append:
+ * @s                  : destination buffer
+ * @len                : total size of @s, including space for the NUL
+ * @pos                : in-out cursor.  On entry, the offset within
+ *                       @s where @src should be appended; on
+ *                       successful return advanced past the appended
+ *                       bytes.  On truncation clamped to @len - 1 so
+ *                       subsequent calls in a chain short-circuit.
+ * @src                : NUL-terminated source string to append
+ *
+ * Bound-checked replacement for the unsafe pattern
+ *
+ *     *pos += strlcpy(@s + *pos, @src, @len - *pos);
+ *
+ * which is widely used to build strings piece-by-piece but is
+ * NOT self-bounding -- strlcpy returns strlen(@src) regardless
+ * of how much was actually written, so on truncation *pos
+ * overshoots @len and the next @len - *pos subtraction underflows
+ * size_t, corrupting subsequent appends.
+ *
+ * On success returns 0 and advances *pos by strlen(@src).  On
+ * truncation (the appended bytes plus a NUL would exceed @len)
+ * returns -1, leaves @s NUL-terminated at @len - 1, and clamps
+ * *pos to @len - 1 so a chain of strlcpy_append calls can
+ * short-circuit cleanly -- the caller need only check the bitwise
+ * OR of the chain's results once at the end.
+ *
+ * @return 0 on success, -1 on truncation or invalid arguments
+ **/
+int strlcpy_append(char *s, size_t len, size_t *pos, const char *src);
+
 /* Retrieve the last occurance of the given character in a string. */
 int string_index_last_occurance(const char *str, char c);
 
@@ -378,6 +447,62 @@ int string_find_index_substring_string(const char *str, const char *substr);
  * Strips non-ASCII characters from a string.
  **/
 void string_copy_only_ascii(char *str_stripped, const char *str);
+
+/**
+ * string_ext_list_find:
+ * @delim_str : '|'-delimited extension string (e.g. "bin|iso|cue")
+ * @delim_len : length of @delim_str
+ * @ext       : single extension token to look for
+ * @ext_len   : length of @ext
+ *
+ * Checks whether @ext exists as an exact token inside @delim_str.
+ * "bi" will not match "bin".
+ *
+ * Returns: true if found, false otherwise.
+ **/
+bool string_ext_list_find(const char *delim_str, size_t delim_len,
+      const char *ext, size_t ext_len);
+
+/**
+ * string_has_token:
+ * @list  : NUL-terminated list of tokens separated by @delim, such as
+ *          a GL, EGL, GLX or WGL extension string
+ * @delim : the separator, e.g. ' '
+ * @token : the token to look for; must not contain @delim
+ *
+ * Checks whether @token is one whole token of @list, searched in
+ * place. "EGL_KHR_image" will not match "EGL_KHR_image_base".
+ *
+ * Returns: true if found, false otherwise or if either is NULL/empty.
+ **/
+bool string_has_token(const char *list, char delim, const char *token);
+
+/**
+ * string_ext_list_append_dedup:
+ * @dst      : destination '|'-delimited string being built
+ * @dst_len  : pointer to current length of content in @dst (updated in place)
+ * @dst_size : total buffer capacity of @dst
+ * @ext      : a single extension token (no '|') to append if not duplicate
+ * @ext_len  : length of @ext
+ *
+ * Appends a single extension to @dst with a '|' separator,
+ * but only if @ext is not already present in @dst.
+ **/
+void string_ext_list_append_dedup(char *dst, size_t *dst_len,
+      size_t dst_size, const char *ext, size_t ext_len);
+
+/**
+ * string_ext_list_merge_dedup:
+ * @dst      : destination '|'-delimited string being built
+ * @dst_len  : pointer to current length of content in @dst (updated in place)
+ * @dst_size : total buffer capacity of @dst
+ * @src      : source '|'-delimited extension string (may contain many tokens)
+ *
+ * Splits @src on '|' and appends each unique extension to @dst.
+ * Extensions already present in @dst are skipped.
+ **/
+void string_ext_list_merge_dedup(char *dst, size_t *dst_len,
+      size_t dst_size, const char *src);
 
 extern const unsigned char lr_char_props[256];
 
