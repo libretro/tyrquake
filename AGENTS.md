@@ -51,6 +51,13 @@ The draw path is everything `retro_run` reaches while a level plays.
   `hw_d3d12.c` only carry it out. A feature goes into the shared file
   and the `hw_pipe_desc` table, so that every device gets it; a device
   file holds no game knowledge.
+- **Motion vectors: depth for what stands still, a second draw for
+  what moved.** The depth pass gives every pixel the camera's motion.
+  An entity whose transform changed since the last view (`motion_id`
+  on its `entity_t`) is drawn again into the motion image with
+  `hw_draw_t.motion`; anything that draws a moving, depth-writing
+  entity goes through `hw_motion_consts`. `HL_SHOW_MOTION=8` with
+  `tools/headless.c --upscale` writes the motion image to look at.
 - **Entities arrive projected.** Alias models, sprites, particles and
   shadows come out of the software front end in screen space; the world
   is drawn from the level's static vertex buffer. Keep it that way: it

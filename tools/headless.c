@@ -11,7 +11,7 @@
  * what the core hands it.
  *
  *   cc -o headless tools/headless.c -Ilibretro-common/include \
- *      -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL
+ *      -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL -lm
  *   headless tyrquake_libretro.so id1/pak0.pak --frames 600 --dump 300 \
  *      --vulkan --validate --opt tyrquake_renderer=vulkan \
  *      --opt tyrquake_compute_rendering=disabled
@@ -32,6 +32,7 @@
  * touches each frame's depth and motion vectors a frame late.  A
  * renderer that destroys its targets on the change fails validation.
  */
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -410,6 +411,11 @@ static void vk_readback(unsigned w, unsigned h)
    int bgr = (vk_img.create_info.format == VK_FORMAT_B8G8R8A8_UNORM
            || vk_img.create_info.format == VK_FORMAT_B8G8R8A8_SRGB);
    int need = should_dump() || 1;
+   VkImageLayout layout = vk_img.image_layout;
+   /* HL_SHOW_MOTION=S: the frames written are the motion vectors handed
+    * to the upscaler, S grey levels to the pixel around mid grey, x in
+    * red and y in green. */
+   int show_mv = getenv("HL_SHOW_MOTION") && up_have_cur && up_cur_frame == frame_no;
 
    /* HL_STUCK_SYNC: the frame is neither read nor waited for, and the
     * sync index stands still. */
@@ -417,6 +423,12 @@ static void vk_readback(unsigned w, unsigned h)
    {
       vk_nsems = 0;
       return;
+   }
+
+   if (show_mv)
+   {
+      image  = (VkImage)(uintptr_t)up_cur.motion_vectors.image;
+      layout = (VkImageLayout)up_cur.motion_vectors.state;
    }
 
    memset(&cai, 0, sizeof(cai));
@@ -465,7 +477,7 @@ static void vk_readback(unsigned w, unsigned h)
    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
    b.srcAccessMask = 0;
    b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-   b.oldLayout = vk_img.image_layout;
+   b.oldLayout = layout;
    b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
    b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
    b.image = image;
@@ -484,7 +496,7 @@ static void vk_readback(unsigned w, unsigned h)
    b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
    b.dstAccessMask = 0;
    b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-   b.newLayout = vk_img.image_layout;
+   b.newLayout = layout;
    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
          VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
    vkEndCommandBuffer(cb);
@@ -512,7 +524,27 @@ static void vk_readback(unsigned w, unsigned h)
       vkMapMemory(vk_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
       s = (const uint8_t *)p;
       rgb = (uint8_t *)malloc(n * 3);
-      for (k = 0; k < n; k++)
+      for (k = 0; show_mv && k < n; k++)
+      {
+         /* R16G16_SFLOAT, a fraction of the image's size */
+         float scale = (float)atof(getenv("HL_SHOW_MOTION"));
+         int c;
+         for (c = 0; c < 2; c++)
+         {
+            unsigned hf = s[k * 4 + c * 2] | (s[k * 4 + c * 2 + 1] << 8);
+            int e = (int)((hf >> 10) & 31);
+            float m = (float)(hf & 1023) / 1024.0f;
+            float v = e ? (1.0f + m) * (float)pow(2.0, e - 15)
+                        : m * (float)pow(2.0, -14);
+            float g;
+            if (hf & 0x8000)
+               v = -v;
+            g = 128.0f + v * (c ? (float)h : (float)w) * scale;
+            rgb[k * 3 + c] = (uint8_t)(g < 0.0f ? 0 : g > 255.0f ? 255 : g);
+         }
+         rgb[k * 3 + 2] = 128;
+      }
+      for (k = 0; !show_mv && k < n; k++)
       {
          rgb[k * 3 + 0] = s[k * 4 + (bgr ? 2 : 0)];
          rgb[k * 3 + 1] = s[k * 4 + 1];

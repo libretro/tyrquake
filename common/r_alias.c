@@ -101,6 +101,10 @@ float r_avertexnormals[NUMVERTEXNORMALS][3] = {
 #include "anorms.h"
 };
 
+void hw_render_alias_entity(const entity_t *e, const float *forward,
+                            const float *right, const float *up,
+                            const float *origin, int fixed_to_view);
+
 static void R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr,
 				  int trivial_accept);
 static void R_AliasTransformVector(const vec3_t in, vec3_t out);
@@ -1266,6 +1270,9 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
+   if (g_rhi_hw_raster)
+      hw_render_alias_entity(e, alias_forward, alias_right, alias_up,
+                             r_entorigin, e == &cl.viewent);
    R_AliasSetupLighting(plighting, e->origin);
    R_AliasSetupFrame(e, pahdr);
 

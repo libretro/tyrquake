@@ -30,6 +30,9 @@
 #include "shaders/generated/dxil/hw_flat_fs.h"
 #include "shaders/generated/dxil/hw_mv_vs.h"
 #include "shaders/generated/dxil/hw_mv_fs.h"
+#include "shaders/generated/dxil/hw_motion_vs.h"
+#include "shaders/generated/dxil/hw_motion_screen_vs.h"
+#include "shaders/generated/dxil/hw_motion_fs.h"
 
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
@@ -81,6 +84,7 @@ static qboolean            d12_v2;
 
 static ID3D12RootSignature *d12_rootsig;
 static ID3D12PipelineState *d12_pso[HW_PIPE_COUNT], *d12_mv_pso;
+static ID3D12PipelineState *d12_motion_pso[HW_VS_COUNT];   /* entities that moved */
 static ID3D12DescriptorHeap *d12_srv_heap, *d12_sampler_heap, *d12_rtv_heap, *d12_dsv_heap;
 static UINT                d12_srv_size, d12_rtv_size, d12_dsv_size, d12_sampler_size;
 static ID3D12Fence        *d12_fence;
@@ -710,6 +714,47 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 4,
                 d12_gpu(d12_sampler_heap, d12_sampler_size, 0));
         ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+
+        /* Entities that moved, over what the depth pass wrote. */
+        cur_pipe = -1;
+        cur_vb   = -2;
+        for (i = 0; i < num_draws; i++)
+        {
+            const hw_draw_t *d = &draws[i];
+            int vs = hw_pipe_desc[d->pipe].vs;
+
+            if (d->motion == HW_NO_MOTION || d->motion >= num_consts)
+                continue;
+            if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d12_vbs[d->vb]))
+                continue;
+            if (cur_pipe < 0)
+                ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[1]);
+            if (vs != cur_pipe)
+            {
+                ID3D12GraphicsCommandList_SetPipelineState(l, d12_motion_pso[vs]);
+                cur_pipe = vs;
+            }
+            if (d->vb != cur_vb)
+            {
+                if (d->vb == HW_VB_STREAM)
+                {
+                    vbv.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(s->verts);
+                    vbv.SizeInBytes    = (num_verts ? num_verts : 1) * (UINT)sizeof(hw_vertex_t);
+                }
+                else
+                {
+                    vbv.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(d12_vbs[d->vb]);
+                    vbv.SizeInBytes    = d12_vb_bytes[d->vb];
+                }
+                vbv.StrideInBytes = sizeof(hw_vertex_t);
+                ID3D12GraphicsCommandList_IASetVertexBuffers(l, 0, 1, &vbv);
+                cur_vb = d->vb;
+            }
+            ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
+                    ID3D12Resource_GetGPUVirtualAddress(s->consts)
+                    + (UINT64)d->motion * D12_CB_STRIDE);
+            ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, 1, d->first, 0, 0);
+        }
         d12_transition(s->mv, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
@@ -784,6 +829,8 @@ static void d12_resources_destroy(void)
     for (i = 0; i < HW_PIPE_COUNT; i++)
         D12_RELEASE(d12_pso[i]);
     D12_RELEASE(d12_mv_pso);
+    for (i = 0; i < HW_VS_COUNT; i++)
+        D12_RELEASE(d12_motion_pso[i]);
     D12_RELEASE(d12_rootsig);
     D12_RELEASE(d12_srv_heap);
     D12_RELEASE(d12_sampler_heap);
@@ -861,7 +908,7 @@ static qboolean d12_rootsig_create(void)
 static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
                                          const void *fs, size_t fs_len,
                                          const hw_pipe_desc_t *p, DXGI_FORMAT rt,
-                                         qboolean vertex_input)
+                                         qboolean vertex_input, qboolean depth_target)
 {
     static const D3D12_INPUT_ELEMENT_DESC elems[4] = {
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -905,8 +952,9 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     {
         d.InputLayout.pInputElementDescs = elems;
         d.InputLayout.NumElements        = 4;
-        d.DSVFormat                      = DXGI_FORMAT_D32_FLOAT;
     }
+    if (depth_target)
+        d.DSVFormat = DXGI_FORMAT_D32_FLOAT;
     d.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     d.NumRenderTargets      = 1;
     d.RTVFormats[0]         = rt;
@@ -918,6 +966,7 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
 static qboolean d12_resources_create(void)
 {
     static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0 };
+    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 0, 1 };
     const void *vs[HW_VS_COUNT], *fs[HW_FS_COUNT];
     size_t vs_len[HW_VS_COUNT], fs_len[HW_FS_COUNT];
     D3D12_SAMPLER_DESC sd;
@@ -957,13 +1006,22 @@ static qboolean d12_resources_create(void)
     {
         const hw_pipe_desc_t *p = &hw_pipe_desc[i];
         d12_pso[i] = d12_pipeline(vs[p->vs], vs_len[p->vs], fs[p->fs], fs_len[p->fs], p,
-                                  DXGI_FORMAT_R8G8B8A8_UNORM, true);
+                                  DXGI_FORMAT_R8G8B8A8_UNORM, true, true);
         if (!d12_pso[i])
             return false;
     }
     d12_mv_pso = d12_pipeline(dxil_hw_mv_vs, sizeof(dxil_hw_mv_vs), dxil_hw_mv_fs,
-                              sizeof(dxil_hw_mv_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, false);
+                              sizeof(dxil_hw_mv_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, false,
+                              false);
     if (!d12_mv_pso)
+        return false;
+    d12_motion_pso[HW_VS_WORLD]  = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
+            dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc,
+            DXGI_FORMAT_R16G16_FLOAT, true, false);
+    d12_motion_pso[HW_VS_SCREEN] = d12_pipeline(dxil_hw_motion_screen_vs,
+            sizeof(dxil_hw_motion_screen_vs), dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs),
+            &motion_desc, DXGI_FORMAT_R16G16_FLOAT, true, false);
+    if (!d12_motion_pso[HW_VS_WORLD] || !d12_motion_pso[HW_VS_SCREEN])
         return false;
 
     if (FAILED(ID3D12Device_CreateFence(d12_dev, 0, D3D12_FENCE_FLAG_NONE, &d12_iid_fence,

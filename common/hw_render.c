@@ -134,6 +134,12 @@ static float        hw_viewproj[16];
 static float        hw_viewproj_still[16];
 static float        hw_prev_viewproj[16];
 static qboolean     hw_prev_valid;
+static float        hw_reproject[16];  /* unjittered clip space to last frame's */
+static qboolean     hw_reproject_ok;
+static unsigned     hw_view_count;
+static unsigned     hw_draw_motion = HW_NO_MOTION;   /* stamped on new draws */
+static unsigned     hw_alias_motion = HW_NO_MOTION;  /* of the alias model in hand */
+static void         hw_motion_forget(void);
 static vec3_t       hw_modelorg;
 
 /* Translucent liquid, drawn after everything opaque. */
@@ -262,6 +268,7 @@ static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
         d = &hw_draws[hw_num_draws - 1];
         if (   d->pipe == pipe && d->vb == vb && d->tex0 == tex0
             && d->tex1 == tex1 && d->consts == consts && d->flags == flags
+            && d->motion == hw_draw_motion
             && d->first + d->count == first)
         {
             d->count += count;
@@ -274,6 +281,7 @@ static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
     d->first  = first;
     d->count  = count;
     d->consts = (unsigned short)consts;
+    d->motion = (unsigned short)hw_draw_motion;
     d->tex0   = (short)tex0;
     d->tex1   = (short)tex1;
     d->vb     = (short)vb;
@@ -941,6 +949,7 @@ static qboolean hw_sync(void)
 void hw_render_new_map(void)
 {
     hw_world = NULL;
+    hw_motion_forget();
 }
 
 void hw_render_context_lost(void)
@@ -959,6 +968,7 @@ void hw_render_context_lost(void)
     hw_gen        = 0;
     hw_in_frame   = false;
     hw_prev_valid = false;
+    hw_motion_forget();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1036,6 +1046,18 @@ static void hw_setup_view(void)
         }
     }
 
+    hw_view_count++;
+    hw_reproject_ok = false;
+    if (hw_upscale_active && hw_prev_valid)
+    {
+        float inv[16];
+        if (hw_mat_inverse(inv, hw_viewproj_still))
+        {
+            hw_mat_mul(hw_reproject, hw_prev_viewproj, inv);
+            hw_reproject_ok = true;
+        }
+    }
+
     hw_scissor[0] = r_refdef.vrect.x;
     hw_scissor[1] = r_refdef.vrect.y;
     hw_scissor[2] = r_refdef.vrect.width;
@@ -1058,6 +1080,172 @@ static void hw_check_light(hw_surf_t *hs)
 
 /* Per-texture chains of visible surfaces. */
 #define HW_MAX_CHAINS 1024
+/* ------------------------------------------------------------------ */
+/* Motion of entities, for the upscaler                                */
+/* ------------------------------------------------------------------ */
+
+/* The depth pass gives every pixel the motion of something that stands
+ * still.  An entity that moved is drawn a second time into the motion
+ * image with the matrix made here, which carries its clip space
+ * position to where the same point of it was a frame ago. */
+#define HW_MOTION_SLOTS 1024
+#define HW_MOTION_PROBE 8
+/* Further than this in one frame is a teleport, not a movement. */
+#define HW_MOTION_MAX_STEP 96.0f
+
+typedef struct hw_motion_s {
+    int             id;        /* entity_t.motion_id, 0 for a free slot */
+    float           m[16];     /* model to world when last drawn */
+    unsigned        view;      /* hw_view_count of that draw */
+    unsigned        consts;    /* its constants in that view */
+} hw_motion_t;
+
+static hw_motion_t hw_motion_tab[HW_MOTION_SLOTS];
+
+static void hw_motion_forget(void)
+{
+    memset(hw_motion_tab, 0, sizeof(hw_motion_tab));
+}
+
+/* Constants for the motion of entity id, drawn with mvp (mvp_floats of it are
+ * used by the vertex shader), or HW_NO_MOTION when it has not moved
+ * since the last view or was not in it. */
+static unsigned hw_motion_consts(int id, const float *model,
+                                 const float *mvp, int mvp_floats,
+                                 qboolean fixed_to_view)
+{
+    hw_motion_t *slot = NULL;
+    unsigned h = ((unsigned)id * 2654435761u) % HW_MOTION_SLOTS;
+    float prev[16], inv[16], d[16], t[16], r[16];
+    float jx, jy, step;
+    hw_consts_t *c;
+    unsigned ci;
+    int i;
+
+    if (!hw_reproject_ok || !id)
+        return HW_NO_MOTION;
+    for (i = 0; i < HW_MOTION_PROBE; i++)
+    {
+        hw_motion_t *s = &hw_motion_tab[(h + (unsigned)i) % HW_MOTION_SLOTS];
+        if (s->id == id)
+        {
+            slot = s;
+            break;
+        }
+        /* One not drawn in the last view is free to take. */
+        if (!slot && (!s->id || hw_view_count - s->view > 1))
+            slot = s;
+    }
+    if (!slot)
+        return HW_NO_MOTION;
+    if (slot->id == id && slot->view == hw_view_count)
+        return slot->consts;   /* a second batch of the same entity */
+    if (slot->id != id || hw_view_count - slot->view != 1)
+    {
+        slot->id     = id;
+        slot->view   = hw_view_count;
+        slot->consts = HW_NO_MOTION;
+        memcpy(slot->m, model, sizeof(slot->m));
+        return HW_NO_MOTION;
+    }
+    memcpy(prev, slot->m, sizeof(prev));
+    memcpy(slot->m, model, sizeof(slot->m));
+    slot->view   = hw_view_count;
+    slot->consts = HW_NO_MOTION;
+
+    step =  (float)fabs(prev[12] - model[12]) + (float)fabs(prev[13] - model[13])
+          + (float)fabs(prev[14] - model[14]);
+    if (step > HW_MOTION_MAX_STEP)
+        return HW_NO_MOTION;
+    if (!fixed_to_view && !memcmp(prev, model, sizeof(prev)))
+        return HW_NO_MOTION;
+    if (hw_num_consts >= HW_MAX_CONSTS)
+        return HW_NO_MOTION;
+
+    if (fixed_to_view)
+    {
+        /* The weapon rides with the eye: it stays where it is. */
+        memset(r, 0, sizeof(r));
+        r[0] = r[5] = r[10] = r[15] = 1.0f;
+    }
+    else
+    {
+        /* Inverse of a rotation and a translation. */
+        memset(inv, 0, sizeof(inv));
+        for (i = 0; i < 3; i++)
+        {
+            inv[0 * 4 + i] = model[i * 4 + 0];
+            inv[1 * 4 + i] = model[i * 4 + 1];
+            inv[2 * 4 + i] = model[i * 4 + 2];
+            inv[3 * 4 + i] = -(  model[i * 4 + 0] * model[12]
+                               + model[i * 4 + 1] * model[13]
+                               + model[i * 4 + 2] * model[14]);
+        }
+        inv[15] = 1.0f;
+        hw_mat_mul(d, prev, inv);          /* world now to world then */
+        hw_mat_mul(t, hw_reproject, d);
+        /* hw_reproject is between unjittered clip spaces, the draw is
+         * in the jittered one: take the jitter off going in and put it
+         * on coming out, so the two cancel in the difference. */
+        jx = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
+        jy = (hw_dev->y_up ? -1.0f : 1.0f)
+           * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
+        /* r = T(j) * t * T(-j), written out */
+        memcpy(r, t, sizeof(r));
+        for (i = 0; i < 4; i++)
+        {
+            r[i * 4 + 0] += jx * t[i * 4 + 3];
+            r[i * 4 + 1] += jy * t[i * 4 + 3];
+        }
+        for (i = 0; i < 4; i++)
+            r[12 + i] -= jx * r[i] + jy * r[4 + i];
+    }
+
+    c = hw_new_consts(&ci);
+    memcpy(c->mvp, mvp, (size_t)mvp_floats * sizeof(float));
+    for (i = 0; i < 4; i++)
+    {
+        c->eye_time[i] = r[0 * 4 + i];
+        c->params[i]   = r[1 * 4 + i];
+        c->tone[i]     = r[2 * 4 + i];
+        c->color[i]    = r[3 * 4 + i];
+    }
+    c->eye_time[2] = hw_dev->y_up ? 1.0f : 0.0f;
+    c->params[2]   = c->tone[2] = c->color[2] = 0.0f;
+    slot->consts   = ci;
+    return ci;
+}
+
+/* r_alias.c, before the triangles of an alias model: its axes and
+ * origin as drawn. */
+void hw_render_alias_entity(const entity_t *e, const float *forward,
+                            const float *right, const float *up,
+                            const float *origin, int fixed_to_view)
+{
+    float model[16], mvp[8];
+    int i;
+
+    hw_alias_motion = HW_NO_MOTION;
+    if (!hw_in_frame || hw_consts_screen == ~0u || !hw_reproject_ok)
+        return;
+    for (i = 0; i < 3; i++)
+    {
+        model[0 * 4 + i] = forward[i];
+        model[1 * 4 + i] = -right[i];
+        model[2 * 4 + i] = up[i];
+        model[3 * 4 + i] = origin[i];
+    }
+    model[3] = model[7] = model[11] = 0.0f;
+    model[15] = 1.0f;
+    memset(mvp, 0, sizeof(mvp));
+    mvp[0] = 1.0f;
+    mvp[1] = hw_dev->y_up ? -1.0f : 1.0f;
+    mvp[4] = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
+    mvp[5] = mvp[1] * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
+    hw_alias_motion = hw_motion_consts(fixed_to_view ? -1 : e->motion_id, model, mvp, 8,
+                                       fixed_to_view != 0);
+}
+
 static hw_surf_t  *hw_chain_head[HW_MAX_CHAINS];
 static texture_t  *hw_chain_tex[HW_MAX_CHAINS];
 static int         hw_num_chains;
@@ -1205,7 +1393,7 @@ static void hw_draw_brush_entity(entity_t *e)
     hw_consts_t *c;
     unsigned ci;
     vec3_t fwd, right, up, rel, org;
-    float model[16];
+    float model[16], mvp[16];
     int i;
 
     if (!hm || !hm->surfs)
@@ -1235,12 +1423,15 @@ static void hw_draw_brush_entity(entity_t *e)
     for (i = 0; i < m->nummodelsurfaces; i++)
         hw_mark_surface(hm, &m->surfaces[m->firstmodelsurface + i], e, org);
 
+    hw_mat_mul(mvp, hw_viewproj, model);
     c = hw_new_consts(&ci);
-    hw_mat_mul(c->mvp, hw_viewproj, model);
+    memcpy(c->mvp, mvp, sizeof(c->mvp));
     c->eye_time[0] = org[0];
     c->eye_time[1] = org[1];
     c->eye_time[2] = org[2];
+    hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, 16, false);
     hw_flush_chains(ci, true);
+    hw_draw_motion = HW_NO_MOTION;
 }
 
 static void hw_draw_world(void)
@@ -1445,8 +1636,10 @@ void hw_render_alias(const finalvert_t *fv, const mtriangle_t *tris, int num_tri
             n += 3;
     }
     hw_num_indices += n;
+    hw_draw_motion = hw_alias_motion;
     hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
                 hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+    hw_draw_motion = HW_NO_MOTION;
 }
 
 /* The compute path's entry; a hardware rasteriser is fed by
@@ -1838,6 +2031,7 @@ static void hw_begin_frame(void)
     hw_num_blend     = 0;
     hw_consts_2d     = ~0u;
     hw_consts_screen = ~0u;
+    hw_draw_motion   = hw_alias_motion = HW_NO_MOTION;
     hw_view.valid    = false;
     hw_view.jitter[0] = hw_view.jitter[1] = 0.0f;
     hw_scissor[0] = hw_scissor[1] = 0;

@@ -72,10 +72,17 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 
 #define HW_DRAW_SCISSOR 1u   /* clip to the 3D view rectangle */
 
+#define HW_NO_MOTION 0xFFFFu
+
 typedef struct hw_draw_s {
     unsigned       first;    /* first index */
     unsigned       count;    /* index count */
     unsigned short consts;   /* index into the frame's constants */
+    /* Constants to draw this again with for the motion of an entity
+     * that moved, or HW_NO_MOTION: mvp as in consts, the four vectors
+     * after it the columns of the matrix from this frame's clip space
+     * to the last frame's (z unused; eye_time.z is the device's y_up). */
+    unsigned short motion;
     short          tex0, tex1;
     short          vb;       /* static buffer, or HW_VB_STREAM */
     unsigned char  pipe;

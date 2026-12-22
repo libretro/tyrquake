@@ -75,6 +75,10 @@ typedef struct entity_s {
 				/*  that splits bmodel, or NULL if */
 				/*  not split */
 
+    /* Which of the client's moving entities this is a copy of, 0 for
+     * none: the hardware renderers follow it from frame to frame. */
+    int motion_id;
+
     /* Alias model lerping.
      *
      * The previousX/currentX time fields below use countdown semantics

@@ -753,6 +753,7 @@ static void CL_RelinkEntities(void)
       if (cl_numvisedicts < MAX_VISEDICTS)
       {
          cl_visedicts[cl_numvisedicts] = *ent;
+         cl_visedicts[cl_numvisedicts].motion_id = i;
          cl_numvisedicts++;
       }
    }

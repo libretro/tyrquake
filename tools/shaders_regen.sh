@@ -130,11 +130,14 @@ if [ -n "${RSLC_DIR:-}" ]; then
     rslc_shader vert hw        vs
     rslc_shader vert hw_screen vs
     rslc_shader vert hw_mv     vs
+    rslc_shader vert hw_motion vs
+    rslc_shader vert hw_motion_screen vs
     rslc_shader frag hw_lit    fs
     rslc_shader frag hw_turb   fs
     rslc_shader frag hw_sky    fs
     rslc_shader frag hw_flat   fs
     rslc_shader frag hw_mv     fs
+    rslc_shader frag hw_motion fs
     rm -f "${RSLC_GEN}"
 else
     echo "RSLC_DIR not set: hardware rasteriser shaders left as they are"
