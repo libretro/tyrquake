@@ -80,6 +80,7 @@ static music_handler_t *music_handlers = NULL;
 #define CDRIPTYPE(x)	(((x) & CDRIP_TYPES) != 0)
 
 static snd_stream_t *bgmstream = NULL;
+static const snd_stream_t *bgm_buf_stream;	/* whose samples the mix buffer holds */
 
 static void BGM_Play_f (void)
 {
@@ -346,14 +347,8 @@ void BGM_Stop (void)
 		bgmstream->status = STREAM_NONE;
 		S_CodecCloseStream(bgmstream);
 		bgmstream = NULL;
-		/* Drop everything still queued for the mixer.  Reset
-		 * head too so the next track starts at offset 0 of
-		 * s_rawsamples -- cosmetic, not required for
-		 * correctness (the FIFO writer would resume at
-		 * (s_rawhead + 0) wherever s_rawhead happens to sit),
-		 * but easier to reason about. */
-		s_rawhead  = 0;
-		s_rawavail = 0;
+		/* What was decoded of it and not played is dropped with it. */
+		bgm_buf_stream = NULL;
 	}
 }
 
@@ -375,134 +370,193 @@ void BGM_Resume (void)
 	}
 }
 
-static void BGM_UpdateStream (void)
+/* ------------------------------------------------------------------ */
+/* The stream's way into the mix                                        */
+/* ------------------------------------------------------------------ */
+
+/* The decoder writes here and the mixer reads it from here: there is
+ * no queue of converted samples in between.  One frame more than is
+ * decoded at a time, for the frame kept back to interpolate from. */
+#define BGM_FRAMES 2048
+static union {
+	float   f[(BGM_FRAMES + 1) * 2];
+	int16_t s[(BGM_FRAMES + 1) * 2];
+	byte    b[(BGM_FRAMES + 1) * 2 * 4];
+} bgm_buf;
+static int      bgm_have;	/* source frames in the buffer */
+static uint32_t bgm_pos;	/* frame the next output sample starts in */
+static uint32_t bgm_frac;	/* and how far into it, in 2^-32 */
+
+/* Sample k (frame * channels + channel) as a float in [-1, 1]. */
+static float BGM_Sample (int width, int k)
 {
-	int	res;	/* Number of bytes read. */
-	int	bufferSamples;
-	int	fileSamples;
-	int	fileBytes;
-	union { byte data[16384]; float f; int16_t s; } raw;
-	/* True iff the most recent S_CodecRewindStream succeeded
-	 * and we haven't yet seen a non-empty read from the rewound
-	 * stream. Used to break the rewind-then-immediate-EOF spin
-	 * for looping streams that decode to zero PCM samples (a
-	 * Vorbis/FLAC/Opus file with a valid header but no audio
-	 * payload, or a malformed file the underlying library skips
-	 * over). Without this flag the outer 'while (s_rawavail <
-	 * MAX_RAW_SAMPLES)' loop never advances s_rawavail, so it
-	 * rewinds and re-reads forever on the same BGM_UpdateStream
-	 * call. WAV streaming rejects zero-sample files at the
-	 * header parser already, but every other codec routes
-	 * through a third-party library whose validation we don't
-	 * own. */
-	qboolean just_rewound = false;
+	if (width == 4)
+		return bgm_buf.f[k];
+	if (width == 2)
+		return (float)bgm_buf.s[k] * (1.0f / 32768.0f);
+	return (float)((int)bgm_buf.b[k] - 128) * (1.0f / 128.0f);
+}
 
-	if (bgmstream->status != STREAM_PLAY)
-		return;
+/* Keeps the frames not read yet and decodes up to `want` more behind
+ * them.  False when there is nothing more to come: the stream ended and
+ * does not loop, or failed, and has been stopped. */
+static qboolean BGM_Fill (int want)
+{
+	const int frame_bytes = bgmstream->info.width * bgmstream->info.channels;
+	qboolean  just_rewound = false;
+	int       keep, res;
 
-	/* don't bother playing anything if musicvolume is 0 */
-	if (bgmvolume.value <= 0)
-		return;
+	keep = bgm_have - (int)bgm_pos;
+	if (keep < 0)
+		keep = 0;
+	if (keep && bgm_pos)
+		memmove(bgm_buf.b, bgm_buf.b + (size_t)bgm_pos * frame_bytes,
+				(size_t)keep * frame_bytes);
+	bgm_have = keep;
+	bgm_pos  = 0;
 
-	/* see how many samples should be copied into the raw buffer */
-	while (s_rawavail < MAX_RAW_SAMPLES)
+	if (want > BGM_FRAMES + 1 - keep)
+		want = BGM_FRAMES + 1 - keep;
+	if (want <= 0)
+		return true;
+
+	for (;;)
 	{
-		bufferSamples = MAX_RAW_SAMPLES - s_rawavail;
-
-		/* decide how much data needs to be read from the file */
-		fileSamples = bufferSamples * bgmstream->info.rate / shm->speed;
-		if (!fileSamples)
-			return;
-
-		/* our max buffer size */
-		fileBytes = fileSamples * (bgmstream->info.width * bgmstream->info.channels);
-		if (fileBytes > (int) sizeof(raw))
+		res = S_CodecReadStream(bgmstream, want * frame_bytes,
+				bgm_buf.b + (size_t)keep * frame_bytes);
+		if (res > 0)
 		{
-			fileBytes = (int) sizeof(raw);
-			fileSamples = fileBytes /
-					  (bgmstream->info.width * bgmstream->info.channels);
+			bgm_have += res / frame_bytes;
+			return true;
 		}
-
-		/* Read */
-		res = S_CodecReadStream(bgmstream, fileBytes, raw.data);
-		if (res < fileBytes)
-		{
-			fileBytes = res;
-			fileSamples = res / (bgmstream->info.width * bgmstream->info.channels);
-		}
-
-		if (res > 0)	/* data: add to raw buffer */
-		{
-			just_rewound = false;
-			S_RawSamples(fileSamples, bgmstream->info.rate,
-							bgmstream->info.width,
-							bgmstream->info.channels,
-							raw.data, bgmvolume.value);
-		}
-		else if (res == 0)	/* EOF */
-		{
-			if (just_rewound)
-			{
-				/* Rewound on the previous iteration and the
-				 * stream still produced nothing -- the source
-				 * decodes to zero PCM samples (empty payload,
-				 * malformed file the underlying library is
-				 * just skipping past, etc). Stop instead of
-				 * spinning the outer while-loop forever. */
-				Con_Printf("Stream produced no data after rewind, stopping.\n");
-				BGM_Stop();
-				return;
-			}
-			if (bgmloop)
-			{
-				res = S_CodecRewindStream(bgmstream);
-				if (res != 0)
-				{
-					Con_Printf("Stream seek error (%i), stopping.\n", res);
-					BGM_Stop();
-					return;
-				}
-				just_rewound = true;
-			}
-			else
-			{
-				BGM_Stop();
-				return;
-			}
-		}
-		else	/* res < 0: some read error */
+		if (res < 0)
 		{
 			Con_Printf("Stream read error (%i), stopping.\n", res);
-			BGM_Stop();
-			return;
+			break;
 		}
+		/* EOF */
+		if (!bgmloop)
+			break;
+		if (just_rewound)
+		{
+			Con_Printf("Stream produced no data after rewind, stopping.\n");
+			break;
+		}
+		res = S_CodecRewindStream(bgmstream);
+		if (res != 0)
+		{
+			Con_Printf("Stream seek error (%i), stopping.\n", res);
+			break;
+		}
+		just_rewound = true;
+	}
+	BGM_Stop();
+	return false;
+}
+
+/*
+============
+BGM_Mix
+
+Adds `frames` stereo frames of the music to out, decoding only what
+those frames need and resampling from the decoder's rate as it adds.
+============
+*/
+void BGM_Mix (float *out, int frames, int out_rate)
+{
+	float    vol;
+	uint64_t step;
+	uint32_t step_i, step_f;
+	int      width, channels, i;
+
+	if (!bgmstream || bgmstream->status != STREAM_PLAY || out_rate <= 0)
+		return;
+	vol = bgmvolume.value;
+	if (IS_NAN(vol) || vol <= 0.0f)
+		return;
+	if (vol > 1.0f)
+		vol = 1.0f;
+	if (bgm_buf_stream != bgmstream)
+	{
+		bgm_buf_stream = bgmstream;
+		bgm_have = 0;
+		bgm_pos  = bgm_frac = 0;
+	}
+	width    = bgmstream->info.width;
+	channels = bgmstream->info.channels;
+	if (bgmstream->info.rate <= 0 || channels < 1 || channels > 2
+			|| (width != 1 && width != 2 && width != 4))
+		return;
+	step   = (((uint64_t)(uint32_t)bgmstream->info.rate) << 32) / (uint32_t)out_rate;
+	step_i = (uint32_t)(step >> 32);
+	step_f = (uint32_t)step;
+
+	while (frames > 0)
+	{
+		uint64_t room, fit;
+		int      n;
+
+		/* An output sample is made from a frame and the one after. */
+		if ((int)bgm_pos + 1 >= bgm_have)
+		{
+			uint64_t need = (step * (uint64_t)frames >> 32) + 3;
+			if (!BGM_Fill(need > BGM_FRAMES ? BGM_FRAMES : (int)need))
+				return;
+			if ((int)bgm_pos + 1 >= bgm_have)
+				return;	/* a decoder that hands out a frame at a time */
+			continue;
+		}
+		room = (((uint64_t)(bgm_have - 1)) << 32)
+		     - (((uint64_t)bgm_pos) << 32 | bgm_frac);
+		fit  = (room + step - 1) / step;
+		n    = fit > (uint64_t)frames ? frames : (int)fit;
+
+		if (width == 4 && channels == 2 && step_i == 1 && !step_f && !bgm_frac)
+		{
+			/* The decoder's rate is the output's: a plain add. */
+			const float *src = &bgm_buf.f[bgm_pos * 2];
+			for (i = 0; i < n * 2; i++)
+				out[i] += src[i] * vol;
+			bgm_pos += (uint32_t)n;
+		}
+		else
+		{
+			for (i = 0; i < n; i++)
+			{
+				uint32_t f = bgm_frac;
+				float    t = (float)(int)(f >> 8) * (1.0f / 16777216.0f);
+				int      k = (int)bgm_pos * channels;
+				float    a = BGM_Sample(width, k);
+				float    b = BGM_Sample(width, k + channels);
+				float    l = a + (b - a) * t, r = l;
+				if (channels == 2)
+				{
+					a = BGM_Sample(width, k + 1);
+					b = BGM_Sample(width, k + 3);
+					r = a + (b - a) * t;
+				}
+				out[i * 2]     += l * vol;
+				out[i * 2 + 1] += r * vol;
+				bgm_frac += step_f;
+				bgm_pos  += step_i + (bgm_frac < f);
+			}
+		}
+		out    += n * 2;
+		frames -= n;
 	}
 }
 
 void BGM_Update (void)
 {
+	/* NaN compares false with everything: test for it by name, or a
+	 * 'bgmvolume nan' from the console is never put right. */
 	if (old_volume != bgmvolume.value)
 	{
-		/* NaN compared to any number is false, so the bare
-		 * '<0' / '>1' tests both miss it -- a user setting
-		 * 'bgmvolume nan' from the console lands here every
-		 * frame ('old_volume != bgmvolume.value' fires because
-		 * NaN != X is always true), neither branch triggers,
-		 * and old_volume is then stamped to NaN as well so the
-		 * cvar never gets reset. Worse, BGM_UpdateStream's
-		 * '<= 0' early-return also misses NaN and S_RawSamples
-		 * ends up evaluating (int)(256 * NaN), which is UB
-		 * (typically INT_MIN on x86) and corrupts the music mix.
-		 * Treat NaN the same as a negative value -- clamp to 0
-		 * -- so the cvar gets sanitised back to a usable range
-		 * on the next BGM_Update tick. */
 		if (IS_NAN(bgmvolume.value) || bgmvolume.value < 0)
 			Cvar_Set ("bgmvolume", "0");
 		else if (bgmvolume.value > 1)
 			Cvar_Set ("bgmvolume", "1");
 		old_volume = bgmvolume.value;
 	}
-	if (bgmstream)
-		BGM_UpdateStream ();
 }
 

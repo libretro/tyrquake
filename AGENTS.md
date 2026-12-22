@@ -72,6 +72,27 @@ The draw path is everything `retro_run` reaches while a level plays.
   path that changes the software image is a defect.
 - **Core options are described in a sentence or two.**
 
+## Sound
+
+- **One mix, one buffer.** `S_Render` mixes a video frame's samples
+  straight into the float buffer the frontend is handed. No output
+  ring, no play cursor, no paint buffer, no queue of converted music:
+  do not add a buffer between a source and that one.
+- **Samples are read where the file has them.** A sound's 8 or 16 bit
+  samples are borrowed from the mapped pack (or its file is cached as it
+  is) and resampled as they are mixed, `common/snd_kernel.h`. Nothing is
+  converted, widened or resampled at load, and nothing is allocated
+  while a level plays.
+- **Nothing may step.** Gains move across the frame; a voice that
+  starts, ends or is cut hands the step it would leave to
+  `S_AddStep`/`S_Release`; the sum is held under full scale by the
+  limiter in `S_Finish`, never clamped. Volumes and positions keep their
+  fractions: no rounding to 8 bit steps, and the 16 bit output is
+  rounded and dithered, not truncated.
+- **The plain loop is the reference.** A vector loop in
+  `snd_kernel.h` must give what `sndk_plain8/16` gives;
+  `tools/snd_kernel_test.c` checks it, on NEON too under an emulator.
+
 ## libretro-common
 
 - **A plain copy of RetroArch's `libretro-common/`**, never the
@@ -87,7 +108,7 @@ The draw path is everything `retro_run` reaches while a level plays.
   renderer, the Vulkan rasteriser and the compute renderer (lavapipe,
   validation layer on, no message allowed) and OpenGL in each profile.
   `.github/workflows/renderers.yml` runs the same on every push.
-- A renderer bug that is fixed gets a line in `tools/ci_render.sh` that
-  fails on the code before the fix.
+- A renderer or sound bug that is fixed gets a line in
+  `tools/ci_render.sh` that fails on the code before the fix.
 - ASan, UBSan and LeakSan over the same runs.
 - The patch applies with `git am --keep-cr` on a fresh clone.

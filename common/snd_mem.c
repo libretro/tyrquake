@@ -28,184 +28,78 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sys.h"
 
 /*
-================
-ResampleSfx
-================
-*/
-/*
- * Decode/resample WAV data into the cache. Output is always 16-bit
- * signed mono, matching the libretro frontend's S16 stereo output
- * stage (the second channel is duplicated from the first at mix time).
- *
- * Input is 8-bit unsigned PCM (the Quake-original format) or 16-bit
- * signed PCM (mods, replacement packs). 8-bit samples are widened by
- * subtracting the bias and shifting left 8, giving the equivalent
- * signed-16 representation without changing the perceived volume.
- */
-static void
-ResampleSfx(sfx_t *sfx, int inrate, int inwidth, const byte *data)
-{
-   int outcount;
-   int srcsample;
-   int srccount;
-   float stepscale;
-   int i;
-   int sample, samplefrac, fracstep;
-   sfxcache_t *sc = (sfxcache_t*)Cache_Check(&sfx->cache);
-   if (!sc)
-      return;
-
-   stepscale  = (float)inrate / shm->speed;	/* this is usually 0.5, 1, or 2 */
-   srccount   = sc->length;			/* source sample count (for interp bound) */
-   outcount   = sc->length / stepscale;
-   sc->length = outcount;
-   if (sc->loopstart != -1)
-      sc->loopstart = sc->loopstart / stepscale;
-
-   sc->speed  = shm->speed;
-   sc->width  = 2;	/* cache is always 16-bit signed mono now */
-   sc->stereo = 0;
-
-   if (stepscale == 1)
-   {
-      /* fast no-resample case */
-      if (inwidth == 1)
-      {
-         for (i = 0; i < outcount; i++)
-            ((short *)sc->data)[i] =
-               ((int)((unsigned char)data[i]) - 128) << 8;
-      }
-      else
-      {
-         for (i = 0; i < outcount; i++)
-            ((short *)sc->data)[i] =
-               LittleShort(((const short *)data)[i]);
-      }
-      return;
-   }
-
-   /* general resampling case: fixed-point linear interpolation between
-    * adjacent source samples.  samplefrac carries 8 fractional bits
-    * (fracstep = stepscale * 256), so 'samplefrac & 255' is the position
-    * between srcsample and the next -- previously discarded (the old path
-    * truncated to srcsample, i.e. nearest-neighbour).  This is all integer
-    * math, so the cached samples stay bit-identical on every platform/FPU
-    * and the SFX mix remains deterministic for runahead/netplay.  At integer
-    * source positions (frac == 0, e.g. any down-sampling ratio) the result is
-    * identical to the old nearest output; only fractional positions change. */
-   samplefrac = 0;
-   fracstep   = stepscale * 256;
-   for (i = 0; i < outcount; i++)
-   {
-      int frac = samplefrac & 255;
-      int s0, s1;
-      srcsample = samplefrac >> 8;
-      samplefrac += fracstep;
-
-      if (inwidth == 2)
-      {
-         s0 = LittleShort(((const short *)data)[srcsample]);
-         s1 = (srcsample + 1 < srccount)
-            ? LittleShort(((const short *)data)[srcsample + 1]) : s0;
-      }
-      else
-      {
-         s0 = ((int)((unsigned char)data[srcsample]) - 128) * 256;
-         s1 = (srcsample + 1 < srccount)
-            ? (((int)((unsigned char)data[srcsample + 1]) - 128) * 256) : s0;
-      }
-
-      /* s0,s1 are in signed 16-bit range, so the blend stays in range too;
-       * (s1 - s0) * frac fits comfortably in int (max ~65535 * 255). */
-      sample = s0 + (((s1 - s0) * frac) >> 8);
-      ((short *)sc->data)[i] = (short)sample;
-   }
-}
-
-/* ============================================================================= */
-
-/*
 ==============
 S_LoadSound
+
+The samples of a sound as they are in its file.  Where the pack is
+mapped they are borrowed from it and no memory is taken at all;
+otherwise the file is read into the cache once, as it is.  Nothing is
+resampled or widened here: the mixer reads either width at any rate.
 ==============
 */
-sfxcache_t *
+const byte *
 S_LoadSound(sfx_t *s)
 {
     char namebuffer[256];
     byte *data;
     wavinfo_t *info;
-    int len;
-    float stepscale;
-    byte stackbuf[1024];	/* avoid dirtying the cache heap */
-    sfxcache_t *sc;
+    unsigned long len = 0;
+    qboolean borrowed;
 
-    /* Defensive: sfx pointers reach this function via channels[].sfx,
-     * which can be corrupted by a heap stomp from unrelated
-     * code.  Bail before dereferencing s->cache or s->name if
-     * s isn't a valid known_sfx[] slot. */
-    if (!S_ValidSfx(s))
+    /* Defensive: sfx pointers reach this function via the channels,
+     * which a heap stomp from unrelated code can corrupt. */
+    if (!S_ValidSfx(s) || s->state < 0)
 	return NULL;
+    if (s->pcm)
+	return s->pcm;
+    if (s->state > 0) {
+	data = (byte *)Cache_Check(&s->cache);
+	if (data)
+	    return data + s->dataofs;
+    }
 
-    /* see if still in memory */
-    sc = (sfxcache_t*)Cache_Check(&s->cache);
-    if (sc)
-	return sc;
-
-    /* load it in */
     strlcpy(namebuffer, "sound/", sizeof(namebuffer));
     strlcat(namebuffer, s->name, sizeof(namebuffer));
 
-    /* Resample straight out of the pack's mapping where there is one. */
-    data = (byte *)COM_BorrowFile(namebuffer, 2, NULL);
-    if (!data)
-	data = (byte*)COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf), NULL);
-
+    data     = (byte *)COM_BorrowFile(namebuffer, 1, &len);
+    borrowed = data != NULL;
+    if (!data) {
+	COM_LoadCacheFile(namebuffer, &s->cache);
+	data = (byte *)s->cache.data;
+	len  = com_filesize > 0 ? (unsigned long)com_filesize : 0;
+    }
     if (!data) {
 	Con_Printf("Couldn't load %s\n", namebuffer);
+	s->state = -1;
 	return NULL;
     }
 
-    info = GetWavinfo(s->name, data, com_filesize);
-    if (data != stackbuf && info->width == 2 && ((size_t)(data + info->dataofs) & 1)) {
-	/* Lent 16-bit samples that sit on an odd address: load a copy. */
-	byte *copy = (byte*)COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf), NULL);
-	if (copy && copy != data) {
-	    data = copy;
-	    info = GetWavinfo(s->name, data, com_filesize);
-	}
-    }
-    /* GetWavinfo sets info->width = 0 to signal a malformed
-     * file (truncated header, bad sample format, OOB data
-     * chunk extent etc.).  Don't try to ResampleSfx in that
-     * case -- info->dataofs / info->samples may be unset or
-     * unsafe. */
-    if (info->width == 0)
-	return NULL;
-    if (info->channels != 1) {
-	Con_Printf("%s is a stereo sample\n", s->name);
+    /* GetWavinfo sets width = 0 for a file it cannot make sense of. */
+    info = GetWavinfo(s->name, data, (int)len);
+    if (info->width == 0 || info->samples <= 0 || info->channels != 1) {
+	if (info->width && info->channels != 1)
+	    Con_Printf("%s is a stereo sample\n", s->name);
+	if (!borrowed)
+	    Cache_Free(&s->cache);
+	s->state = -1;
 	return NULL;
     }
 
-    stepscale = (float)info->rate / shm->speed;
-    len = info->samples / stepscale;
-
-    /* cache is always allocated as 16-bit signed mono regardless of
-     * input width — see ResampleSfx. */
-    len = len * 2;
-
-    sc = (sfxcache_t*)Cache_Alloc(&s->cache, len + sizeof(sfxcache_t));
-    if (!sc)
-	return NULL;
-
-    sc->length = info->samples;
-    sc->loopstart = info->loopstart;
-    /* sc->speed/width/stereo are written by ResampleSfx using the
-     * output (cache) format, not the input format. */
-
-    ResampleSfx(s, info->rate, info->width, data + info->dataofs);
-
-    return sc;
+    s->pcm       = borrowed ? data + info->dataofs : NULL;
+    s->dataofs   = info->dataofs;
+    s->length    = info->samples;
+    s->loopstart = (info->loopstart >= 0 && info->loopstart < info->samples)
+		 ? info->loopstart : -1;
+    s->rate      = info->rate;
+    {
+	uint64_t step = (((uint64_t)(uint32_t)info->rate) << 32)
+		      / (uint32_t)(snd_speed > 0 ? snd_speed : 44100);
+	s->step_i = (uint32_t)(step >> 32);
+	s->step_f = (uint32_t)step;
+    }
+    s->width     = info->width;
+    s->state     = 1;
+    return data + info->dataofs;
 }
 
 

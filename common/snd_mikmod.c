@@ -90,7 +90,7 @@ static qboolean S_MIKMOD_CodecInitialize (void)
 	md_mode |= DMODE_HQMIXER;		/* high-quality mixer is OK */
 
 	/* md_mixfreq is UWORD, so something like 96000 isn't OK */
-	md_mixfreq = (shm->speed < 65536)? shm->speed : 48000;
+	md_mixfreq = (snd_speed < 65536)? snd_speed : 48000;
 
 	/* keeping md_device as 0 which is default (auto-detect: we
 	 * only register drv_nos, and it will be the only one found.)

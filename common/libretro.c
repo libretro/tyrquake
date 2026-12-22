@@ -147,14 +147,6 @@ static bool libretro_supports_bitmasks = false;
 /* Use 44.1 kHz by default (matches CD
  * audio tracks) */
 #define AUDIO_SAMPLERATE_DEFAULT 44100
-/* SFX resampling fails with certain fps/
- * sample rate combinations (seems to be an
- * internal limitation...). When running at
- * the affected framerates, we must fall back
- * to lower or higher sample rates to maintain
- * acceptable audio quality. */
-#define AUDIO_SAMPLERATE_22KHZ 22050
-#define AUDIO_SAMPLERATE_48KHZ 48000
 /* Widened from uint16_t: the "Sound Samplerate (Hint)" option can select
  * 96000, which does not fit in 16 bits. */
 static int audio_samplerate = AUDIO_SAMPLERATE_DEFAULT;
@@ -167,16 +159,15 @@ static int audio_samplerate = AUDIO_SAMPLERATE_DEFAULT;
 #define RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE (81 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #endif
 
-/* Linear output buffer.  S_PaintChannels writes
- * exactly samples_per_frame stereo frames into this
- * buffer per S_Update; audio_step then hands it
- * straight to audio_batch_cb.  No ring, no wrap. */
-static int16_t audio_out_buffer[AUDIO_BUFFER_SIZE];
-
-/* Float output buffer, used only when float output was negotiated.  The engine
- * writes normalized float [-1,1] here (snd_float_buffer points at it) instead
- * of audio_out_buffer; audio_step then pushes it via audio_batch_cb_float. */
-static float audio_out_buffer_f[AUDIO_BUFFER_SIZE];
+/* The frame's audio.  S_Render mixes straight into audio_mix, and a
+ * frontend that takes float samples is handed that same buffer;
+ * audio_out16 is written only for one that takes nothing but int16. */
+static float   audio_mix[AUDIO_MAX_FRAMES * 2];
+static int16_t audio_out16[AUDIO_MAX_FRAMES * 2];
+/* Sample frames owed from earlier video frames, in 1/1000 of a frame:
+ * rate / fps is rarely whole, and what is cut off one frame is made up
+ * in a later one instead of being lost. */
+static unsigned audio_frames_owed;
 
 /* Initial cap on stereo frames per audio_batch_cb
  * invocation.  RetroArch typically accepts up to
@@ -893,16 +884,13 @@ static float sanitise_framerate(float target)
    return supported_framerates[i - 1];
 }
 
-/* The framerate-appropriate sample rate, used as the "auto" fallback when the
- * frontend can't report a target rate.  Preserves the prior behaviour for the
- * fps/rate combinations the SFX resampler is sensitive to (see the
- * AUDIO_SAMPLERATE_* notes above). */
+/* The "auto" fallback when the frontend can't report a target rate.  The
+ * frame rate no longer comes into it: samples per frame need not be a
+ * whole number (audio_frames_owed carries the fraction), so 40, 72 and
+ * 119 fps no longer have to drop to 22 kHz. */
 static int framerate_to_samplerate(float fr)
 {
-   if (fr == 40.0f || fr == 72.0f || fr == 119.0f)
-      return AUDIO_SAMPLERATE_22KHZ;
-   if (fr == 120.0f)
-      return AUDIO_SAMPLERATE_48KHZ;
+   (void)fr;
    return AUDIO_SAMPLERATE_DEFAULT;
 }
 
@@ -922,7 +910,7 @@ static int nearest_supported_rate(unsigned host_rate)
  * value; if the frontend doesn't implement the call, it falls back to the
  * framerate-appropriate rate (the prior default), so frontends without the
  * call see no change.  An explicit "32000".."96000" is taken verbatim.
- * Resolved at startup, before SNDDMA_Init reads audio_samplerate. */
+ * Resolved at startup, before the sound system reads snd_speed. */
 static void update_audio_samplerate(void)
 {
    struct retro_variable var;
@@ -946,6 +934,7 @@ static void update_audio_samplerate(void)
    }
 
    audio_samplerate = chosen;
+   snd_speed        = chosen;
 }
 
 static void update_variables(bool startup)
@@ -977,12 +966,10 @@ static void update_variables(bool startup)
              * options file can supply -- the core-options system
              * doesn't strictly enforce the enumerated set we
              * advertise), and 0.0 would propagate to
-             * frametime_usec = 1000.0f / 0 = +inf and
-             * shm->samples_per_frame = (int)(audio_samplerate /
-             * 0) which is an undefined float->int cast.  Snap to
-             * the closest entry in supported_framerates[] just
-             * like the auto branch above so the rest of this
-             * function and SNDDMA_Init never see a bad value. */
+             * frametime_usec = 1000.0f / 0 = +inf and to the
+             * audio's samples per frame.  Snap to the closest
+             * entry in supported_framerates[] just like the auto
+             * branch above so nothing later sees a bad value. */
             framerate = sanitise_framerate((float)atof(var.value));
          }
       }
@@ -1526,9 +1513,9 @@ bool retro_load_game(const struct retro_game_info *info)
    vid.numpages = 0x40000000;
 
    /* Negotiate float audio output once, now that the game is loaded and the
-    * audio path is up (Host_Init -> SNDDMA_Init ran above).  If the frontend
-    * supports it we commit to float for this game's lifetime; otherwise the
-    * int16 path is used unchanged.  Contract: negotiate once per loaded game,
+    * audio path is up.  If the frontend supports it we commit to float for
+    * this game's lifetime and hand it the mix buffer itself; otherwise the
+    * mix is also written out as int16.  Contract: negotiate once per loaded game,
     * never mix formats.  Older frontends return false here, so they keep the
     * int16 path transparently. */
    use_float_output     = 0;
@@ -1543,8 +1530,6 @@ bool retro_load_game(const struct retro_game_info *info)
          use_float_output     = 1;
       }
    }
-   s_float_output = use_float_output;
-
    return true;
 }
 
@@ -1556,8 +1541,6 @@ void retro_unload_game(void)
     * against whatever frontend loads the next game. */
    audio_batch_cb_float = NULL;
    use_float_output     = 0;
-   s_float_output       = 0;
-   snd_float_buffer     = NULL;
 
    rhi_shutdown();
 }
@@ -1866,64 +1849,37 @@ void D_EndDirectRect(int x, int y, int w, int h)
  * SOUND (TODO)
  */
 
-/*
- * Per-frame audio: mix the engine's channels into
- * audio_out_buffer, then push that buffer to the
- * frontend.  Called once at the end of every
- * retro_run, after Host_Frame has finished the game
- * tick (so any sounds triggered this frame are
- * already in the channel array when we mix them).
- *
- * The "audio_callback" / "audio_process" split was
- * organizational only -- nothing else ever called
- * either half, and the "callback" naming was
- * misleading (this is a regular synchronous call,
- * not the async push model that
- * RETRO_ENVIRONMENT_SET_AUDIO_CALLBACK provides).
- */
+/* Per-frame audio: the engine mixes this video frame's samples straight
+ * into audio_mix, and that buffer is what the frontend is handed. */
 static void audio_step(void)
 {
-   unsigned audio_frames_remaining;
-   int16_t *audio_out_ptr;
+   unsigned frames, done = 0;
    int      av_flags = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
    qboolean push_audio;
 
-   /* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE lets
-    * the frontend tell us when audio output isn't
-    * needed.  Two cases are interesting here:
-    *
-    * - HARD_DISABLE_AUDIO: a runahead secondary
-    *   core whose audio is never consumed.  The
-    *   docs allow skipping audio synthesis
-    *   entirely "without compromising emulation
-    *   accuracy".  In tyrquake the mixer state is
-    *   purely output -- it does not feed back into
-    *   game state -- so we can short-circuit the
-    *   whole step.
-    *
-    * - AUDIO cleared (without HARD_DISABLE):
-    *   frontend will discard the samples this
-    *   frame (e.g. fast-forward).  We still update
-    *   engine state (channel positions, BGM
-    *   stream cursor, channel remaining_samples
-    *   countdowns) so the next non-skipped frame
-    *   mixes from the right position; we just
-    *   don't push the buffer.
-    *
-    * Older frontends that don't implement env 47
-    * fall through with all flags set as default. */
+   /* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE lets the frontend say when
+    * audio output is not wanted.  HARD_DISABLE (run-ahead's secondary
+    * core) is permanent for that instance: nothing is done at all.
+    * Without ENABLE_AUDIO (fast-forward and the like) the sounds still
+    * move on in time, but nothing is mixed. */
    environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_flags);
    if (av_flags & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO)
       return;
    push_audio = (av_flags & RETRO_AV_ENABLE_AUDIO) != 0;
 
-   /* Mix.  S_Update does the spatialization /
-    * volume falloff for the listener position; the
-    * BGM and CD updaters feed raw streaming samples
-    * into the same paintbuffer.  S_Update_ at the
-    * tail of S_Update writes exactly samples_per_
-    * frame stereo frames into shm->buffer ==
-    * audio_out_buffer. */
+   /* rate / fps sample frames a video frame, the fraction carried. */
+   {
+      float    per_frame = (float)audio_samplerate / framerate;
+      unsigned owed;
+      if (IS_NAN(per_frame) || per_frame < 1.0f)
+         per_frame = 1.0f;
+      else if (per_frame > (float)(AUDIO_MAX_FRAMES - 1))
+         per_frame = (float)(AUDIO_MAX_FRAMES - 1);
+      owed              = audio_frames_owed + (unsigned)(per_frame * 1000.0f + 0.5f);
+      frames            = owed / 1000;
+      audio_frames_owed = owed % 1000;
+   }
+
    BGM_Update();
    if (cls.state == ca_active)
       S_Update(r_origin, vpn, vright, vup);
@@ -1932,93 +1888,30 @@ static void audio_step(void)
    CDAudio_Update();
 
    if (!push_audio)
-      return;
-
-   /* Push.  At very low framerates one video frame's
-    * worth of audio can exceed the frontend's
-    * internal batch limit; chunk if so.  At 60fps /
-    * 44.1kHz the count is 735 stereo frames -- well
-    * below any reasonable limit -- and the loop runs
-    * once.  On a partial write (frontend returned
-    * fewer frames than asked), shrink our cap and
-    * advance only by what was actually consumed --
-    * the unwritten tail will be retried in the next
-    * loop iteration. */
-   audio_frames_remaining = audio_samplerate / framerate;
-
-   /* Float output path: push the engine's normalized-float buffer through the
-    * negotiated float batch callback.  Identical chunking / partial-write
-    * backpressure to the int16 path below -- only the buffer type and the
-    * callback differ. */
-   if (use_float_output)
    {
-      float *audio_out_ptr_f = audio_out_buffer_f;
-      do
-      {
-         unsigned audio_frames_to_write =
-               (audio_frames_remaining > audio_batch_frames_max) ?
-                     audio_batch_frames_max : audio_frames_remaining;
-         unsigned audio_frames_written  =
-               audio_batch_cb_float(audio_out_ptr_f, audio_frames_to_write);
-
-         if (audio_frames_written == 0)
-            break;	/* frontend can't accept any more this frame */
-
-         if (audio_frames_written < audio_frames_to_write)
-            audio_batch_frames_max = audio_frames_written;
-
-         audio_frames_remaining -= audio_frames_written;
-         audio_out_ptr_f        += audio_frames_written << 1;
-      }
-      while (audio_frames_remaining > 0);
+      S_Render(NULL, NULL, (int)frames);
       return;
    }
+   S_Render(audio_mix, use_float_output ? NULL : audio_out16, (int)frames);
 
-   audio_out_ptr          = audio_out_buffer;
-   do
+   /* A frontend may take less than it is offered in one call: offer the
+    * rest again, and no more than it took from then on. */
+   while (done < frames)
    {
-      unsigned audio_frames_to_write =
-            (audio_frames_remaining > audio_batch_frames_max) ?
-                  audio_batch_frames_max : audio_frames_remaining;
-      unsigned audio_frames_written  =
-            audio_batch_cb(audio_out_ptr, audio_frames_to_write);
-
-      if (audio_frames_written == 0)
-         break;	/* frontend can't accept any more this frame */
-
-      if (audio_frames_written < audio_frames_to_write)
-         audio_batch_frames_max = audio_frames_written;
-
-      audio_frames_remaining -= audio_frames_written;
-      audio_out_ptr          += audio_frames_written << 1;
+      unsigned want = frames - done, took;
+      if (want > audio_batch_frames_max)
+         want = audio_batch_frames_max;
+      took = use_float_output
+           ? (unsigned)audio_batch_cb_float(audio_mix + done * 2, want)
+           : (unsigned)audio_batch_cb(audio_out16 + done * 2, want);
+      if (!took)
+         break;
+      if (took < want)
+         audio_batch_frames_max = took;
+      done += took;
    }
-   while (audio_frames_remaining > 0);
 }
 
-qboolean SNDDMA_Init(dma_t *dma)
-{
-   shm                    = dma;
-   shm->speed             = audio_samplerate;
-   /* Stereo frames per video frame.  audio_samplerate
-    * and framerate are both set by update_variables()
-    * which runs before this in retro_load_game.
-    * S_Update_ uses this to mix exactly one video
-    * frame's worth of audio per call, matching what
-    * audio_step drains. */
-   shm->samples_per_frame = (int)(audio_samplerate / framerate);
-   /* Engine writes mixed audio directly into our
-    * linear output buffer; audio_step then hands
-    * that buffer straight to audio_batch_cb. */
-   shm->buffer            = (unsigned char *volatile)audio_out_buffer;
-
-   /* Float output buffer shares the same one-frame linear layout.  Hand the
-    * engine its pointer; s_float_output is (re)asserted from the negotiation
-    * result so a reload picks up the current frontend's capability. */
-   snd_float_buffer       = audio_out_buffer_f;
-   s_float_output         = use_float_output;
-
-   return true;
-}
 
 /*
  * CD (TODO)

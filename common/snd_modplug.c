@@ -36,13 +36,13 @@ static void S_MODPLUG_SetSettings (snd_stream_t *stream)
 	settings.mFlags     = MODPLUG_ENABLE_OVERSAMPLING;
 	settings.mChannels  = 2;
 	settings.mBits      = 16;
-	settings.mFrequency = shm->speed;
+	settings.mFrequency = snd_speed;
 	settings.mResamplingMode = MODPLUG_RESAMPLE_SPLINE;/*MODPLUG_RESAMPLE_FIR*/
 	settings.mLoopCount = 0;
 	ModPlug_SetSettings(&settings);
 
 	if (stream) {
-		stream->info.rate     = shm->speed;
+		stream->info.rate     = snd_speed;
 		stream->info.bits     = 16;
 		stream->info.width    = stream->info.bits / 8;
 		stream->info.channels = 2;

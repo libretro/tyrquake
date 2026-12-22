@@ -9,7 +9,10 @@
  * Vulkan validation layer and makes any message fail the run;
  * --upscale WxH stands in for a frontend temporal upscaler and checks
  * what the core hands it; --expect NAME fails the run unless that
- * renderer came up and drew.  tools/ci_render.sh runs the set.
+ * renderer came up and drew.  --wav FILE records the audio, --float-audio
+ * offers the core the float callback, and --expect-audio fails the run
+ * on silence or on samples at full scale.  tools/ci_render.sh runs the
+ * set.
  *
  *   cc -o headless tools/headless.c -Ilibretro-common/include \
  *      -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL -lm
@@ -662,8 +665,65 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
    free(rgb);
 }
 
+/* --wav FILE: what the core plays, as a 16 bit stereo WAV; with
+ * --float-audio the frontend offers the float callback, as RetroArch
+ * does, and the WAV is written from that. */
+/* --expect-audio fails the run when nothing was heard, or when any
+ * sample sat at full scale: a mix that is clamped there crackles. */
+static FILE *wav_file;
+static int   want_float_audio, expect_audio;
+static unsigned long wav_frames, audio_frames, audio_heard, audio_full;
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
-static size_t audio_batch(const int16_t *d, size_t f) { (void)d; return f; }
+static size_t audio_batch(const int16_t *d, size_t f)
+{
+   size_t i;
+   for (i = 0; i < f * 2; i++)
+   {
+      if (d[i])
+         audio_heard++;
+      if (d[i] >= 32767 || d[i] <= -32767)
+         audio_full++;
+   }
+   audio_frames += (unsigned long)f;
+   if (wav_file)
+   {
+      fwrite(d, 4, f, wav_file);
+      wav_frames += (unsigned long)f;
+   }
+   return f;
+}
+static size_t audio_batch_float(const float *d, size_t f)
+{
+   size_t i;
+   for (i = 0; i < f * 2; i++)
+   {
+      float v = d[i] * 32767.0f;
+      int16_t o = (int16_t)(v > 32767.0f ? 32767 : v < -32768.0f ? -32768 : (int)v);
+      if (d[i] != 0.0f)
+         audio_heard++;
+      if (!(d[i] < 0.99997f && d[i] > -0.99997f))
+         audio_full++;
+      if (wav_file)
+         fwrite(&o, 2, 1, wav_file);
+   }
+   audio_frames += (unsigned long)f;
+   if (wav_file)
+      wav_frames += (unsigned long)f;
+   return f;
+}
+static void wav_header(FILE *f, unsigned rate, unsigned long frames)
+{
+   unsigned char h[44];
+   unsigned long bytes = frames * 4;
+   memcpy(h, "RIFF", 4); memcpy(h + 8, "WAVEfmt ", 8); memcpy(h + 36, "data", 4);
+#define LE32(o, v) do { h[o] = (v) & 255; h[o+1] = ((v) >> 8) & 255; h[o+2] = ((v) >> 16) & 255; h[o+3] = ((v) >> 24) & 255; } while (0)
+   LE32(4, bytes + 36); LE32(16, 16); h[20] = 1; h[21] = 0; h[22] = 2; h[23] = 0;
+   LE32(24, rate); LE32(28, rate * 4); h[32] = 4; h[33] = 0; h[34] = 16; h[35] = 0;
+   LE32(40, bytes);
+#undef LE32
+   fseek(f, 0, SEEK_SET);
+   fwrite(h, 1, 44, f);
+}
 static void input_poll(void) {}
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
 { (void)p; (void)d; (void)i; (void)id; return 0; }
@@ -683,6 +743,11 @@ static bool env_cb(unsigned cmd, void *data)
          return true;
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
          *(const char **)data = save_dir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT:
+         if (!want_float_audio)
+            return false;
+         ((struct retro_audio_sample_float_callback *)data)->batch = audio_batch_float;
          return true;
       case RETRO_ENVIRONMENT_GET_VARIABLE:
       {
@@ -765,6 +830,14 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) sscanf(argv[++i], "%ux%u", &up_w, &up_h);
       else if (!strcmp(argv[i], "--glcore")) want_gl = 2;
       else if (!strcmp(argv[i], "--validate")) validation = 1;
+      else if (!strcmp(argv[i], "--float-audio")) want_float_audio = 1;
+      else if (!strcmp(argv[i], "--expect-audio")) expect_audio = 1;
+      else if (!strcmp(argv[i], "--wav") && i + 1 < argc)
+      {
+         wav_file = fopen(argv[++i], "wb");
+         if (wav_file)
+            wav_header(wav_file, 0, 0);
+      }
       else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect_backend = argv[++i];
       else if (!strcmp(argv[i], "--quiet")) quiet = 1;
       else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
@@ -826,6 +899,11 @@ int main(int argc, char **argv)
       hw.context_reset();
    for (frame_no = 0; frame_no < frames; frame_no++)
       core.run();
+   if (wav_file)
+   {
+      wav_header(wav_file, (unsigned)av.timing.sample_rate, wav_frames);
+      fclose(wav_file);
+   }
    printf("hash %016llx frames %d validation_errors %d\n",
          (unsigned long long)frame_hash_acc, frames, vk_validation_errors);
    if (up_w)
@@ -857,6 +935,16 @@ int main(int argc, char **argv)
    }
    if (vk_validation_errors)
       return 3;
+   if (expect_audio)
+   {
+      printf("audio frames %lu, samples heard %lu, at full scale %lu\n",
+            audio_frames, audio_heard, audio_full);
+      if (!audio_heard || audio_full)
+      {
+         fprintf(stderr, "audio: %s\n", audio_heard ? "samples at full scale" : "silence");
+         return 7;
+      }
+   }
    if (expect_backend)
    {
       if (!expect_seen)

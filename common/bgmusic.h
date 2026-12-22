@@ -34,6 +34,9 @@ void BGM_Shutdown (void);
 void BGM_Play (const char *filename);
 void BGM_Stop (void);
 void BGM_Update (void);
+/* Adds the next `frames` stereo frames of the music to out, floats in
+ * [-1, 1] at out_rate Hz. */
+void BGM_Mix (float *out, int frames, int out_rate);
 void BGM_Pause (void);
 void BGM_Resume (void);
 

@@ -129,7 +129,7 @@ static qboolean Music_Open(snd_stream_t *stream)
 		goto fail;
 	stream->info.rate = rate;
 	stream->info.channels = channels;
-	stream->info.width = s_float_output ? 4 : 2;
+	stream->info.width = 4;	/* float: what the mixer works in */
 	stream->info.bits = stream->info.width * 8;
 	return true;
 

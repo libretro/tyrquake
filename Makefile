@@ -723,18 +723,14 @@ endif
 LDFLAGS += $(LIBS)
 CORE_DIR := .
 
-# Per-file -O3 overrides for two TUs whose hot inner loops auto-vectorize
+# Per-file -O3 overrides for a few TUs whose hot inner loops auto-vectorize
 # at -O3 but not at the project default -O2.  Bumping these specific files
 # (rather than the whole tree) keeps the build-time and code-size effect
 # narrow and avoids the inlining/peeling changes -O3 would impose on the
 # rest of the codebase.
 #
-# snd_mix.c:
-#   - paintbuffer clamp loop (per-chunk saturation clip on int32 stereo
-#     samples).
-#   - BGM stream mix-in loop (paintbuffer[i].left/right += s_rawsamples[]).
-#   gcc -O3 auto-vec emits 16-byte SSE/NEON vectors on both; -O2 leaves
-#   them scalar.  Combined per-frame saving ~0.8us at 60Hz.
+# snd_main.c:
+#   - the per-voice mixing loops, the music add and the output pass.
 #
 # r_alias.c:
 #   - R_AliasBlendPoseVerts pose-interpolation lerp inner loop
@@ -747,7 +743,8 @@ CORE_DIR := .
 # platforms whose CFLAGS already pin -O3 (e.g. libnx) -- last -O wins,
 # and -O3 -O3 == -O3.
 ifneq ($(DEBUG), 1)
-$(CORE_DIR)/common/snd_mix.o: CFLAGS += -O3
+$(CORE_DIR)/common/snd_main.o: CFLAGS += -O3
+$(CORE_DIR)/common/bgmusic.o: CFLAGS += -O3
 $(CORE_DIR)/common/r_alias.o: CFLAGS += -O3
 endif
 ifneq ($(MP3LIB),mpg123)

@@ -127,9 +127,8 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/snd_opus.c \
 	$(CORE_DIR)/common/snd_umx.c \
 	$(CORE_DIR)/common/snd_wave.c \
-	$(CORE_DIR)/common/snd_dma.c \
+	$(CORE_DIR)/common/snd_main.c \
 	$(CORE_DIR)/common/snd_mem.c \
-	$(CORE_DIR)/common/snd_mix.c \
 	$(CORE_DIR)/common/sprite_model.c \
 	$(CORE_DIR)/common/sv_main.c \
 	$(CORE_DIR)/common/sv_move.c \

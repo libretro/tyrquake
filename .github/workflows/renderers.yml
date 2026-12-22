@@ -2,7 +2,7 @@ name: Renderers
 
 # Builds the core and runs every renderer that works without a GPU
 # (software, Vulkan on lavapipe under the validation layer, OpenGL on
-# llvmpipe) through tools/ci_render.sh.  The Direct3D devices are
+# llvmpipe) and the sound checks through tools/ci_render.sh.  The Direct3D devices are
 # compiled by the Windows job.
 
 on:
@@ -20,7 +20,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
-            libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
+            libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri \
+            gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static
 
       - name: Build
         run: make -j"$(nproc)"

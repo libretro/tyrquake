@@ -59,4 +59,34 @@ run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=open
 run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
     --expect opengl
 
+
+# Sound.  A battle's worth of effects must come out audible and under
+# full scale, through both callbacks; and the mixer's vector loops must
+# agree with its plain one.
+run "sound, 16 bit"                     "" --frames 1800 --expect-audio
+run "sound, float"                      "" --frames 1800 --float-audio --expect-audio
+
+kernel_test() {
+    label="$1"; shift
+    if "$@" > "${OUT}/log" 2>&1; then
+        echo "ok    ${label}"
+    else
+        echo "FAIL  ${label}"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+}
+${CC:-cc} -O2 -o "${OUT}/snd_kernel_test" tools/snd_kernel_test.c -Icommon -lm \
+    && kernel_test "mixer loops, vector" "${OUT}/snd_kernel_test"
+${CC:-cc} -O2 -DSND_KERNEL_NO_SIMD -o "${OUT}/snd_kernel_plain" \
+    tools/snd_kernel_test.c -Icommon -lm \
+    && kernel_test "mixer loops, plain" "${OUT}/snd_kernel_plain"
+# NEON, where a cross compiler and an emulator are at hand.
+if command -v aarch64-linux-gnu-gcc > /dev/null 2>&1 \
+   && command -v qemu-aarch64-static > /dev/null 2>&1; then
+    aarch64-linux-gnu-gcc -O2 -static -o "${OUT}/snd_kernel_a64" \
+        tools/snd_kernel_test.c -Icommon -lm \
+        && kernel_test "mixer loops, AArch64 NEON" qemu-aarch64-static "${OUT}/snd_kernel_a64"
+fi
+
 exit ${fail}
