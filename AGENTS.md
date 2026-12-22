@@ -37,6 +37,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   video it is the video thread's frame, not the core's: a renderer
   keeps its own ring and fences, and takes `lock_queue` for every
   submit and wait. `HL_STUCK_SYNC=1` with `tools/headless.c` checks it.
+- **What was handed to the frontend outlives the frame.** It may still
+  be showing a frame, or feeding its depth and motion vectors to an
+  upscaler, when the next one starts. Targets replaced on a change of
+  size are set aside for a number of frames, not destroyed at once.
+  `HL_UPSCALE_TOGGLE=N` with `tools/headless.c --upscale` checks it.
 - **No `SET_SYSTEM_AV_INFO` unless the geometry or rate really changed.**
 
 ## Renderers

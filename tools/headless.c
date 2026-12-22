@@ -26,6 +26,11 @@
  *
  *   HL_STUCK_SYNC=1 headless tyrquake_libretro.so id1/pak0.pak \
  *      --frames 300 --vulkan --validate --opt tyrquake_renderer=vulkan
+ *
+ * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
+ * and on every N frames, as from the frontend's menu during play, and
+ * touches each frame's depth and motion vectors a frame late.  A
+ * renderer that destroys its targets on the change fails validation.
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -67,9 +72,18 @@ static int   want_vulkan;
 static int   frame_no;
 static int   want_gl;      /* 1 compat, 2 core */
 static unsigned up_w, up_h, up_calls, up_bad;
+/* HL_UPSCALE_TOGGLE=N: the upscaler is off for N frames, on for N, and
+ * so on, as when it is switched in the frontend's menu during play.  The
+ * images of the frame before are then touched one frame late, as a video
+ * thread that has not come to them yet would. */
+static struct retro_hw_upscaler_inputs up_cur, up_prev;
+static int up_have_cur, up_have_prev, up_cur_frame, up_prev_frame;
 static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
 {
+   const char *t = getenv("HL_UPSCALE_TOGGLE");
    (void)h;
+   if (t && atoi(t) > 0 && ((frame_no / atoi(t)) & 1) == 0)
+      return false;
    rq->output_width = up_w * 2; rq->output_height = up_h * 2;
    rq->render_width = up_w; rq->render_height = up_h;
    rq->min_render_width = 16; rq->min_render_height = 16;
@@ -80,6 +94,12 @@ static void up_set_inputs(void *h, const struct retro_hw_upscaler_inputs *in)
 {
    (void)h;
    up_calls++;
+   if (in)
+   {
+      up_prev = up_cur; up_have_prev = up_have_cur; up_prev_frame = up_cur_frame;
+      up_cur  = *in;    up_have_cur  = 1;
+      up_cur_frame = frame_no;
+   }
    if (!in || !in->motion_vectors.image || !in->depth.image
          || in->motion_vectors.width != up_w || in->depth.height != up_h
          || in->jitter_x < -0.5f || in->jitter_x > 0.5f || in->jitter_y < -0.5f || in->jitter_y > 0.5f)
@@ -423,6 +443,24 @@ static void vk_readback(unsigned w, unsigned h)
    memset(&cbi, 0, sizeof(cbi));
    cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
    vkBeginCommandBuffer(cb, &cbi);
+   if (up_have_prev && getenv("HL_UPSCALE_TOGGLE") && frame_no - up_prev_frame <= 3)
+   {
+      VkImageMemoryBarrier t[2];
+      memset(t, 0, sizeof(t));
+      t[0].sType = t[1].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+      t[0].srcQueueFamilyIndex = t[0].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      t[1].srcQueueFamilyIndex = t[1].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+      t[0].oldLayout = t[0].newLayout = (VkImageLayout)up_prev.motion_vectors.state;
+      t[0].image = (VkImage)(uintptr_t)up_prev.motion_vectors.image;
+      t[0].subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+      t[0].subresourceRange.levelCount = t[0].subresourceRange.layerCount = 1;
+      t[1].oldLayout = t[1].newLayout = (VkImageLayout)up_prev.depth.state;
+      t[1].image = (VkImage)(uintptr_t)up_prev.depth.image;
+      t[1].subresourceRange.aspectMask = VK_IMAGE_ASPECT_DEPTH_BIT;
+      t[1].subresourceRange.levelCount = t[1].subresourceRange.layerCount = 1;
+      vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+            VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 2, t);
+   }
    memset(&b, 0, sizeof(b));
    b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
    b.srcAccessMask = 0;

@@ -662,29 +662,104 @@ static void hwvk_vb_destroy(int vb)
     }
 }
 
+/* One slot's images, views and framebuffers. */
+typedef struct vk_target_set_s {
+    VkImage        image, mv_image, depth;
+    VkDeviceMemory mem, mv_mem, depth_mem;
+    VkImageView    view, mv_view, depth_view;
+    VkFramebuffer  fb, mv_fb;
+} vk_target_set_t;
+
+/* Targets of a size no longer drawn at.  The frontend may still hold
+ * the last frames made in them, and their depth and motion vectors for
+ * its upscaler, so they are kept for a number of frames after the
+ * change and only then destroyed. */
+#define VK_RETIRE_FRAMES 16
+#define VK_MAX_RETIRED   8
+static struct {
+    vk_target_set_t set[VK_FRAME_SLOTS];
+    int             frames_left;
+} vk_retired[VK_MAX_RETIRED];
+
+static void vk_target_set_destroy(vk_target_set_t *t)
+{
+    if (t->fb)         vkf.DestroyFramebuffer(vk_dev, t->fb, NULL);
+    if (t->mv_fb)      vkf.DestroyFramebuffer(vk_dev, t->mv_fb, NULL);
+    if (t->view)       vkf.DestroyImageView(vk_dev, t->view, NULL);
+    if (t->mv_view)    vkf.DestroyImageView(vk_dev, t->mv_view, NULL);
+    if (t->depth_view) vkf.DestroyImageView(vk_dev, t->depth_view, NULL);
+    if (t->image)      vkf.DestroyImage(vk_dev, t->image, NULL);
+    if (t->mv_image)   vkf.DestroyImage(vk_dev, t->mv_image, NULL);
+    if (t->depth)      vkf.DestroyImage(vk_dev, t->depth, NULL);
+    if (t->mem)        vkf.FreeMemory(vk_dev, t->mem, NULL);
+    if (t->mv_mem)     vkf.FreeMemory(vk_dev, t->mv_mem, NULL);
+    if (t->depth_mem)  vkf.FreeMemory(vk_dev, t->depth_mem, NULL);
+    memset(t, 0, sizeof(*t));
+}
+
+static void vk_slot_take_targets(vk_slot_t *s, vk_target_set_t *t)
+{
+    t->image = s->image;   t->mv_image = s->mv_image;   t->depth = s->depth;
+    t->mem   = s->mem;     t->mv_mem   = s->mv_mem;     t->depth_mem = s->depth_mem;
+    t->view  = s->view;    t->mv_view  = s->mv_view;    t->depth_view = s->depth_view;
+    t->fb    = s->fb;      t->mv_fb    = s->mv_fb;
+    s->fb = s->mv_fb = VK_NULL_HANDLE;
+    s->view = s->mv_view = s->depth_view = VK_NULL_HANDLE;
+    s->image = s->mv_image = s->depth = VK_NULL_HANDLE;
+    s->mem = s->mv_mem = s->depth_mem = VK_NULL_HANDLE;
+}
+
+/* Destroys the targets now: for the context going away, after a wait. */
 static void vk_targets_destroy(void)
 {
-    unsigned i;
+    unsigned i, k;
     for (i = 0; i < vk_num_slots; i++)
     {
-        vk_slot_t *s = &vk_slots[i];
-        if (s->fb)       vkf.DestroyFramebuffer(vk_dev, s->fb, NULL);
-        if (s->mv_fb)    vkf.DestroyFramebuffer(vk_dev, s->mv_fb, NULL);
-        if (s->view)     vkf.DestroyImageView(vk_dev, s->view, NULL);
-        if (s->mv_view)  vkf.DestroyImageView(vk_dev, s->mv_view, NULL);
-        if (s->image)    vkf.DestroyImage(vk_dev, s->image, NULL);
-        if (s->mv_image) vkf.DestroyImage(vk_dev, s->mv_image, NULL);
-        if (s->mem)      vkf.FreeMemory(vk_dev, s->mem, NULL);
-        if (s->mv_mem)   vkf.FreeMemory(vk_dev, s->mv_mem, NULL);
-        if (s->depth_view) vkf.DestroyImageView(vk_dev, s->depth_view, NULL);
-        if (s->depth)      vkf.DestroyImage(vk_dev, s->depth, NULL);
-        if (s->depth_mem)  vkf.FreeMemory(vk_dev, s->depth_mem, NULL);
-        s->fb = s->mv_fb = VK_NULL_HANDLE;
-        s->view = s->mv_view = s->depth_view = VK_NULL_HANDLE;
-        s->image = s->mv_image = s->depth = VK_NULL_HANDLE;
-        s->mem = s->mv_mem = s->depth_mem = VK_NULL_HANDLE;
+        vk_target_set_t t;
+        vk_slot_take_targets(&vk_slots[i], &t);
+        vk_target_set_destroy(&t);
+    }
+    for (k = 0; k < VK_MAX_RETIRED; k++)
+    {
+        for (i = 0; i < VK_FRAME_SLOTS; i++)
+            vk_target_set_destroy(&vk_retired[k].set[i]);
+        vk_retired[k].frames_left = 0;
     }
     vk_w = vk_h = 0;
+}
+
+/* Sets the targets aside for a change of size.  With no room left to
+ * keep them, the oldest set kept goes first, after a wait. */
+static void vk_targets_retire(void)
+{
+    unsigned i, k, pick = 0;
+    for (k = 0; k < VK_MAX_RETIRED; k++)
+        if (vk_retired[k].frames_left <= 0)
+            break;
+    if (k == VK_MAX_RETIRED)
+    {
+        for (k = 1; k < VK_MAX_RETIRED; k++)
+            if (vk_retired[k].frames_left < vk_retired[pick].frames_left)
+                pick = k;
+        vk_wait_idle_locked();
+        for (i = 0; i < VK_FRAME_SLOTS; i++)
+            vk_target_set_destroy(&vk_retired[pick].set[i]);
+        k = pick;
+    }
+    for (i = 0; i < vk_num_slots && i < VK_FRAME_SLOTS; i++)
+        vk_slot_take_targets(&vk_slots[i], &vk_retired[k].set[i]);
+    vk_retired[k].frames_left = VK_RETIRE_FRAMES;
+    vk_w = vk_h = 0;
+}
+
+/* A frame has gone out: the sets kept are one frame nearer their end. */
+static void vk_retired_tick(void)
+{
+    unsigned i, k;
+    for (k = 0; k < VK_MAX_RETIRED; k++)
+        if (vk_retired[k].frames_left > 0 && --vk_retired[k].frames_left == 0)
+            for (i = 0; i < VK_FRAME_SLOTS; i++)
+                vk_target_set_destroy(&vk_retired[k].set[i]);
 }
 
 static qboolean vk_targets_create(int w, int h)
@@ -784,13 +859,12 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 
     if (w != vk_w || h != vk_h)
     {
-        /* Nothing to wait for the first time: there are no targets yet. */
-        if (vk_w || vk_h)
-            vk_wait_idle_locked();
-        vk_targets_destroy();
+        /* The old targets are set aside, not destroyed and not waited
+         * for: the frontend may still be showing a frame made in them. */
+        vk_targets_retire();
         if (!vk_targets_create(w, h))
         {
-            vk_targets_destroy();
+            vk_targets_retire();
             return false;
         }
     }
@@ -962,6 +1036,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (vk_if->unlock_queue)
         vk_if->unlock_queue(vk_if->handle);
     vk_next_slot = (vk_next_slot + 1) % vk_num_slots;
+    vk_retired_tick();
 
     if (hw_upscale_active && hw_view.valid && vk_up && vk_up->set_inputs)
     {
@@ -1127,6 +1202,7 @@ static qboolean vk_render_passes(void)
     VkAttachmentDescription att[2];
     VkAttachmentReference   color_ref, depth_ref;
     VkSubpassDescription    sub;
+    VkSubpassDependency    dep;
     VkRenderPassCreateInfo  ci;
 
     memset(att, 0, sizeof(att));
@@ -1156,6 +1232,20 @@ static qboolean vk_render_passes(void)
     ci.pAttachments    = att;
     ci.subpassCount    = 1;
     ci.pSubpasses      = &sub;
+    /* What follows the pass samples its colour and its depth (the motion
+     * vector pass here, the frontend and its upscaler after): the change
+     * of layout at the pass's end is made to come before those reads. */
+    memset(&dep, 0, sizeof(dep));
+    dep.srcSubpass    = 0;
+    dep.dstSubpass    = VK_SUBPASS_EXTERNAL;
+    dep.srcStageMask  = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                      | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT;
+    dep.dstStageMask  = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT;
+    dep.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                      | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    dep.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    ci.dependencyCount = 1;
+    ci.pDependencies   = &dep;
     if (vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_pass) != VK_SUCCESS)
         return false;
 

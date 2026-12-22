@@ -375,6 +375,9 @@ static void d12_drain(void)
     }
 }
 
+#define D12_MAX_RETIRED   8
+static void d12_retired_release(unsigned k);
+
 static void d12_targets_destroy(void)
 {
     unsigned i;
@@ -384,7 +387,63 @@ static void d12_targets_destroy(void)
         D12_RELEASE(d12_slots[i].depth);
         D12_RELEASE(d12_slots[i].mv);
     }
+    for (i = 0; i < D12_MAX_RETIRED; i++)
+        d12_retired_release(i);
     d12_w = d12_h = 0;
+}
+
+/* Targets of a size no longer drawn at.  The frontend may still hold
+ * the last frames made in them, and their depth and motion vectors for
+ * its upscaler: they are kept for a number of frames and then let go. */
+#define D12_RETIRE_FRAMES 16
+static struct {
+    ID3D12Resource *res[D12_MAX_SLOTS * 3];
+    int             frames_left;
+} d12_retired[D12_MAX_RETIRED];
+
+static void d12_retired_release(unsigned k)
+{
+    unsigned i;
+    for (i = 0; i < D12_MAX_SLOTS * 3; i++)
+        D12_RELEASE(d12_retired[k].res[i]);
+    d12_retired[k].frames_left = 0;
+}
+
+static void d12_targets_retire(void)
+{
+    unsigned i, k, pick = 0;
+    for (k = 0; k < D12_MAX_RETIRED; k++)
+        if (d12_retired[k].frames_left <= 0)
+            break;
+    if (k == D12_MAX_RETIRED)
+    {
+        /* No room: the oldest set kept goes first, after a wait. */
+        for (k = 1; k < D12_MAX_RETIRED; k++)
+            if (d12_retired[k].frames_left < d12_retired[pick].frames_left)
+                pick = k;
+        d12_drain();
+        d12_retired_release(pick);
+        k = pick;
+    }
+    for (i = 0; i < D12_MAX_SLOTS; i++)
+    {
+        d12_retired[k].res[i * 3 + 0] = d12_slots[i].color;
+        d12_retired[k].res[i * 3 + 1] = d12_slots[i].depth;
+        d12_retired[k].res[i * 3 + 2] = d12_slots[i].mv;
+        d12_slots[i].color = NULL;
+        d12_slots[i].depth = NULL;
+        d12_slots[i].mv    = NULL;
+    }
+    d12_retired[k].frames_left = D12_RETIRE_FRAMES;
+    d12_w = d12_h = 0;
+}
+
+static void d12_retired_tick(void)
+{
+    unsigned k;
+    for (k = 0; k < D12_MAX_RETIRED; k++)
+        if (d12_retired[k].frames_left > 0 && --d12_retired[k].frames_left == 0)
+            d12_retired_release(k);
 }
 
 static qboolean d12_targets_create(int w, int h)
@@ -473,13 +532,12 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     }
     if (*pw != d12_w || *ph != d12_h)
     {
-        /* Nothing to wait for the first time: there are no targets yet. */
-        if (d12_w || d12_h)
-            d12_drain();
-        d12_targets_destroy();
+        /* The old targets are set aside, not released and not waited
+         * for: the frontend may still be showing a frame made in them. */
+        d12_targets_retire();
         if (!d12_targets_create(*pw, *ph))
         {
-            d12_targets_destroy();
+            d12_targets_retire();
             return false;
         }
     }
@@ -689,6 +747,7 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                                    d12_fence, s->fence_value);
     else
         d12_if->set_texture(d12_if->handle, s->color, DXGI_FORMAT_R8G8B8A8_UNORM);
+    d12_retired_tick();
     d12_cur = NULL;
 }
 
