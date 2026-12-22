@@ -1189,7 +1189,7 @@ static void hwgl_shutdown(void)
 const hw_device_t hw_device_opengl = {
     "opengl", RHI_BACKEND_GL, 1,
     hwgl_init, hwgl_shutdown, hwgl_generation,
-    hwgl_tex_create, hwgl_tex_upload, hwgl_tex_destroy,
+    hwgl_tex_create, hwgl_tex_upload, hwgl_tex_destroy, NULL,
     hwgl_vb_create, hwgl_vb_destroy,
     hwgl_frame_begin, hwgl_frame_end
 };

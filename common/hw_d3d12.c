@@ -1040,7 +1040,7 @@ static void hwd12_shutdown(void)
 const hw_device_t hw_device_d3d12 = {
     "direct3d12", RHI_BACKEND_D3D12, 1,
     hwd12_init, hwd12_shutdown, hwd12_generation,
-    hwd12_tex_create, hwd12_tex_upload, hwd12_tex_destroy,
+    hwd12_tex_create, hwd12_tex_upload, hwd12_tex_destroy, NULL,
     hwd12_vb_create, hwd12_vb_destroy,
     hwd12_frame_begin, hwd12_frame_end
 };

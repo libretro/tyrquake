@@ -392,6 +392,100 @@ static void vk_image_barrier(VkImage image, uint32_t level, VkImageLayout from,
     vkf.CmdPipelineBarrier(vk_cur->cmd, src, dst, 0, 0, NULL, 0, NULL, 1, &b);
 }
 
+/* Blocks lent for one texture gather here and go out as one copy with
+ * one pair of layout changes, however many there are. */
+#define VK_MAX_LENT 256
+static VkBufferImageCopy vk_lent[VK_MAX_LENT];
+static unsigned          vk_num_lent;
+static int               vk_lent_tex = -1;
+static VkBuffer          vk_lent_buf;
+
+static qboolean vk_lent_overlaps(int x, int y, int w, int h)
+{
+    unsigned i;
+    for (i = 0; i < vk_num_lent; i++)
+    {
+        const VkBufferImageCopy *r = &vk_lent[i];
+        if (   x < r->imageOffset.x + (int)r->imageExtent.width
+            && r->imageOffset.x < x + w
+            && y < r->imageOffset.y + (int)r->imageExtent.height
+            && r->imageOffset.y < y + h)
+            return true;
+    }
+    return false;
+}
+
+static void vk_lent_flush(void)
+{
+    vk_tex_t *t;
+    if (!vk_num_lent || !vk_cur || vk_lent_tex < 0)
+    {
+        vk_num_lent = 0;
+        return;
+    }
+    t = &vk_tex[vk_lent_tex];
+    if (t->inited[0])
+        vk_image_barrier(t->image, 0,
+                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    else
+        vk_image_barrier(t->image, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                         VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                         0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                         VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    t->inited[0] = 1;
+    vkf.CmdCopyBufferToImage(vk_cur->cmd, vk_lent_buf, t->image,
+                             VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                             vk_num_lent, vk_lent);
+    vk_image_barrier(t->image, 0,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    vk_num_lent = 0;
+}
+
+static unsigned char *hwvk_tex_lend(int tex, int x, int y, int w, int h, int *pitch)
+{
+    VkBuffer buf;
+    VkDeviceSize off;
+    VkBufferImageCopy *r;
+    unsigned char *dst;
+
+    if (!vk_cur || tex < 0 || tex >= HW_MAX_TEXTURES || !vk_tex[tex].used
+        || w <= 0 || h <= 0)
+        return NULL;
+    dst = (unsigned char *)vk_stage((VkDeviceSize)w * h * 4, &buf, &off);
+    if (!dst)
+        return NULL;
+    /* Overlapping blocks of one copy are not allowed, and a first copy
+     * into a texture stands alone: both go out before this one. */
+    if (   vk_num_lent
+        && (   tex != vk_lent_tex || buf != vk_lent_buf
+            || vk_num_lent >= VK_MAX_LENT || !vk_tex[tex].inited[0]
+            || vk_lent_overlaps(x, y, w, h)))
+        vk_lent_flush();
+    vk_lent_tex = tex;
+    vk_lent_buf = buf;
+    r = &vk_lent[vk_num_lent++];
+    memset(r, 0, sizeof(*r));
+    r->bufferOffset                = off;
+    r->imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    r->imageSubresource.layerCount = 1;
+    r->imageOffset.x      = x;
+    r->imageOffset.y      = y;
+    r->imageExtent.width  = (uint32_t)w;
+    r->imageExtent.height = (uint32_t)h;
+    r->imageExtent.depth  = 1;
+    *pitch = w * 4;
+    return dst;
+}
+
 static void hwvk_tex_upload(int tex, int level, int x, int y, int w, int h,
                             const unsigned char *rgba, int pitch)
 {
@@ -402,6 +496,7 @@ static void hwvk_tex_upload(int tex, int level, int x, int y, int w, int h,
     VkBufferImageCopy r;
     int row;
 
+    vk_lent_flush();
     if (!vk_cur || tex < 0 || tex >= HW_MAX_TEXTURES || !vk_tex[tex].used
         || level >= vk_tex[tex].levels)
         return;
@@ -452,6 +547,8 @@ static void hwvk_tex_destroy(int tex)
     vk_tex_t *t;
     if (tex < 0 || tex >= HW_MAX_TEXTURES || !vk_tex[tex].used)
         return;
+    if (tex == vk_lent_tex)
+        vk_lent_flush();
     t = &vk_tex[tex];
     /* A frame in flight may still sample it: retire it with the slot. */
     if (vk_cur && vk_cur->num_dead_tex < VK_MAX_GARBAGE)
@@ -645,6 +742,7 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         return false;
 
     vk_cur         = s;
+    vk_num_lent    = 0;
     frame->verts   = (hw_vertex_t *)s->verts.ptr;
     frame->indices = (unsigned *)s->indices.ptr;
     /* The blocks are written straight into the slot's uniform buffer. */
@@ -672,6 +770,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     (void)num_indices;
     if (!s)
         return;
+    vk_lent_flush();
 
     memset(clear, 0, sizeof(clear));
     clear[0].color.float32[3]   = 1.0f;
@@ -1329,7 +1428,7 @@ static void hwvk_shutdown(void)
 const hw_device_t hw_device_vulkan = {
     "vulkan", RHI_BACKEND_VULKAN, 0,
     hwvk_init, hwvk_shutdown, hwvk_generation,
-    hwvk_tex_create, hwvk_tex_upload, hwvk_tex_destroy,
+    hwvk_tex_create, hwvk_tex_upload, hwvk_tex_destroy, hwvk_tex_lend,
     hwvk_vb_create, hwvk_vb_destroy,
     hwvk_frame_begin, hwvk_frame_end
 };

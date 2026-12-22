@@ -106,6 +106,10 @@ typedef struct hw_device_s {
     void     (*tex_upload)(int tex, int level, int x, int y, int w, int h,
                            const unsigned char *rgba, int pitch);
     void     (*tex_destroy)(int tex);
+    /* Memory to write a w by h block of level 0 into, taken as the upload
+     * when the frame is recorded; NULL (the entry or its answer) where
+     * the device cannot lend, and the caller then uses tex_upload. */
+    unsigned char *(*tex_lend)(int tex, int x, int y, int w, int h, int *pitch);
 
     int      (*vb_create)(const hw_vertex_t *v, unsigned count);
     void     (*vb_destroy)(int vb);

@@ -642,7 +642,7 @@ static void hwd9_shutdown(void)
 const hw_device_t hw_device_d3d9 = {
     "direct3d9", RHI_BACKEND_D3D9, 1,
     hwd9_init, hwd9_shutdown, hwd9_generation,
-    hwd9_tex_create, hwd9_tex_upload, hwd9_tex_destroy,
+    hwd9_tex_create, hwd9_tex_upload, hwd9_tex_destroy, NULL,
     hwd9_vb_create, hwd9_vb_destroy,
     hwd9_frame_begin, hwd9_frame_end
 };

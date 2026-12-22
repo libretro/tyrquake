@@ -644,7 +644,7 @@ static void hwd11_shutdown(void)
 const hw_device_t hw_device_d3d11 = {
     "direct3d11", RHI_BACKEND_D3D11, 1,
     hwd11_init, hwd11_shutdown, hwd11_generation,
-    hwd11_tex_create, hwd11_tex_upload, hwd11_tex_destroy,
+    hwd11_tex_create, hwd11_tex_upload, hwd11_tex_destroy, NULL,
     hwd11_vb_create, hwd11_vb_destroy,
     hwd11_frame_begin, hwd11_frame_end
 };

@@ -626,10 +626,21 @@ static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px)
                           LM_PAGE * 4);
     else
     {
-        unsigned char block[LM_MAX_BLOCK * LM_MAX_BLOCK * 4];
-        R_BuildLightMapHW(s, block, smax * 4);
-        hw_dev->tex_upload(hw_lm_tex[hs->lm_page], 0, hs->lm_x, hs->lm_y,
-                           smax, tmax, block, smax * 4);
+        /* Built in the device's own memory where it lends some. */
+        int pitch = 0;
+        unsigned char *lent = hw_dev->tex_lend
+            ? hw_dev->tex_lend(hw_lm_tex[hs->lm_page], hs->lm_x, hs->lm_y,
+                               smax, tmax, &pitch)
+            : NULL;
+        if (lent)
+            R_BuildLightMapHW(s, lent, pitch);
+        else
+        {
+            unsigned char block[LM_MAX_BLOCK * LM_MAX_BLOCK * 4];
+            R_BuildLightMapHW(s, block, smax * 4);
+            hw_dev->tex_upload(hw_lm_tex[hs->lm_page], 0, hs->lm_x, hs->lm_y,
+                               smax, tmax, block, smax * 4);
+        }
     }
 }
 
@@ -689,14 +700,27 @@ static void hw_level_build(void)
     hw_level_vb = hw_dev->vb_create(verts, cursor);
     free(verts);
 
-    page_px = (unsigned char *)malloc((size_t)LM_PAGE * LM_PAGE * 4);
+    page_px = NULL;
     for (i = 0; i < hw_lm_pages; i++)
     {
         int m, s;
+        unsigned char *px;
+        int pitch = 0;
         hw_lm_tex[i] = hw_dev->tex_create(LM_PAGE, LM_PAGE, 1, HW_TEX_LINEAR_CLAMP);
-        if (!page_px || hw_lm_tex[i] < 0)
+        if (hw_lm_tex[i] < 0)
             continue;
-        memset(page_px, 128, (size_t)LM_PAGE * LM_PAGE * 4);
+        /* The page is filled in the device's memory where it lends some,
+         * and in one buffer kept for all the pages where it does not. */
+        px = hw_dev->tex_lend
+           ? hw_dev->tex_lend(hw_lm_tex[i], 0, 0, LM_PAGE, LM_PAGE, &pitch) : NULL;
+        if (!px)
+        {
+            if (!page_px)
+                page_px = (unsigned char *)malloc((size_t)LM_PAGE * LM_PAGE * 4);
+            if (!page_px)
+                continue;
+        }
+        memset(px ? px : page_px, 128, (size_t)LM_PAGE * LM_PAGE * 4);
         for (m = 0; m < hw_num_models; m++)
         {
             hw_model_t *hm = &hw_models[m];
@@ -704,10 +728,11 @@ static void hw_level_build(void)
                 continue;
             for (s = 0; s < hm->model->numsurfaces; s++)
                 if (hm->surfs[s].lit && hm->surfs[s].lm_page == i)
-                    hw_surf_light(&hm->surfs[s], page_px);
+                    hw_surf_light(&hm->surfs[s], px ? px : page_px);
         }
-        hw_dev->tex_upload(hw_lm_tex[i], 0, 0, 0, LM_PAGE, LM_PAGE,
-                           page_px, LM_PAGE * 4);
+        if (!px)
+            hw_dev->tex_upload(hw_lm_tex[i], 0, 0, 0, LM_PAGE, LM_PAGE,
+                               page_px, LM_PAGE * 4);
     }
     free(page_px);
 }
