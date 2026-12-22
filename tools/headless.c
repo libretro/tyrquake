@@ -17,6 +17,15 @@
  *      --opt tyrquake_compute_rendering=disabled
  *
  * A camera can be placed from autoexec.cfg with the setpos command.
+ *
+ * HL_STUCK_SYNC=1 in the environment makes the frontend behave as one
+ * with its video on another thread looks to a core: the sync index does
+ * not follow the core's frames and nothing waits for the GPU between
+ * them.  A renderer that leans on the sync index for its frames' life
+ * fails validation under it:
+ *
+ *   HL_STUCK_SYNC=1 headless tyrquake_libretro.so id1/pak0.pak \
+ *      --frames 300 --vulkan --validate --opt tyrquake_renderer=vulkan
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,6 +391,14 @@ static void vk_readback(unsigned w, unsigned h)
            || vk_img.create_info.format == VK_FORMAT_B8G8R8A8_SRGB);
    int need = should_dump() || 1;
 
+   /* HL_STUCK_SYNC: the frame is neither read nor waited for, and the
+    * sync index stands still. */
+   if (getenv("HL_STUCK_SYNC"))
+   {
+      vk_nsems = 0;
+      return;
+   }
+
    memset(&cai, 0, sizeof(cai));
    cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
    cai.commandPool = vk_pool;
@@ -471,7 +488,8 @@ static void vk_readback(unsigned w, unsigned h)
    vkFreeCommandBuffers(vk_dev, vk_pool, 1, &cb);
    vkDestroyBuffer(vk_dev, buf, NULL);
    vkFreeMemory(vk_dev, mem, NULL);
-   vk_sync_index = (vk_sync_index + 1) % 3;
+   if (!getenv("HL_STUCK_SYNC"))
+      vk_sync_index = (vk_sync_index + 1) % 3;
 }
 
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)

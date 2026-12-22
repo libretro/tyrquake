@@ -31,8 +31,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   again in place.
 - **Nothing blocks.** `retro_run` returns promptly: no sleeps, no waits
   for the GPU to go idle, no fences waited on. A frame's resources are
-  released through the per-frame slots once the frontend's sync index
-  comes round.
+  released through the renderer's own frame slots once that slot's
+  fence has signalled; a slot still busy means the frame is skipped.
+- **The frontend's sync index is not a frame counter.** With threaded
+  video it is the video thread's frame, not the core's: a renderer
+  keeps its own ring and fences, and takes `lock_queue` for every
+  submit and wait. `HL_STUCK_SYNC=1` with `tools/headless.c` checks it.
 - **No `SET_SYSTEM_AV_INFO` unless the geometry or rate really changed.**
 
 ## Renderers

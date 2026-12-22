@@ -2,9 +2,11 @@
  * Vulkan device of the hardware rasteriser (hw_render.h).
  *
  * Shaders are the SPIR-V under shaders/generated/spv; every pipeline is
- * made in context_reset.  Frames follow the frontend's sync index: one
- * colour image, command buffer and set of stream buffers per index,
- * reused only after wait_sync_index.  No libvulkan link: every entry
+ * made in context_reset.  Frames go round a ring of the device's own:
+ * one colour image, command buffer, fence and set of stream buffers per
+ * slot, reused only once its fence has signalled and never waited for.
+ * The frontend's sync index is not used: with its video on another
+ * thread it does not follow the core's frames.  No libvulkan link: every entry
  * point comes from the frontend's loader.
  */
 
@@ -39,6 +41,7 @@ extern retro_log_printf_t  log_cb;
     X(CreateCommandPool) X(DestroyCommandPool) X(AllocateCommandBuffers) \
     X(BeginCommandBuffer) X(EndCommandBuffer) X(ResetCommandBuffer) \
     X(CmdPipelineBarrier) X(QueueSubmit) \
+    X(CreateFence) X(DestroyFence) X(ResetFences) X(GetFenceStatus) \
     X(CreateShaderModule) X(DestroyShaderModule) \
     X(CreatePipelineLayout) X(DestroyPipelineLayout) \
     X(CreateGraphicsPipelines) X(DestroyPipeline) \
@@ -98,6 +101,8 @@ typedef struct {
     VkImageView     view, mv_view, depth_view;
     VkFramebuffer   fb, mv_fb;
     VkCommandBuffer cmd;
+    VkFence         fence;    /* signalled when the slot's frame is done */
+    qboolean        pending;  /* submitted and not yet seen done */
     vk_buffer_t     verts, indices, ubo, staging;
     vk_buffer_t     extra[VK_MAX_EXTRA];
     int             num_extra;
@@ -130,7 +135,8 @@ static VkPipeline       vk_pipes[HW_PIPE_COUNT], vk_mv_pipe;
 static VkShaderModule   vk_vs[HW_VS_COUNT], vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
 
 static vk_slot_t       *vk_slots;
-static unsigned         vk_num_slots, vk_slot_mask;
+#define VK_FRAME_SLOTS 4
+static unsigned         vk_num_slots, vk_next_slot;
 static vk_slot_t       *vk_cur;
 static int              vk_w, vk_h;
 static vk_tex_t         vk_tex[HW_MAX_TEXTURES];
@@ -617,6 +623,21 @@ static int hwvk_vb_create(const hw_vertex_t *v, unsigned count)
     r.dstOffset = 0;
     r.size      = size;
     vkf.CmdCopyBuffer(vk_cur->cmd, src, vk_vbs[i].buf, 1, &r);
+    /* The draws of this same command buffer read what was just copied. */
+    {
+        VkBufferMemoryBarrier b;
+        memset(&b, 0, sizeof(b));
+        b.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+        b.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+        b.dstAccessMask       = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b.buffer              = vk_vbs[i].buf;
+        b.size                = VK_WHOLE_SIZE;
+        vkf.CmdPipelineBarrier(vk_cur->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0,
+                               0, NULL, 1, &b, 0, NULL);
+    }
     return i;
 }
 
@@ -730,12 +751,19 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     vk_cur = NULL;
     if (!vk_generation || !vk_if)
         return false;
-    if (vk_if->wait_sync_index)
-        vk_if->wait_sync_index(vk_if->handle);
-    index = vk_if->get_sync_index ? vk_if->get_sync_index(vk_if->handle) : 0;
-    if (index >= vk_num_slots)
-        index = 0;
-    s = &vk_slots[index];
+    /* The slots go round in the core's own order, each with a fence of
+     * its own: the frontend's sync index says nothing about them once
+     * its video runs on another thread, where it is that thread's frame
+     * and not this one's.  A slot whose last frame the GPU has not
+     * finished is not touched: the frame is skipped, never waited for. */
+    index = vk_next_slot;
+    s     = &vk_slots[index];
+    if (s->pending)
+    {
+        if (vkf.GetFenceStatus(vk_dev, s->fence) != VK_SUCCESS)
+            return false;
+        s->pending = false;
+    }
 
     /* The upscaler: whether it takes this frame, and at what size. */
     if (vk_up && vk_up->get_request)
@@ -926,11 +954,14 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &s->cmd;
+    vkf.ResetFences(vk_dev, 1, &s->fence);
     if (vk_if->lock_queue)
         vk_if->lock_queue(vk_if->handle);
-    vkf.QueueSubmit(vk_if->queue, 1, &si, VK_NULL_HANDLE);
+    if (vkf.QueueSubmit(vk_if->queue, 1, &si, s->fence) == VK_SUCCESS)
+        s->pending = true;
     if (vk_if->unlock_queue)
         vk_if->unlock_queue(vk_if->handle);
+    vk_next_slot = (vk_next_slot + 1) % vk_num_slots;
 
     if (hw_upscale_active && hw_view.valid && vk_up && vk_up->set_inputs)
     {
@@ -1251,15 +1282,11 @@ static qboolean vk_resources_create(void)
     if (!vk_mv_pipe)
         return false;
 
-    /* One slot per sync index the frontend can hand out. */
-    mask = vk_if->get_sync_index_mask ? vk_if->get_sync_index_mask(vk_if->handle) : 1;
-    if (!mask)
-        mask = 1;
-    vk_slot_mask = mask;
-    vk_num_slots = 0;
-    for (i = 0; i < VK_MAX_SLOTS; i++)
-        if (mask & (1u << i))
-            vk_num_slots = i + 1;
+    /* A fixed ring: the frame being drawn, and the three before it that
+     * the frontend may still be showing or holding for its video thread. */
+    (void)mask;
+    vk_num_slots = VK_FRAME_SLOTS;
+    vk_next_slot = 0;
     vk_slots  = (vk_slot_t *)calloc(vk_num_slots, sizeof(*vk_slots));
     if (!vk_slots)
         return false;
@@ -1278,6 +1305,13 @@ static qboolean vk_resources_create(void)
 
         if (vkf.AllocateCommandBuffers(vk_dev, &cai, &s->cmd) != VK_SUCCESS)
             return false;
+        {
+            VkFenceCreateInfo fci;
+            memset(&fci, 0, sizeof(fci));
+            fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+            if (vkf.CreateFence(vk_dev, &fci, NULL, &s->fence) != VK_SUCCESS)
+                return false;
+        }
         if (   !vk_buffer_create(&s->verts, sizeof(hw_vertex_t) * HW_MAX_VERTS,
                                  VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true)
             || !vk_buffer_create(&s->indices, sizeof(unsigned) * HW_MAX_INDICES,
@@ -1333,6 +1367,8 @@ static void vk_resources_destroy(void)
     {
         vk_slot_t *s = &vk_slots[i];
         vk_slot_collect(s);
+        if (s->fence)
+            vkf.DestroyFence(vk_dev, s->fence, NULL);
         vk_buffer_destroy(&s->verts);
         vk_buffer_destroy(&s->indices);
         vk_buffer_destroy(&s->ubo);
