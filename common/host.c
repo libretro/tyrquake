@@ -840,6 +840,7 @@ Host_Shutdown(void)
     Mod_Shutdown();
     Cmd_Shutdown();
     Cvar_Shutdown();
+    COM_ShutdownFilesystem();
 
     isdown = false;
 }

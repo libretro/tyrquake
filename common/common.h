@@ -188,6 +188,7 @@ extern const char **com_argv;
 unsigned COM_CheckParm(const char *parm);
 
 void COM_Init(void);
+void COM_ShutdownFilesystem(void);
 void COM_InitArgv(int argc, const char **argv);
 
 const char *COM_SkipPath(const char *pathname);

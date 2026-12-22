@@ -1092,7 +1092,16 @@ typedef struct pack_s
     char filename[MAX_OSPATH];
     int numfiles;
     packfile_t *files;
+    /* Kept open for the pack's lifetime: whole-file loads copy out of
+     * the mapping, or read at an offset, with no open/seek/close. */
+    RFILE *handle;
+    const uint8_t *map;
+    int64_t maplen;
+    int64_t size;
+    struct pack_s *next_open;
 } pack_t;
+
+static pack_t *com_openpacks;
 
 /* on disk */
 #define MAX_PACKPATH 56
@@ -1453,13 +1462,61 @@ static cache_user_t *loadcache;
 static byte *loadbuf;
 static int loadsize;
 
+/* Index of filename in the first pack that holds it, or -1 when a loose
+ * file comes first in the search path or nothing has it. */
+static int COM_FindPakFile(const char *filename, pack_t **pak_out)
+{
+   searchpath_t *search;
+   char path[MAX_OSPATH];
+   int i;
+
+   for (search = com_searchpaths; search; search = search->next)
+   {
+      if (search->pack)
+      {
+         pack_t *pak = search->pack;
+         if (!pak->handle)
+            continue;
+         for (i = 0; i < pak->numfiles; i++)
+            if (!strcmp(pak->files[i].name, filename))
+            {
+               *pak_out = pak;
+               return i;
+            }
+      }
+      else
+      {
+         if (!static_registered
+               && (strchr(filename, '/') || strchr(filename, '\\')))
+            continue;
+         if (COM_JoinPath(path, sizeof(path), search->filename, '/', filename) < 0)
+            continue;
+         if (path_is_valid(path))
+            return -1;
+      }
+   }
+   return -1;
+}
+
 static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
 {
-   RFILE *f;
+   RFILE *f = NULL;
    byte *buf = NULL;			/* quiet compiler warning */
-   int len = com_filesize = COM_FOpenFile(path, &f);  /* look for it in the filesystem or pack files */
-   if (!f)
-      return NULL;
+   pack_t *pak = NULL;
+   int pakidx  = COM_FindPakFile(path, &pak);
+   int len;
+
+   if (pakidx >= 0)
+   {
+      len = com_filesize = pak->files[pakidx].filelen;
+      file_from_pak      = 1;
+   }
+   else
+   {
+      len = com_filesize = COM_FOpenFile(path, &f);  /* look for it in the filesystem or pack files */
+      if (!f)
+         return NULL;
+   }
 
    /* Defensive: the filesize ultimately comes from the PAK
     * directory entry's filelen field, which is untrusted.  A
@@ -1468,7 +1525,8 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
     * Cap to a reasonable maximum (256 MB) -- larger than any
     * legitimate single Quake asset, smaller than int wraparound. */
    if (len < 0 || len > 256 * 1024 * 1024) {
-      rfclose(f);
+      if (f)
+         rfclose(f);
       com_filesize = -1;
       return NULL;
    }
@@ -1499,8 +1557,23 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
    buf[len] = 0;
 
    Draw_BeginDisc();
-   rfread(buf, 1, len, f);
-   rfclose(f);
+   if (pakidx >= 0)
+   {
+      int64_t pos = pak->files[pakidx].filepos;
+      if (pak->map)
+         memcpy(buf, pak->map + pos, (size_t)len);
+      else if (filestream_read_at(pak->handle, buf, len, pos) != len)
+      {
+         /* No positional I/O for this stream: seek and read. */
+         filestream_seek(pak->handle, pos, RETRO_VFS_SEEK_POSITION_START);
+         filestream_read(pak->handle, buf, len);
+      }
+   }
+   else
+   {
+      rfread(buf, 1, len, f);
+      rfclose(f);
+   }
    Draw_EndDisc();
 
    return buf;
@@ -1551,8 +1624,9 @@ static pack_t *COM_LoadPackFile(const char *packfile)
    pack_t *pack;
    int i, numfiles;
    unsigned short crc;
+   int64_t packsize;
 
-   if (COM_FileOpenRead(packfile, &packhandle) == -1)
+   if ((packsize = COM_FileOpenRead(packfile, &packhandle)) == -1)
       goto error;
 
    rfread(&header, 1, sizeof(header), packhandle);
@@ -1598,6 +1672,10 @@ static pack_t *COM_LoadPackFile(const char *packfile)
       snprintf(mfiles[i].name, sizeof(mfiles[i].name), "%s", dfiles[i].name);
       mfiles[i].filepos = LittleLong(dfiles[i].filepos);
       mfiles[i].filelen = LittleLong(dfiles[i].filelen);
+      /* An entry that runs past the end of the pack is never found. */
+      if (   mfiles[i].filepos < 0 || mfiles[i].filelen < 0
+          || (int64_t)mfiles[i].filepos + mfiles[i].filelen > packsize)
+         mfiles[i].name[0] = '\0';
    }
 
    Hunk_FreeToLowMark(mark);
@@ -1610,8 +1688,25 @@ static pack_t *COM_LoadPackFile(const char *packfile)
    pack->numfiles = numfiles;
    pack->files = mfiles;
 
+   pack->handle = packhandle;
+   pack->size   = packsize;
+   pack->map    = NULL;
+   pack->maplen = 0;
+   {
+      /* Map only where the drive is known not to go away under the
+       * mapping; everywhere else loads read at an offset. */
+      struct retro_vfs_volume vol;
+      if (   filestream_volume(packhandle, RETRO_VFS_VOLUME_WANT_KIND, &vol)
+          && (   vol.kind == RETRO_VFS_VOLUME_FIXED
+              || vol.kind == RETRO_VFS_VOLUME_RAM))
+         pack->map = filestream_map(packhandle, &pack->maplen);
+      if (pack->map && pack->maplen < packsize)
+         pack->map = NULL;
+   }
+   pack->next_open = com_openpacks;
+   com_openpacks   = pack;
+
    Con_Printf("Added packfile %s (%i files)\n", packfile, numfiles);
-   rfclose(packhandle);
 
    return pack;
 
@@ -1694,6 +1789,27 @@ Sets the gamedir and path to a different directory.
 FIXME - if home dir is available, should we create ~/.tyrquake/gamedir ??
 ================
 */
+
+/*
+================
+COM_ShutdownFilesystem
+
+Closes the packs; the search path itself lives on the hunk.
+================
+*/
+void COM_ShutdownFilesystem(void)
+{
+   pack_t *pak;
+   for (pak = com_openpacks; pak; pak = pak->next_open)
+   {
+      if (pak->handle)
+         rfclose(pak->handle);
+      pak->handle = NULL;
+      pak->map    = NULL;
+   }
+   com_openpacks  = NULL;
+   com_searchpaths = NULL;
+}
 
 /*
 ================
