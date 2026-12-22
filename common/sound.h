@@ -87,6 +87,11 @@ void S_Update(vec3_t origin, vec3_t v_forward, vec3_t v_right, vec3_t v_up);
  * is mixed and the sounds only move on by that much time. */
 void S_Render(float *out, short *out16, int frames);
 
+/* For whatever adds to the mix besides the voices (the music): a step of
+ * (l, r) that its coming in or going out leaves at out[0], with n frames
+ * left in the buffer.  It is taken up by an offset that dies away. */
+void S_AddStep(float *out, int n, float l, float r);
+
 sfx_t *S_PrecacheSound(const char *sample);
 void S_TouchSound(const char *sample);
 void S_BeginPrecaching(void);

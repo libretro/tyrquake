@@ -88,5 +88,11 @@ if command -v aarch64-linux-gnu-gcc > /dev/null 2>&1 \
         tools/snd_kernel_test.c -Icommon -lm \
         && kernel_test "mixer loops, AArch64 NEON" qemu-aarch64-static "${OUT}/snd_kernel_a64"
 fi
+if command -v arm-linux-gnueabihf-gcc > /dev/null 2>&1 \
+   && command -v qemu-arm-static > /dev/null 2>&1; then
+    arm-linux-gnueabihf-gcc -O2 -static -mfpu=neon -o "${OUT}/snd_kernel_a32" \
+        tools/snd_kernel_test.c -Icommon -lm \
+        && kernel_test "mixer loops, ARMv7 NEON" qemu-arm-static "${OUT}/snd_kernel_a32"
+fi
 
 exit ${fail}

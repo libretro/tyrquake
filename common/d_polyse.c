@@ -726,7 +726,7 @@ void D_PolysetScanLeftEdge(int height)
             d_tfrac &= 0xFFFF;
          }
          d_light += d_lightextrastep;
-         d_zi += d_ziextrastep;
+         d_zi = (int)((unsigned)d_zi + (unsigned)d_ziextrastep);	/* wraps */
          if (r_phongshading.value) {
             d_nx += d_nxextrastep;
             d_ny += d_nyextrastep;
@@ -747,7 +747,7 @@ void D_PolysetScanLeftEdge(int height)
             d_tfrac &= 0xFFFF;
          }
          d_light += d_lightbasestep;
-         d_zi += d_zibasestep;
+         d_zi = (int)((unsigned)d_zi + (unsigned)d_zibasestep);	/* wraps */
          if (r_phongshading.value) {
             d_nx += d_nxbasestep;
             d_ny += d_nybasestep;
@@ -1428,7 +1428,7 @@ void D_RasterizeAliasPolySmooth(void)
    d_sfracextrastep = (r_sstepy + r_sstepx * d_countextrastep) & 0xFFFF;
    d_tfracextrastep = (r_tstepy + r_tstepx * d_countextrastep) & 0xFFFF;
    d_lightextrastep = d_lightbasestep + working_lstepx;
-   d_ziextrastep = d_zibasestep + r_zistepx;
+   d_ziextrastep = (int)((unsigned)d_zibasestep + (unsigned)r_zistepx);
 
    if (r_phongshading.value) {
       /* Seed the normal interpolant at the start of the left edge.
@@ -1505,7 +1505,7 @@ void D_RasterizeAliasPolySmooth(void)
       d_sfracextrastep = (r_sstepy + r_sstepx * d_countextrastep) & 0xFFFF;
       d_tfracextrastep = (r_tstepy + r_tstepx * d_countextrastep) & 0xFFFF;
       d_lightextrastep = d_lightbasestep + working_lstepx;
-      d_ziextrastep = d_zibasestep + r_zistepx;
+      d_ziextrastep = (int)((unsigned)d_zibasestep + (unsigned)r_zistepx);
 
       if (r_phongshading.value) {
          /* Reseed the normal at the apex of the bottom-edge segment.

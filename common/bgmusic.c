@@ -454,6 +454,30 @@ static qboolean BGM_Fill (int want)
 	return false;
 }
 
+/* The music's contribution to the output as it stood after the last
+ * mix: its gain, the last frame it added, and whether it added any.
+ * Where it comes in, goes out or stops short, the step that leaves in
+ * the output is handed to S_AddStep, as a voice's is. */
+static float    bgm_gain;
+static float    bgm_out_l, bgm_out_r;
+static qboolean bgm_sounding;
+
+/* The frame at the read position, interpolated. */
+static void BGM_Frame (int width, int channels, float *l, float *r)
+{
+	float t = (float)(int)(bgm_frac >> 8) * (1.0f / 16777216.0f);
+	int   k = (int)bgm_pos * channels;
+	float a = BGM_Sample(width, k);
+	float b = BGM_Sample(width, k + channels);
+	*l = *r = a + (b - a) * t;
+	if (channels == 2)
+	{
+		a  = BGM_Sample(width, k + 1);
+		b  = BGM_Sample(width, k + 3);
+		*r = a + (b - a) * t;
+	}
+}
+
 /*
 ============
 BGM_Mix
@@ -464,16 +488,30 @@ those frames need and resampling from the decoder's rate as it adds.
 */
 void BGM_Mix (float *out, int frames, int out_rate)
 {
-	float    vol;
+	float    vol, g, dg, l = 0.0f, r = 0.0f;
 	uint64_t step;
 	uint32_t step_i, step_f;
-	int      width, channels, i;
+	int      width = 0, channels = 0, i;
+	qboolean plays;
 
-	if (!bgmstream || bgmstream->status != STREAM_PLAY || out_rate <= 0)
+	vol   = bgmvolume.value;
+	plays = bgmstream && bgmstream->status == STREAM_PLAY && out_rate > 0
+		&& !IS_NAN(vol) && vol > 0.0f;
+	if (plays)
+	{
+		width    = bgmstream->info.width;
+		channels = bgmstream->info.channels;
+		plays    = bgmstream->info.rate > 0 && channels >= 1 && channels <= 2
+			&& (width == 1 || width == 2 || width == 4);
+	}
+	if (!plays)
+	{
+		/* Stopped, paused or turned right down since the last frame. */
+		if (bgm_sounding)
+			S_AddStep(out, frames, bgm_out_l, bgm_out_r);
+		bgm_sounding = false;
 		return;
-	vol = bgmvolume.value;
-	if (IS_NAN(vol) || vol <= 0.0f)
-		return;
+	}
 	if (vol > 1.0f)
 		vol = 1.0f;
 	if (bgm_buf_stream != bgmstream)
@@ -482,14 +520,12 @@ void BGM_Mix (float *out, int frames, int out_rate)
 		bgm_have = 0;
 		bgm_pos  = bgm_frac = 0;
 	}
-	width    = bgmstream->info.width;
-	channels = bgmstream->info.channels;
-	if (bgmstream->info.rate <= 0 || channels < 1 || channels > 2
-			|| (width != 1 && width != 2 && width != 4))
-		return;
 	step   = (((uint64_t)(uint32_t)bgmstream->info.rate) << 32) / (uint32_t)out_rate;
 	step_i = (uint32_t)(step >> 32);
 	step_f = (uint32_t)step;
+	/* The gain moves to a new volume over the frame. */
+	g  = bgm_sounding ? bgm_gain : vol;
+	dg = (vol - g) / (float)frames;
 
 	while (frames > 0)
 	{
@@ -500,11 +536,23 @@ void BGM_Mix (float *out, int frames, int out_rate)
 		if ((int)bgm_pos + 1 >= bgm_have)
 		{
 			uint64_t need = (step * (uint64_t)frames >> 32) + 3;
-			if (!BGM_Fill(need > BGM_FRAMES ? BGM_FRAMES : (int)need))
+			if (!BGM_Fill(need > BGM_FRAMES ? BGM_FRAMES : (int)need)
+					|| (int)bgm_pos + 1 >= bgm_have)
+			{
+				/* Over, in the middle of the frame. */
+				if (bgm_sounding)
+					S_AddStep(out, frames, bgm_out_l, bgm_out_r);
+				bgm_sounding = false;
 				return;
-			if ((int)bgm_pos + 1 >= bgm_have)
-				return;	/* a decoder that hands out a frame at a time */
+			}
 			continue;
+		}
+		if (!bgm_sounding)
+		{
+			/* Coming in: the step its first frame makes. */
+			BGM_Frame(width, channels, &l, &r);
+			S_AddStep(out, frames, -l * g, -r * g);
+			bgm_sounding = true;
 		}
 		room = (((uint64_t)(bgm_have - 1)) << 32)
 		     - (((uint64_t)bgm_pos) << 32 | bgm_frac);
@@ -515,35 +563,37 @@ void BGM_Mix (float *out, int frames, int out_rate)
 		{
 			/* The decoder's rate is the output's: a plain add. */
 			const float *src = &bgm_buf.f[bgm_pos * 2];
-			for (i = 0; i < n * 2; i++)
-				out[i] += src[i] * vol;
-			bgm_pos += (uint32_t)n;
+			if (dg == 0.0f)
+				for (i = 0; i < n * 2; i++)
+					out[i] += src[i] * g;
+			else
+				for (i = 0; i < n; i++, g += dg)
+				{
+					out[i * 2]     += src[i * 2] * g;
+					out[i * 2 + 1] += src[i * 2 + 1] * g;
+				}
+			bgm_out_l = src[n * 2 - 2] * (dg == 0.0f ? g : g - dg);
+			bgm_out_r = src[n * 2 - 1] * (dg == 0.0f ? g : g - dg);
+			bgm_pos  += (uint32_t)n;
 		}
 		else
 		{
-			for (i = 0; i < n; i++)
+			for (i = 0; i < n; i++, g += dg)
 			{
 				uint32_t f = bgm_frac;
-				float    t = (float)(int)(f >> 8) * (1.0f / 16777216.0f);
-				int      k = (int)bgm_pos * channels;
-				float    a = BGM_Sample(width, k);
-				float    b = BGM_Sample(width, k + channels);
-				float    l = a + (b - a) * t, r = l;
-				if (channels == 2)
-				{
-					a = BGM_Sample(width, k + 1);
-					b = BGM_Sample(width, k + 3);
-					r = a + (b - a) * t;
-				}
-				out[i * 2]     += l * vol;
-				out[i * 2 + 1] += r * vol;
+				BGM_Frame(width, channels, &l, &r);
+				out[i * 2]     += l * g;
+				out[i * 2 + 1] += r * g;
 				bgm_frac += step_f;
 				bgm_pos  += step_i + (bgm_frac < f);
 			}
+			bgm_out_l = l * (g - dg);
+			bgm_out_r = r * (g - dg);
 		}
 		out    += n * 2;
 		frames -= n;
 	}
+	bgm_gain = vol;
 }
 
 void BGM_Update (void)

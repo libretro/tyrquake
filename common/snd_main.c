@@ -428,8 +428,9 @@ S_StopAllSounds(qboolean clear)
     total_channels = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS;	/* no statics */
     memset(channels, 0, sizeof(channels));
 
-    if (clear)
-	snd_step_l = snd_step_r = 0.0f;
+    /* There is no buffer of old samples to clear: what the voices were
+     * putting out dies away through the offset, without a click. */
+    (void)clear;
 }
 
 static void
@@ -607,7 +608,7 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 
 /* A step of (l, r) at out[0], dying away over n frames; what is left of
  * it after them is put back into the offset. */
-static void
+void
 S_AddStep(float *out, int n, float l, float r)
 {
     const float k = snd_decay;
