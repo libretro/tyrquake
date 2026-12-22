@@ -40,6 +40,8 @@ SYNCVAL="VK_VALIDATION_VALIDATE_SYNC=true VK_LAYER_ENABLES=VK_VALIDATION_FEATURE
 
 run "software"                          "" --expect software
 run "vulkan rasteriser"                 "" ${VK} --expect "vulkan rasteriser"
+# The test frontend reads the upscaler's inputs as RetroArch does, at the
+# video callback: a structure that lived on the core's stack is gone.
 run "vulkan rasteriser, upscaler"       "" ${VK} ${UP} --expect "vulkan rasteriser"
 # The upscaler switched on and off during play: targets handed to the
 # frontend must outlive the change of size.

@@ -71,6 +71,10 @@ typedef struct {
     ID3D12Resource *dead[D12_MAX_GARBAGE];
     int             num_dead;
     UINT64          fence_value;
+    /* What the upscaler was told about this slot's frame.  The
+     * frontend keeps the pointer until the video callback returns, and
+     * its video thread may read it after that. */
+    struct retro_hw_upscaler_inputs up_in;
 } d12_slot_t;
 
 static struct retro_hw_render_callback d12_hw;
@@ -767,24 +771,24 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
 
     if (mv_pass && d12_up && d12_up->set_inputs)
     {
-        struct retro_hw_upscaler_inputs in;
-        memset(&in, 0, sizeof(in));
-        in.flags = hw_view.reset ? RETRO_HW_UPSCALER_RESET : 0;
-        in.motion_vectors.image  = (uint64_t)(size_t)s->mv;
-        in.motion_vectors.format = (unsigned)DXGI_FORMAT_R16G16_FLOAT;
-        in.motion_vectors.state  = (unsigned)D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        in.motion_vectors.width  = (unsigned)d12_w;
-        in.motion_vectors.height = (unsigned)d12_h;
-        in.depth.image  = (uint64_t)(size_t)s->depth;
-        in.depth.format = (unsigned)DXGI_FORMAT_R32_TYPELESS;
-        in.depth.state  = (unsigned)D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        in.depth.width  = (unsigned)d12_w;
-        in.depth.height = (unsigned)d12_h;
-        in.jitter_x     = hw_view.jitter[0];
-        in.jitter_y     = hw_view.jitter[1];
-        in.mv_scale_x   = (float)d12_w;
-        in.mv_scale_y   = -(float)d12_h;   /* the shader's +Y is up */
-        d12_up->set_inputs(d12_up->handle, &in);
+        struct retro_hw_upscaler_inputs *in = &s->up_in;
+        memset(in, 0, sizeof(*in));
+        in->flags = hw_view.reset ? RETRO_HW_UPSCALER_RESET : 0;
+        in->motion_vectors.image  = (uint64_t)(size_t)s->mv;
+        in->motion_vectors.format = (unsigned)DXGI_FORMAT_R16G16_FLOAT;
+        in->motion_vectors.state  = (unsigned)D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        in->motion_vectors.width  = (unsigned)d12_w;
+        in->motion_vectors.height = (unsigned)d12_h;
+        in->depth.image  = (uint64_t)(size_t)s->depth;
+        in->depth.format = (unsigned)DXGI_FORMAT_R32_TYPELESS;
+        in->depth.state  = (unsigned)D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        in->depth.width  = (unsigned)d12_w;
+        in->depth.height = (unsigned)d12_h;
+        in->jitter_x     = hw_view.jitter[0];
+        in->jitter_y     = hw_view.jitter[1];
+        in->mv_scale_x   = (float)d12_w;
+        in->mv_scale_y   = -(float)d12_h;   /* the shader's +Y is up */
+        d12_up->set_inputs(d12_up->handle, in);
     }
 
     if (d12_v2 && d12_if->set_texture_fenced)

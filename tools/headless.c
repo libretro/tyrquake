@@ -92,20 +92,45 @@ static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
    rq->max_render_width = 8192; rq->max_render_height = 8192;
    return true;
 }
+/* As the frontend does, only the pointer is kept here; what it points
+ * at is read when the video callback comes, after the stack the core
+ * was on when it made the call has been written over. */
+static const struct retro_hw_upscaler_inputs *up_pending;
 static void up_set_inputs(void *h, const struct retro_hw_upscaler_inputs *in)
 {
    (void)h;
    up_calls++;
-   if (in)
-   {
-      up_prev = up_cur; up_have_prev = up_have_cur; up_prev_frame = up_cur_frame;
-      up_cur  = *in;    up_have_cur  = 1;
-      up_cur_frame = frame_no;
-   }
-   if (!in || !in->motion_vectors.image || !in->depth.image
+   up_pending = in;
+   if (!in)
+      up_bad++;
+}
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void up_scribble(void)
+{
+   volatile unsigned char pad[32768];
+   size_t i;
+   for (i = 0; i < sizeof(pad); i++)
+      pad[i] = 0xA5;
+}
+static void up_take_inputs(void)
+{
+   const struct retro_hw_upscaler_inputs *in = up_pending;
+   up_pending = NULL;
+   if (!in)
+      return;
+   up_scribble();
+   if (!in->motion_vectors.image || !in->depth.image
          || in->motion_vectors.width != up_w || in->depth.height != up_h
          || in->jitter_x < -0.5f || in->jitter_x > 0.5f || in->jitter_y < -0.5f || in->jitter_y > 0.5f)
+   {
       up_bad++;
+      return;
+   }
+   up_prev = up_cur; up_have_prev = up_have_cur; up_prev_frame = up_cur_frame;
+   up_cur  = *in;    up_have_cur  = 1;
+   up_cur_frame = frame_no;
 }
 static struct retro_hw_render_upscaler_interface up_if = { 1, NULL, up_get_request, up_set_inputs };
 static EGLDisplay egl_dpy;
@@ -592,6 +617,7 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
    uint8_t *rgb;
    unsigned x, y;
+   up_take_inputs();
    if (!data)
       return;
    if (data == RETRO_HW_FRAME_BUFFER_VALID && want_gl)

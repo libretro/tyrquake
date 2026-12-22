@@ -116,6 +116,10 @@ typedef struct {
     vk_buffer_t     dead_buf[VK_MAX_VBS];
     int             num_dead_tex, num_dead_buf;
     struct retro_vulkan_image retro;
+    /* What the upscaler was told about this slot's frame.  The
+     * frontend keeps the pointer until the video callback returns, and
+     * its video thread may read it after that. */
+    struct retro_hw_upscaler_inputs up_in;
 } vk_slot_t;
 
 static struct retro_hw_render_callback vk_hw;
@@ -1076,26 +1080,26 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
 
     if (hw_upscale_active && hw_view.valid && vk_up && vk_up->set_inputs)
     {
-        struct retro_hw_upscaler_inputs in;
-        memset(&in, 0, sizeof(in));
-        in.flags = hw_view.reset ? RETRO_HW_UPSCALER_RESET : 0;
-        in.motion_vectors.image  = VK_HANDLE64(s->mv_image);
-        in.motion_vectors.view   = VK_HANDLE64(s->mv_view);
-        in.motion_vectors.format = (unsigned)VK_FORMAT_R16G16_SFLOAT;
-        in.motion_vectors.state  = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        in.motion_vectors.width  = (unsigned)vk_w;
-        in.motion_vectors.height = (unsigned)vk_h;
-        in.depth.image  = VK_HANDLE64(s->depth);
-        in.depth.view   = VK_HANDLE64(s->depth_view);
-        in.depth.format = (unsigned)vk_depth_format;
-        in.depth.state  = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        in.depth.width  = (unsigned)vk_w;
-        in.depth.height = (unsigned)vk_h;
-        in.jitter_x     = hw_view.jitter[0];
-        in.jitter_y     = hw_view.jitter[1];
-        in.mv_scale_x   = (float)vk_w;
-        in.mv_scale_y   = (float)vk_h;
-        vk_up->set_inputs(vk_up->handle, &in);
+        struct retro_hw_upscaler_inputs *in = &s->up_in;
+        memset(in, 0, sizeof(*in));
+        in->flags = hw_view.reset ? RETRO_HW_UPSCALER_RESET : 0;
+        in->motion_vectors.image  = VK_HANDLE64(s->mv_image);
+        in->motion_vectors.view   = VK_HANDLE64(s->mv_view);
+        in->motion_vectors.format = (unsigned)VK_FORMAT_R16G16_SFLOAT;
+        in->motion_vectors.state  = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        in->motion_vectors.width  = (unsigned)vk_w;
+        in->motion_vectors.height = (unsigned)vk_h;
+        in->depth.image  = VK_HANDLE64(s->depth);
+        in->depth.view   = VK_HANDLE64(s->depth_view);
+        in->depth.format = (unsigned)vk_depth_format;
+        in->depth.state  = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        in->depth.width  = (unsigned)vk_w;
+        in->depth.height = (unsigned)vk_h;
+        in->jitter_x     = hw_view.jitter[0];
+        in->jitter_y     = hw_view.jitter[1];
+        in->mv_scale_x   = (float)vk_w;
+        in->mv_scale_y   = (float)vk_h;
+        vk_up->set_inputs(vk_up->handle, in);
     }
 
     vk_if->set_image(vk_if->handle, &s->retro, 0, NULL, VK_QUEUE_FAMILY_IGNORED);
