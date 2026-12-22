@@ -10,8 +10,9 @@
  * --upscale WxH stands in for a frontend temporal upscaler and checks
  * what the core hands it; --expect NAME fails the run unless that
  * renderer came up and drew.  --wav FILE records the audio, --float-audio
- * offers the core the float callback, and --expect-audio fails the run
- * on silence or on samples at full scale.  tools/ci_render.sh runs the
+ * offers the core the float callback, --expect-audio fails the run on
+ * silence or on samples at full scale, and --expect-smooth on a step
+ * from one sample to the next as well.  tools/ci_render.sh runs the
  * set.
  *
  *   cc -o headless tools/headless.c -Ilibretro-common/include \
@@ -689,6 +690,22 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 static FILE *wav_file;
 static int   want_float_audio, expect_audio;
 static unsigned long wav_frames, audio_frames, audio_heard, audio_full;
+/* --expect-smooth also fails the run on a step: a jump from one sample
+ * to the next of more than 4% of full scale that is over six times the
+ * change before it and after it, which a wave does not do and a voice
+ * cut off square does.  Counted on the left channel. */
+static int  expect_smooth;
+static long step_prev, step_d1, step_d2;	/* last sample, last two changes */
+static unsigned long audio_steps;
+static void audio_step_check(long v)
+{
+   long d = v - step_prev, a1 = labs(step_d1), a0 = labs(step_d2), a2 = labs(d);
+   if (a1 > 1311 && a1 > 6 * a0 && a1 > 6 * a2)
+      audio_steps++;
+   step_d2   = step_d1;
+   step_d1   = d;
+   step_prev = v;
+}
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t audio_batch(const int16_t *d, size_t f)
 {
@@ -699,6 +716,8 @@ static size_t audio_batch(const int16_t *d, size_t f)
          audio_heard++;
       if (d[i] >= 32767 || d[i] <= -32767)
          audio_full++;
+      if (!(i & 1))
+         audio_step_check(d[i]);
    }
    audio_frames += (unsigned long)f;
    if (wav_file)
@@ -719,6 +738,8 @@ static size_t audio_batch_float(const float *d, size_t f)
          audio_heard++;
       if (!(d[i] < 0.99997f && d[i] > -0.99997f))
          audio_full++;
+      if (!(i & 1))
+         audio_step_check(o);
       if (wav_file)
          fwrite(&o, 2, 1, wav_file);
    }
@@ -855,6 +876,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--validate")) validation = 1;
       else if (!strcmp(argv[i], "--float-audio")) want_float_audio = 1;
       else if (!strcmp(argv[i], "--expect-audio")) expect_audio = 1;
+      else if (!strcmp(argv[i], "--expect-smooth")) expect_audio = expect_smooth = 1;
       else if (!strcmp(argv[i], "--wav") && i + 1 < argc)
       {
          wav_file = fopen(argv[++i], "wb");
@@ -961,8 +983,13 @@ int main(int argc, char **argv)
       return 3;
    if (expect_audio)
    {
-      printf("audio frames %lu, samples heard %lu, at full scale %lu\n",
-            audio_frames, audio_heard, audio_full);
+      printf("audio frames %lu, samples heard %lu, at full scale %lu, steps %lu\n",
+            audio_frames, audio_heard, audio_full, audio_steps);
+      if (expect_smooth && audio_steps)
+      {
+         fprintf(stderr, "audio: steps\n");
+         return 7;
+      }
       if (!audio_heard || audio_full)
       {
          fprintf(stderr, "audio: %s\n", audio_heard ? "samples at full scale" : "silence");

@@ -18,7 +18,8 @@ fail=0
 mkdir -p "${OUT}"
 ${CC:-cc} -O1 -o "${HL}" tools/headless.c -Ilibretro-common/include \
     -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL -lm || exit 1
-printf 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
+# What the game is told to do; a run may set its own.
+CFG='playdemo demo1\n'
 
 # run <label> <env assignments or ""> <headless arguments...>
 # (each run with a save directory of its own: a config.cfg left by
@@ -26,6 +27,7 @@ printf 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
 run() {
     label="$1"; envs="$2"; shift 2
     rm -rf "${OUT}/save"
+    printf '%b' "${CFG}" > "${DATA}/id1/autoexec.cfg"
     if env ${envs} "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
            --save "${OUT}/save" \
            --out "${OUT}/frame" --every 100000 --frames "${FRAMES}" "$@" \
@@ -70,6 +72,13 @@ run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
 run "sound, 16 bit"                     "" --frames 1800 --expect-audio
 run "sound, float"                      "" --frames 1800 --float-audio --expect-audio
 
+# Clicks.  Turned down so that nothing reaches the limiter, a demo's
+# effects must start, end and replace one another without a step from
+# one sample to the next.
+CFG='volume 0.2\nplaydemo demo3\n'
+run "sound, no steps in the effects"    "" --frames 1500 --float-audio --expect-smooth
+CFG='playdemo demo1\n'
+
 kernel_test() {
     label="$1"; shift
     if "$@" > "${OUT}/log" 2>&1; then
@@ -85,6 +94,16 @@ ${CC:-cc} -O2 -o "${OUT}/snd_kernel_test" tools/snd_kernel_test.c -Icommon -lm \
 ${CC:-cc} -O2 -DSND_KERNEL_NO_SIMD -o "${OUT}/snd_kernel_plain" \
     tools/snd_kernel_test.c -Icommon -lm \
     && kernel_test "mixer loops, plain" "${OUT}/snd_kernel_plain"
+# The same for music that is started, paused, resumed, turned down,
+# stopped and started again: a test tone, made here.
+WAITS=$(i=0; while [ $i -lt 37 ]; do printf 'wait\\n'; i=$((i+1)); done)
+mkdir -p "${DATA}/id1/music"
+if "${OUT}/snd_kernel_test" tone "${DATA}/id1/music/citone.wav"; then
+    CFG="volume 0\\nbgmvolume 1\\nmap e1m1\\n${WAITS}music_loop 1\\nmusic citone\\n${WAITS}music_pause\\n${WAITS}music_resume\\n${WAITS}bgmvolume 0.3\\n${WAITS}music_stop\\n${WAITS}music citone\\n${WAITS}bgmvolume 0\\n"
+    run "sound, no steps in the music"  "" --frames 360 --float-audio --expect-smooth
+    CFG='playdemo demo1\n'
+fi
+
 # NEON, where a cross compiler and an emulator are at hand.
 if command -v aarch64-linux-gnu-gcc > /dev/null 2>&1 \
    && command -v qemu-aarch64-static > /dev/null 2>&1; then

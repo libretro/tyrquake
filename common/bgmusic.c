@@ -22,6 +22,7 @@
  *
  */
 
+#include <math.h>
 #include "quakedef.h"
 #include "console.h"
 #include "common.h"
@@ -397,6 +398,62 @@ static float BGM_Sample (int width, int k)
 	return (float)((int)bgm_buf.b[k] - 128) * (1.0f / 128.0f);
 }
 
+/* A stream at a higher rate than the output's has what lies above the
+ * output's range taken out before it is resampled, or it would fold back
+ * down as tones that are not in the music: two second order low-pass
+ * sections, run over the frames as they are decoded, in place.  Float
+ * streams only (Vorbis, FLAC); the few tracks that come as plain PCM
+ * are resampled as they are. */
+static struct {
+	int   in_rate, out_rate;	/* what the coefficients are for; 0: none */
+	float b0, b1, b2, a1, a2;
+	float z[2][2][2];		/* [section][channel][delay] */
+} bgm_lp;
+static int bgm_out_rate;
+
+static void BGM_LowPass (float *frames, int count, int channels)
+{
+	const int in_rate = bgmstream->info.rate;
+	int sec, c, i;
+
+	if (in_rate <= bgm_out_rate || bgm_out_rate <= 0)
+		return;
+	if (bgm_lp.in_rate != in_rate || bgm_lp.out_rate != bgm_out_rate)
+	{
+		/* Butterworth, at nine tenths of the output's half rate. */
+		double w  = 2.0 * 3.14159265358979323846 * 0.45 * bgm_out_rate / in_rate;
+		double cs = cos(w), al = sin(w) / (2.0 * 0.7071067811865476);
+		double a0 = 1.0 + al;
+		bgm_lp.b0 = (float)((1.0 - cs) * 0.5 / a0);
+		bgm_lp.b1 = (float)((1.0 - cs) / a0);
+		bgm_lp.b2 = bgm_lp.b0;
+		bgm_lp.a1 = (float)(-2.0 * cs / a0);
+		bgm_lp.a2 = (float)((1.0 - al) / a0);
+		bgm_lp.in_rate  = in_rate;
+		bgm_lp.out_rate = bgm_out_rate;
+		memset(bgm_lp.z, 0, sizeof(bgm_lp.z));
+	}
+	for (sec = 0; sec < 2; sec++)
+		for (c = 0; c < channels; c++)
+		{
+			float z1 = bgm_lp.z[sec][c][0], z2 = bgm_lp.z[sec][c][1];
+			float *p = frames + c;
+			for (i = 0; i < count; i++, p += channels)
+			{
+				float x = *p;
+				float y = bgm_lp.b0 * x + z1;
+				z1 = bgm_lp.b1 * x - bgm_lp.a1 * y + z2;
+				z2 = bgm_lp.b2 * x - bgm_lp.a2 * y;
+				*p = y;
+			}
+			/* (nothing so small that it slows the arithmetic) */
+			if (z1 < 1e-20f && z1 > -1e-20f) z1 = 0.0f;
+			if (z2 < 1e-20f && z2 > -1e-20f) z2 = 0.0f;
+			bgm_lp.z[sec][c][0] = z1;
+			bgm_lp.z[sec][c][1] = z2;
+		}
+}
+
 /* Keeps the frames not read yet and decodes up to `want` more behind
  * them.  False when there is nothing more to come: the stream ended and
  * does not loop, or failed, and has been stopped. */
@@ -426,6 +483,9 @@ static qboolean BGM_Fill (int want)
 				bgm_buf.b + (size_t)keep * frame_bytes);
 		if (res > 0)
 		{
+			if (bgmstream->info.width == 4)
+				BGM_LowPass(bgm_buf.f + (size_t)keep * bgmstream->info.channels,
+						res / frame_bytes, bgmstream->info.channels);
 			bgm_have += res / frame_bytes;
 			return true;
 		}
@@ -519,7 +579,9 @@ void BGM_Mix (float *out, int frames, int out_rate)
 		bgm_buf_stream = bgmstream;
 		bgm_have = 0;
 		bgm_pos  = bgm_frac = 0;
+		memset(bgm_lp.z, 0, sizeof(bgm_lp.z));
 	}
+	bgm_out_rate = out_rate;
 	step   = (((uint64_t)(uint32_t)bgmstream->info.rate) << 32) / (uint32_t)out_rate;
 	step_i = (uint32_t)(step >> 32);
 	step_f = (uint32_t)step;

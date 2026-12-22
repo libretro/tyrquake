@@ -200,6 +200,29 @@ static void bench(const char *label, int width, uint32_t step_i, uint32_t step_f
    printf("  %-34s %6.0f ns for 735 frames (%.2f ns a frame)\n", label, best, best / 735.0);
 }
 
+/* "tone FILE": two seconds of a 1 kHz tone at a quarter of full scale,
+ * 22050 Hz mono 16 bit, for tools/ci_render.sh to play as music. */
+static int write_tone(const char *path)
+{
+   static const unsigned char head[44] = {
+      'R','I','F','F', 0xAC,0x58,0x01,0x00, 'W','A','V','E', 'f','m','t',' ',
+      16,0,0,0, 1,0, 1,0, 0x22,0x56,0,0, 0x44,0xAC,0,0, 2,0, 16,0,
+      'd','a','t','a', 0x88,0x58,0x01,0x00 };
+   FILE *f = fopen(path, "wb");
+   int i;
+   if (!f)
+      return 1;
+   fwrite(head, 1, 44, f);
+   for (i = 0; i < 44100; i++)
+   {
+      int v = (int)(8192.0 * sin(6.283185307179586 * 1000.0 * i / 22050.0));
+      fputc(v & 255, f);
+      fputc((v >> 8) & 255, f);
+   }
+   fclose(f);
+   return 0;
+}
+
 int main(int argc, char **argv)
 {
    static const uint32_t steps[][2] = {
@@ -208,6 +231,9 @@ int main(int argc, char **argv)
       { 1, 0x80000000u }, { 0, 0xEB333333u }
    };
    int s, t, w;
+
+   if (argc > 2 && !strcmp(argv[1], "tone"))
+      return write_tone(argv[2]);
 
    for (w = 1; w <= 2; w++)
       for (s = 0; s < (int)(sizeof(steps) / sizeof(steps[0])); s++)
