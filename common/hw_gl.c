@@ -713,7 +713,8 @@ static void gl_set_pipe(int pipe)
     {
         /* Unit 1 is the lightmap, on lit world surfaces only. */
         int lightmap = (pipe == HW_PIPE_WORLD);
-        int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE || pipe == HW_PIPE_2D);
+        int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
+                     || pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);

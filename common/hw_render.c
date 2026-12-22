@@ -52,7 +52,8 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_VS_WORLD,  HW_FS_SKY,   1,   1,    0 },   /* SKY */
     { HW_VS_SCREEN, HW_FS_LIT,   1,   1,    0 },   /* ALIAS */
     { HW_VS_SCREEN, HW_FS_FLAT,  1,   1,    0 },   /* SPRITE */
-    { HW_VS_WORLD,  HW_FS_FLAT,  0,   0,    1 }    /* 2D */
+    { HW_VS_WORLD,  HW_FS_FLAT,  0,   0,    1 },   /* 2D */
+    { HW_VS_SCREEN, HW_FS_FLAT,  1,   0,    1 }    /* SHADOW */
 };
 
 hw_view_t hw_view;
@@ -719,6 +720,131 @@ static void hw_base_textures(void)
 }
 
 /* Brings the resources in line with the device and the level. */
+/* A skin's texture.  Every skin of the level's models is made when the
+ * level loads; only a player's translated colours arrive later. */
+static hw_texref_t *hw_skin_texture(const byte *skin, int skin_w, int skin_h,
+                                    const byte *colormap)
+{
+    hw_texref_t *r = hw_texref_find(skin, colormap, true);
+    int i;
+    if (!r)
+        return NULL;
+    if (r->tex < 0 || r->w != skin_w || r->h != skin_h)
+    {
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        if (colormap && colormap != (const byte *)vid.colormap)
+        {
+            unsigned pal[256];
+            for (i = 0; i < 256; i++)
+                pal[i] = hw_rgba_pal[colormap[(31 << 8) + i]];
+            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, pal, -1, true);
+        }
+        else
+            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, hw_rgba_pal, -1, true);
+        r->w     = skin_w;
+        r->h     = skin_h;
+        r->level = 1;
+    }
+    return r;
+}
+
+static hw_texref_t *hw_sprite_texture(const byte *texdata, int tex_w, int tex_h,
+                                      int transparent_idx)
+{
+    hw_texref_t *r = hw_texref_find(texdata, NULL, true);
+    if (!r)
+        return NULL;
+    if (r->tex < 0 || r->w != tex_w || r->h != tex_h)
+    {
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        r->tex   = hw_tex_from_indexed(texdata, tex_w, tex_h, hw_rgba_pal,
+                                       transparent_idx, false);
+        r->w     = tex_w;
+        r->h     = tex_h;
+        r->level = 1;
+    }
+    return r;
+}
+
+static int hw_pic_make(const qpic_t *pic)
+{
+    hw_texref_t *r = hw_texref_find(pic, NULL, true);
+    if (!r)
+        return -1;
+    if (r->tex < 0 || r->w != pic->width || r->h != pic->height)
+    {
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        r->tex = hw_tex_from_indexed(pic->data, pic->width, pic->height,
+                                     hw_rgba_pal, 255, false);
+        r->w   = pic->width;
+        r->h   = pic->height;
+    }
+    return r->tex;
+}
+
+/* Textures for everything the level can show, made while it loads so
+ * that none is created in the middle of play. */
+static void hw_preload(void)
+{
+    int i, j, k;
+
+    if (wad_base && wad_lumps)
+        for (i = 0; i < wad_numlumps; i++)
+        {
+            const qpic_t *pic = (const qpic_t *)(wad_base + wad_lumps[i].filepos);
+            if (   wad_lumps[i].type == TYP_QPIC && wad_lumps[i].size >= 8
+                && pic->width > 0 && pic->height > 0
+                && pic->width <= 4096 && pic->height <= 4096
+                && pic->width * pic->height <= wad_lumps[i].size - 8)
+                hw_pic_make(pic);
+        }
+
+    for (i = 1; i < MAX_MODELS && cl.model_precache[i]; i++)
+    {
+        model_t *m = cl.model_precache[i];
+        if (m->type == mod_alias)
+        {
+            aliashdr_t *hdr = (aliashdr_t *)Mod_Extradata(m);
+            maliasskindesc_t *sd;
+            int frames = 0, bytes;
+            if (!hdr || hdr->skinwidth <= 0 || hdr->skinheight <= 0)
+                continue;
+            sd    = (maliasskindesc_t *)((byte *)hdr + hdr->skindesc);
+            bytes = hdr->skinwidth * hdr->skinheight;
+            for (j = 0; j < hdr->numskins; j++)
+                if (sd[j].firstframe + sd[j].numframes > frames)
+                    frames = sd[j].firstframe + sd[j].numframes;
+            for (j = 0; j < frames; j++)
+                hw_skin_texture((const byte *)hdr + hdr->skindata + j * bytes,
+                                hdr->skinwidth, hdr->skinheight,
+                                (const byte *)vid.colormap);
+        }
+        else if (m->type == mod_sprite && m->cache.data)
+        {
+            msprite_t *spr = (msprite_t *)m->cache.data;
+            for (j = 0; j < spr->numframes; j++)
+            {
+                if (spr->frames[j].type == SPR_SINGLE)
+                {
+                    mspriteframe_t *f = spr->frames[j].frameptr;
+                    hw_sprite_texture(&f->rdata[0], f->width, f->height, 255);
+                }
+                else
+                {
+                    mspritegroup_t *g = (mspritegroup_t *)spr->frames[j].frameptr;
+                    for (k = 0; k < g->numframes; k++)
+                        hw_sprite_texture(&g->frames[k]->rdata[0],
+                                          g->frames[k]->width,
+                                          g->frames[k]->height, 255);
+                }
+            }
+        }
+    }
+}
+
 static qboolean hw_sync(void)
 {
     unsigned gen = hw_dev->generation();
@@ -733,7 +859,10 @@ static qboolean hw_sync(void)
     }
     hw_base_textures();
     if (cl.worldmodel != hw_world && cl.worldmodel)
+    {
         hw_level_build();
+        hw_preload();
+    }
     return true;
 }
 
@@ -777,11 +906,16 @@ static hw_model_t *hw_find_model(const model_t *m)
 
 /* View and projection from the software renderer's own projection, so
  * that vertices it projects land where the ones drawn here do. */
+/* Under water the view is stretched one way and then the other, about
+ * its centre and never to less than its plain size, so nothing outside
+ * what the software front end kept comes into view. */
+static float hw_warp[2] = { 1.0f, 1.0f };
+static float hw_warp_centre[2];
+
 static void hw_setup_view(void)
 {
     float w = (float)vid.width, h = (float)vid.height;
-    float sx = xscale * 2.0f / w;
-    float sy = yscale * 2.0f / h;
+    float sx, sy;
     float cx = (xcenter + 0.5f) * 2.0f / w - 1.0f
              + hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
     float cy = (ycenter + 0.5f) * 2.0f / h - 1.0f
@@ -794,6 +928,18 @@ static void hw_setup_view(void)
     float oy = DotProduct(r_origin, vup);
     float oz = DotProduct(r_origin, vpn);
     int i;
+
+    hw_warp[0] = hw_warp[1] = 1.0f;
+    if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
+    {
+        float swing = 0.03f * (float)sin(cl.time * 1.5);
+        hw_warp[0] = 1.03f + swing;
+        hw_warp[1] = 1.03f - swing;
+    }
+    hw_warp_centre[0] = (xcenter + 0.5f) * 2.0f / w - 1.0f;
+    hw_warp_centre[1] = (ycenter + 0.5f) * 2.0f / h - 1.0f;
+    sx = hw_warp[0] * xscale * 2.0f / w;
+    sy = hw_warp[1] * yscale * 2.0f / h;
 
     /* clip = [sx*xv + cx*zv, -sy*yv + cy*zv, a*zv + b, zv] */
     for (i = 0; i < 3; i++)
@@ -1118,8 +1264,10 @@ static float hw_depth(float z)
 
 static void hw_screen_vertex(hw_vertex_t *v, float u, float vv, float z)
 {
-    v->pos[0] = (u + 0.5f) * 2.0f / (float)vid.width - 1.0f;
-    v->pos[1] = (vv + 0.5f) * 2.0f / (float)vid.height - 1.0f;
+    float x = (u + 0.5f) * 2.0f / (float)vid.width - 1.0f;
+    float y = (vv + 0.5f) * 2.0f / (float)vid.height - 1.0f;
+    v->pos[0] = hw_warp_centre[0] + (x - hw_warp_centre[0]) * hw_warp[0];
+    v->pos[1] = hw_warp_centre[1] + (y - hw_warp_centre[1]) * hw_warp[1];
     v->pos[2] = hw_depth(z);
     v->lm[0]  = z;
     v->lm[1]  = 0.0f;
@@ -1180,28 +1328,8 @@ void hw_render_alias(const finalvert_t *fv, const mtriangle_t *tris, int num_tri
     if (!hw_room(num_verts, (unsigned)num_tris * 3))
         return;
 
-    r = hw_texref_find(skin, colormap, true);
-    if (!r)
-        return;
-    if (r->tex < 0 || r->w != skin_w || r->h != skin_h)
-    {
-        if (r->tex >= 0)
-            hw_dev->tex_destroy(r->tex);
-        if (colormap && colormap != (const byte *)vid.colormap)
-        {
-            /* A player's translated colours: take them at normal light. */
-            unsigned pal[256];
-            for (i = 0; i < 256; i++)
-                pal[i] = hw_rgba_pal[colormap[(31 << 8) + i]];
-            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, pal, -1, true);
-        }
-        else
-            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, hw_rgba_pal, -1, true);
-        r->w     = skin_w;
-        r->h     = skin_h;
-        r->level = 1;
-    }
-    if (r->tex < 0)
+    r = hw_skin_texture(skin, skin_w, skin_h, colormap);
+    if (!r || r->tex < 0)
         return;
 
     inv_w = 1.0f / (float)skin_w;
@@ -1253,6 +1381,54 @@ void hw_render_alias(const finalvert_t *fv, const mtriangle_t *tris, int num_tri
 
 /* The compute path's entry; a hardware rasteriser is fed by
  * hw_render_alias instead. */
+/* r_shadows: the model's triangles flattened onto the floor by the
+ * software front end, drawn as a darkening that tests depth and leaves
+ * it alone. */
+void hw_render_shadow(const float *screen, const float *inv_z,
+                      const byte *clipped, const mtriangle_t *tris,
+                      int num_tris, int num_verts)
+{
+    static const float inv = 1.0f / HW_ALIAS_UVSCALE;
+    unsigned first = hw_num_indices, n = 0;
+    int i, k;
+
+    if (!hw_in_frame || hw_consts_screen == ~0u)
+        return;
+    for (i = 0; i < num_tris; i++)
+    {
+        hw_vertex_t *out;
+        unsigned *idx;
+        qboolean skip = false;
+        for (k = 0; k < 3; k++)
+        {
+            int v = tris[i].vertindex[k];
+            if (v < 0 || v >= num_verts || clipped[v] || inv_z[v] <= 0.0f)
+                skip = true;
+        }
+        if (skip)
+            continue;
+        if (!hw_room(3, 3))
+            break;
+        out = &hw_frame.verts[hw_num_verts];
+        idx = &hw_frame.indices[hw_num_indices];
+        for (k = 0; k < 3; k++, out++)
+        {
+            int v = tris[i].vertindex[k];
+            hw_screen_vertex(out, screen[v * 2] * inv, screen[v * 2 + 1] * inv,
+                             1.0f / inv_z[v]);
+            out->st[0] = out->st[1] = 0.5f;
+            out->color[0] = out->color[1] = out->color[2] = 0;
+            out->color[3] = 128;
+            idx[k] = hw_num_verts + (unsigned)k;
+        }
+        hw_num_verts   += 3;
+        hw_num_indices += 3;
+        n += 3;
+    }
+    hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, hw_tex_white, hw_tex_white,
+                hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+}
+
 static void hw_dispatch_alias(const rhi_alias_vert_t *verts, int num_verts,
                               const rhi_alias_tri_t *tris, int num_tris,
                               const byte *skin, int skin_w, int skin_h,
@@ -1275,20 +1451,8 @@ static void hw_dispatch_sprite(const rhi_sprite_vert_t *verts, int nump,
     if (hw_consts_screen == ~0u || nump < 3
         || !hw_room((unsigned)nump, (unsigned)(nump - 2) * 3))
         return;
-    r = hw_texref_find(texdata, NULL, true);
-    if (!r)
-        return;
-    if (r->tex < 0 || r->w != tex_w || r->h != tex_h)
-    {
-        if (r->tex >= 0)
-            hw_dev->tex_destroy(r->tex);
-        r->tex   = hw_tex_from_indexed(texdata, tex_w, tex_h, hw_rgba_pal,
-                                       transparent_idx, false);
-        r->w     = tex_w;
-        r->h     = tex_h;
-        r->level = 1;
-    }
-    if (r->tex < 0)
+    r = hw_sprite_texture(texdata, tex_w, tex_h, transparent_idx);
+    if (!r || r->tex < 0)
         return;
 
     base = hw_num_verts;
@@ -1453,22 +1617,9 @@ static void hw_quad(int tex, float x, float y, float w, float h,
 
 static int hw_pic_texture(const qpic_t *pic)
 {
-    hw_texref_t *r;
     if (!pic || !hw_in_frame)
         return -1;
-    r = hw_texref_find(pic, NULL, true);
-    if (!r)
-        return -1;
-    if (r->tex < 0 || r->w != pic->width || r->h != pic->height)
-    {
-        if (r->tex >= 0)
-            hw_dev->tex_destroy(r->tex);
-        r->tex = hw_tex_from_indexed(pic->data, pic->width, pic->height,
-                                     hw_rgba_pal, 255, false);
-        r->w   = pic->width;
-        r->h   = pic->height;
-    }
-    return r->tex;
+    return hw_pic_make(pic);
 }
 
 static void hw_queue_pic_scaled(int x, int y, const qpic_t *pic, int scale)

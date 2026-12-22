@@ -1351,6 +1351,10 @@ static const float R_SHADOW_LIGHT_X = 0.249136f;
 static const float R_SHADOW_LIGHT_Y = 0.498273f;
 static const float R_SHADOW_LIGHT_Z = -0.830455f;
 
+void hw_render_shadow(const float *screen, const float *inv_z,
+                      const byte *clipped, const mtriangle_t *tris,
+                      int num_tris, int num_verts);
+
 void R_AliasDrawShadow(entity_t *e)
 {
     aliashdr_t  *pahdr;
@@ -1370,10 +1374,6 @@ void R_AliasDrawShadow(entity_t *e)
     static float shadow_screen[MAXALIASVERTS_RUNTIME][2];
     static float shadow_depth[MAXALIASVERTS_RUNTIME];
     static byte  shadow_clipped[MAXALIASVERTS_RUNTIME];
-
-    /* No shadow pass in the hardware rasterisers yet. */
-    if (g_rhi_hw_raster)
-	return;
 
     if (!e->model || e->model->type != mod_alias)
 	return;
@@ -1736,6 +1736,11 @@ void R_AliasDrawShadow(entity_t *e)
     }
 
     /* Walk triangles, rasterize each as a flat black fill. */
+    if (g_rhi_hw_raster) {
+	hw_render_shadow(&shadow_screen[0][0], shadow_depth, shadow_clipped,
+			 ptri, pahdr->numtris, pahdr->numverts);
+	return;
+    }
     for (i = 0; i < pahdr->numtris; i++, ptri++) {
 	int a = ptri->vertindex[0];
 	int b = ptri->vertindex[1];

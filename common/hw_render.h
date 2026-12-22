@@ -43,6 +43,7 @@ enum {
     HW_PIPE_ALIAS,       /* screen vs, lit fs, depth test + write */
     HW_PIPE_SPRITE,      /* screen vs, flat fs, depth test + write */
     HW_PIPE_2D,          /* world vs, flat fs, alpha blended, no depth */
+    HW_PIPE_SHADOW,      /* screen vs, flat fs, alpha blended, depth test */
     HW_PIPE_COUNT
 };
 
