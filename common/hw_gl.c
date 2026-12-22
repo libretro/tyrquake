@@ -48,6 +48,7 @@ typedef char          GLchar;
 typedef ptrdiff_t     GLsizeiptr;
 
 #define GL_TRIANGLES 0x0004
+#define GL_LESS 0x0201
 #define GL_LEQUAL 0x0203
 #define GL_GREATER 0x0204
 #define GL_SRC_ALPHA 0x0302
@@ -869,6 +870,28 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             cur_t0 = d->tex0;
         }
         gl.DrawElements(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT, index_base + d->first);
+
+        /* Fixed function has no way to leave the fullbright texels (half
+         * alpha) out of the lighting, so they are drawn again, unlit,
+         * over what was just drawn. */
+        if (gl_mode == GLM_FIXED && (d->pipe == HW_PIPE_WORLD || d->pipe == HW_PIPE_ALIAS))
+        {
+            if (gl_have_multitex)
+            {
+                gl.ActiveTexture(GL_TEXTURE0 + 1);
+                gl.Disable(GL_TEXTURE_2D);
+                gl.ActiveTexture(GL_TEXTURE0);
+            }
+            gl.DisableClientState(GL_COLOR_ARRAY);
+            gl.Color4f(1.0f, 1.0f, 1.0f, 1.0f);
+            if (gl_have_combine)
+                gl.TexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 1);
+            gl.TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
+            gl.AlphaFunc(GL_LESS, 0.75f);
+            gl.DepthMask(0);
+            gl.DrawElements(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT, index_base + d->first);
+            cur_pipe = -1;
+        }
     }
 
     /* Leave the context as a frontend expects to find it. */

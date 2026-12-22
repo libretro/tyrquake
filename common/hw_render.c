@@ -98,6 +98,7 @@ typedef struct hw_texref_s {
     short       tex2;     /* sky: the front layer */
     unsigned char level;  /* freed with the level */
     unsigned char used;
+    unsigned    sum;      /* a skin: its translated colours */
 } hw_texref_t;
 
 #define HW_TEXREF_BITS 12
@@ -721,31 +722,48 @@ static void hw_base_textures(void)
 
 /* Brings the resources in line with the device and the level. */
 /* A skin's texture.  Every skin of the level's models is made when the
- * level loads; only a player's translated colours arrive later. */
+ * level loads, the player model's in each player's colours too. */
 static hw_texref_t *hw_skin_texture(const byte *skin, int skin_w, int skin_h,
                                     const byte *colormap)
 {
     hw_texref_t *r = hw_texref_find(skin, colormap, true);
+    unsigned pal[256], sum = 0;
+    const unsigned *use = hw_rgba_pal;
     int i;
     if (!r)
         return NULL;
+    if (colormap && colormap != (const byte *)vid.colormap)
+    {
+        /* A player's translated colours, at normal light. */
+        for (i = 0; i < 256; i++)
+        {
+            pal[i] = hw_rgba_pal[colormap[(31 << 8) + i]];
+            sum    = sum * 31u + pal[i];
+        }
+        use  = pal;
+        sum |= 1u;
+    }
     if (r->tex < 0 || r->w != skin_w || r->h != skin_h)
     {
         if (r->tex >= 0)
             hw_dev->tex_destroy(r->tex);
-        if (colormap && colormap != (const byte *)vid.colormap)
-        {
-            unsigned pal[256];
-            for (i = 0; i < 256; i++)
-                pal[i] = hw_rgba_pal[colormap[(31 << 8) + i]];
-            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, pal, -1, true);
-        }
-        else
-            r->tex = hw_tex_from_indexed(skin, skin_w, skin_h, hw_rgba_pal, -1, true);
+        r->tex   = hw_tex_from_indexed(skin, skin_w, skin_h, use, -1, true);
         r->w     = skin_w;
         r->h     = skin_h;
         r->level = 1;
     }
+    else if (r->sum != sum)
+    {
+        /* The player changed colours: the texture is written again. */
+        unsigned *px = hw_scratch_get(skin_w * skin_h);
+        if (px)
+        {
+            hw_convert(px, skin, skin_w * skin_h, use, -1, true);
+            hw_dev->tex_upload(r->tex, 0, 0, 0, skin_w, skin_h,
+                               (const unsigned char *)px, skin_w * 4);
+        }
+    }
+    r->sum = sum;
     return r;
 }
 
@@ -821,6 +839,13 @@ static void hw_preload(void)
                 hw_skin_texture((const byte *)hdr + hdr->skindata + j * bytes,
                                 hdr->skinwidth, hdr->skinheight,
                                 (const byte *)vid.colormap);
+            /* The player model once more per player, in their colours. */
+            if (cl.players && !strcmp(m->name, "progs/player.mdl"))
+                for (k = 0; k < cl.maxclients; k++)
+                    for (j = 0; j < frames; j++)
+                        hw_skin_texture((const byte *)hdr + hdr->skindata + j * bytes,
+                                        hdr->skinwidth, hdr->skinheight,
+                                        cl.players[k].translations);
         }
         else if (m->type == mod_sprite && m->cache.data)
         {

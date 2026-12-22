@@ -1,0 +1,74 @@
+# AGENTS.md
+
+Instructions for anyone, human or agent, changing this core. Read the
+section that covers the code you touch before touching it.
+
+## C89
+
+- **Everything is C89 that MSVC compiles.** Declarations at the top of a
+  block, `/* */` comments only, no designated initializers, compound
+  literals or VLAs. New files pass
+  `-std=c89 -ansi -pedantic -Werror=pedantic
+  -Werror=declaration-after-statement -Wno-long-long -Wno-variadic-macros`
+  (the vendored Vulkan headers go in with `-isystem`).
+- **Frames stay small.** A function's stack frame is 4 KiB at most; big
+  scratch is file-static.
+- **No `abort()`, `exit()`, `fprintf` or `stderr`.** Report through
+  `log_cb` and carry on.
+- **The Makefile tracks no headers.** After changing a header or a
+  generated shader header, `make clean` and delete the objects, or the
+  build links stale code.
+
+## The draw path
+
+The draw path is everything `retro_run` reaches while a level plays.
+
+- **Nothing is compiled on it.** Pipelines, shaders and programs are
+  built when the context is created, never at a draw's first use.
+- **Nothing is allocated on it.** Buffers, textures and tables are sized
+  and made at start or when a level loads (`hw_level_build`,
+  `hw_preload`) and reused. A texture whose contents change is written
+  again in place.
+- **Nothing blocks.** `retro_run` returns promptly: no sleeps, no waits
+  for the GPU to go idle, no fences waited on. A frame's resources are
+  released through the per-frame slots once the frontend's sync index
+  comes round.
+- **No `SET_SYSTEM_AV_INFO` unless the geometry or rate really changed.**
+
+## Renderers
+
+- **One rasteriser, five devices.** `hw_render.c` builds the frame's
+  draw list; `hw_vulkan.c`, `hw_gl.c`, `hw_d3d9.c`, `hw_d3d11.c` and
+  `hw_d3d12.c` only carry it out. A feature goes into the shared file
+  and the `hw_pipe_desc` table, so that every device gets it; a device
+  file holds no game knowledge.
+- **Entities arrive projected.** Alias models, sprites, particles and
+  shadows come out of the software front end in screen space; the world
+  is drawn from the level's static vertex buffer. Keep it that way: it
+  is what makes tessellation, lerping and clipping the same everywhere.
+- **Shaders ship as bytecode.** One GLSL source per stage in
+  `common/shaders/src`, compiled offline by `tools/shaders_regen.sh`
+  into SPIR-V, DXBC and DXIL headers. The core links no shader compiler
+  and translates nothing at run time. Regenerate and commit the headers
+  in the change that edits a source.
+- **The software renderer is the reference.** The Vulkan compute
+  renderer is compared against it pixel for pixel; a threaded or GPU
+  path that changes the software image is a defect.
+- **Core options are described in a sentence or two.**
+
+## libretro-common
+
+- **A plain copy of RetroArch's `libretro-common/`**, never the
+  standalone repository, and only the files this core builds or
+  includes.
+- **Never edited here.** What the core needs differently goes in the
+  core's own files.
+
+## Checks before a change is delivered
+
+- Linux and MinGW builds, from clean.
+- `tools/headless.c` runs of the demos on the software renderer, the
+  Vulkan rasteriser and the compute renderer (lavapipe, validation layer
+  on, no validation message allowed), and on OpenGL in each mode.
+- ASan, UBSan and LeakSan over the same runs.
+- The patch applies with `git am --keep-cr` on a fresh clone.
