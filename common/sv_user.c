@@ -520,7 +520,7 @@ nextmsg:
                {
                   static const char * const allowed[] = {
                      "status", "god", "notarget", "fly",
-                     "name", "noclip", "say", "say_team",
+                     "name", "noclip", "setpos", "say", "say_team",
                      "tell", "color", "kill", "pause",
                      "spawn", "begin", "prespawn", "kick",
                      "ping", "give", "ban", NULL

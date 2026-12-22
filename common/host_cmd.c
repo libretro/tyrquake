@@ -188,6 +188,43 @@ Host_Noclip_f(void)
 
 /*
 ==================
+Host_Setpos_f
+
+setpos x y z [pitch yaw roll]: place the player, single player only
+==================
+*/
+static void
+Host_Setpos_f(void)
+{
+    int i;
+
+    if (cmd_source == src_command) {
+	Cmd_ForwardToServer();
+	return;
+    }
+
+    if (pr_global_struct->deathmatch)
+	return;
+
+    if (Cmd_Argc() != 4 && Cmd_Argc() != 7) {
+	SV_ClientPrintf("setpos x y z [pitch yaw roll]\n");
+	return;
+    }
+
+    for (i = 0; i < 3; i++) {
+	sv_player->v.origin[i]   = (float)atof(Cmd_Argv(i + 1));
+	sv_player->v.velocity[i] = 0;
+    }
+    if (Cmd_Argc() == 7) {
+	for (i = 0; i < 3; i++)
+	    sv_player->v.angles[i] = (float)atof(Cmd_Argv(i + 4));
+	sv_player->v.fixangle = 1;
+    }
+    SV_LinkEdict(sv_player, false);
+}
+
+/*
+==================
 Host_Fly_f
 
 Sets client to flymode
@@ -1563,6 +1600,7 @@ Host_InitCommands(void)
     Cmd_AddCommand("reconnect", Host_Reconnect_f);
     Cmd_AddCommand("name", Host_Name_f);
     Cmd_AddCommand("noclip", Host_Noclip_f);
+    Cmd_AddCommand("setpos", Host_Setpos_f);
     Cmd_AddCommand("version", Host_Version_f);
 
     Cmd_AddCommand("say", Host_Say_f);

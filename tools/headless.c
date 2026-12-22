@@ -1,0 +1,718 @@
+/* headless: a libretro frontend without a window, for renderer
+ * regression runs.  Developer tooling, not part of the core build.
+ *
+ * Runs a core for a number of frames and writes chosen frames as PPM.
+ * Software frames come straight from the video callback; --vulkan makes
+ * a Vulkan device (lavapipe will do) and reads back the image the core
+ * hands over; --gl / --glcore make an OpenGL context through EGL's
+ * surfaceless platform (llvmpipe will do).  --validate turns on the
+ * Vulkan validation layer and makes any message fail the run;
+ * --upscale WxH stands in for a frontend temporal upscaler and checks
+ * what the core hands it.
+ *
+ *   cc -o headless tools/headless.c -Ilibretro-common/include \
+ *      -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL
+ *   headless tyrquake_libretro.so id1/pak0.pak --frames 600 --dump 300 \
+ *      --vulkan --validate --opt tyrquake_renderer=vulkan \
+ *      --opt tyrquake_compute_rendering=disabled
+ *
+ * A camera can be placed from autoexec.cfg with the setpos command.
+ */
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <dlfcn.h>
+#include <vulkan/vulkan.h>
+#include "libretro.h"
+#include "libretro_vulkan.h"
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+#include <GL/gl.h>
+#include <GL/glext.h>
+
+static struct {
+   void (*init)(void);
+   void (*deinit)(void);
+   void (*run)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   void (*get_system_av_info)(struct retro_system_av_info *);
+} core;
+
+#define MAX_OPTS 64
+static const char *opt_key[MAX_OPTS];
+static const char *opt_val[MAX_OPTS];
+static int         opt_count;
+static const char *sys_dir  = "/tmp/hl_sys";
+static const char *save_dir = "/tmp/hl_save";
+static const char *out_prefix = "/tmp/frame";
+static int   want_vulkan;
+static int   frame_no;
+static int   want_gl;      /* 1 compat, 2 core */
+static unsigned up_w, up_h, up_calls, up_bad;
+static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
+{
+   (void)h;
+   rq->output_width = up_w * 2; rq->output_height = up_h * 2;
+   rq->render_width = up_w; rq->render_height = up_h;
+   rq->min_render_width = 16; rq->min_render_height = 16;
+   rq->max_render_width = 8192; rq->max_render_height = 8192;
+   return true;
+}
+static void up_set_inputs(void *h, const struct retro_hw_upscaler_inputs *in)
+{
+   (void)h;
+   up_calls++;
+   if (!in || !in->motion_vectors.image || !in->depth.image
+         || in->motion_vectors.width != up_w || in->depth.height != up_h
+         || in->jitter_x < -0.5f || in->jitter_x > 0.5f || in->jitter_y < -0.5f || in->jitter_y > 0.5f)
+      up_bad++;
+}
+static struct retro_hw_render_upscaler_interface up_if = { 1, NULL, up_get_request, up_set_inputs };
+static EGLDisplay egl_dpy;
+static EGLContext egl_ctx;
+static GLuint gl_fbo, gl_color, gl_depthrb;
+static uintptr_t gl_get_fbo(void) { return gl_fbo; }
+static retro_proc_address_t gl_get_proc(const char *sym) { return (retro_proc_address_t)eglGetProcAddress(sym); }
+static int gl_setup(int core)
+{
+   static const EGLint cfg_attr[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_BIT, EGL_NONE };
+   EGLint core_attr[] = { EGL_CONTEXT_MAJOR_VERSION, 3, EGL_CONTEXT_MINOR_VERSION, 3,
+      EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT, EGL_NONE };
+   EGLint compat_attr[] = { EGL_NONE };
+   EGLConfig cfg; EGLint n = 0, maj, min;
+   void (*GenFramebuffers)(GLsizei, GLuint *); void (*BindFramebuffer)(GLenum, GLuint);
+   void (*FramebufferTexture2D)(GLenum, GLenum, GLenum, GLuint, GLint);
+   void (*GenRenderbuffers)(GLsizei, GLuint *); void (*BindRenderbuffer)(GLenum, GLuint);
+   void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+   void (*FramebufferRenderbuffer)(GLenum, GLenum, GLenum, GLuint);
+   PFNEGLGETPLATFORMDISPLAYEXTPROC gpd = (PFNEGLGETPLATFORMDISPLAYEXTPROC)eglGetProcAddress("eglGetPlatformDisplayEXT");
+   egl_dpy = gpd ? gpd(EGL_PLATFORM_SURFACELESS_MESA, EGL_DEFAULT_DISPLAY, NULL) : EGL_NO_DISPLAY;
+   if (egl_dpy == EGL_NO_DISPLAY || !eglInitialize(egl_dpy, &maj, &min)) return 0;
+   eglBindAPI(EGL_OPENGL_API);
+   if (!eglChooseConfig(egl_dpy, cfg_attr, &cfg, 1, &n) || !n) return 0;
+   egl_ctx = eglCreateContext(egl_dpy, cfg, EGL_NO_CONTEXT, core ? core_attr : compat_attr);
+   if (egl_ctx == EGL_NO_CONTEXT || !eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, egl_ctx)) return 0;
+   *(void **)&GenFramebuffers = (void *)eglGetProcAddress("glGenFramebuffers");
+   *(void **)&BindFramebuffer = (void *)eglGetProcAddress("glBindFramebuffer");
+   *(void **)&FramebufferTexture2D = (void *)eglGetProcAddress("glFramebufferTexture2D");
+   *(void **)&GenRenderbuffers = (void *)eglGetProcAddress("glGenRenderbuffers");
+   *(void **)&BindRenderbuffer = (void *)eglGetProcAddress("glBindRenderbuffer");
+   *(void **)&RenderbufferStorage = (void *)eglGetProcAddress("glRenderbufferStorage");
+   *(void **)&FramebufferRenderbuffer = (void *)eglGetProcAddress("glFramebufferRenderbuffer");
+   glGenTextures(1, &gl_color); glBindTexture(GL_TEXTURE_2D, gl_color);
+   glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2048, 2048, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+   glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+   glBindTexture(GL_TEXTURE_2D, 0);
+   GenRenderbuffers(1, &gl_depthrb); BindRenderbuffer(GL_RENDERBUFFER, gl_depthrb);
+   RenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH_COMPONENT24, 2048, 2048);
+   GenFramebuffers(1, &gl_fbo); BindFramebuffer(GL_FRAMEBUFFER, gl_fbo);
+   FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, gl_color, 0);
+   FramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, gl_depthrb);
+   fprintf(stderr, "GL: %s\n", (const char *)glGetString(GL_VERSION));
+   return 1;
+}
+static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h);
+static void gl_readback(unsigned w, unsigned h)
+{
+   uint8_t *px = (uint8_t *)malloc((size_t)w * h * 4), *rgb = (uint8_t *)malloc((size_t)w * h * 3);
+   unsigned x, y;
+   void (*BindFramebuffer)(GLenum, GLuint);
+   *(void **)&BindFramebuffer = (void *)eglGetProcAddress("glBindFramebuffer");
+   BindFramebuffer(GL_FRAMEBUFFER, gl_fbo);
+   glPixelStorei(GL_PACK_ALIGNMENT, 1);
+   glReadPixels(0, 0, w, h, GL_RGBA, GL_UNSIGNED_BYTE, px);
+   for (y = 0; y < h; y++)
+      for (x = 0; x < w; x++)
+      {
+         const uint8_t *s = px + ((size_t)(h - 1 - y) * w + x) * 4;
+         uint8_t *o = rgb + ((size_t)y * w + x) * 3;
+         o[0] = s[0]; o[1] = s[1]; o[2] = s[2];
+      }
+   write_ppm(rgb, w, h);
+   free(px); free(rgb);
+   if (glGetError() != GL_NO_ERROR) { static int n; if (n++ < 5) fprintf(stderr, "GL error at frame %d\n", frame_no); }
+}
+static int   dump_every;
+static int   dump_list[256];
+static int   dump_count;
+static int   quiet;
+static enum retro_pixel_format pixfmt = RETRO_PIXEL_FORMAT_0RGB1555;
+static struct retro_hw_render_callback hw;
+static int   hw_active;
+static uint64_t frame_hash_acc;
+
+/* Vulkan state */
+static VkInstance       vk_inst;
+static VkPhysicalDevice vk_gpu;
+static VkDevice         vk_dev;
+static VkQueue          vk_q;
+static uint32_t         vk_qfam;
+static VkCommandPool    vk_pool;
+static struct retro_hw_render_interface_vulkan vk_if;
+static struct retro_vulkan_image vk_img;
+static int              vk_img_valid;
+static VkSemaphore      vk_sems[8];
+static uint32_t         vk_nsems;
+static VkDebugUtilsMessengerEXT vk_dbg;
+static int              vk_validation_errors;
+
+static void log_printf(enum retro_log_level level, const char *fmt, ...)
+{
+   va_list ap;
+   if (quiet && level < RETRO_LOG_WARN)
+      return;
+   va_start(ap, fmt);
+   vfprintf(stderr, fmt, ap);
+   va_end(ap);
+}
+
+static VKAPI_ATTR VkBool32 VKAPI_CALL dbg_cb(
+      VkDebugUtilsMessageSeverityFlagBitsEXT sev,
+      VkDebugUtilsMessageTypeFlagsEXT type,
+      const VkDebugUtilsMessengerCallbackDataEXT *d, void *u)
+{
+   (void)type; (void)u;
+   if (sev >= VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT)
+   {
+      vk_validation_errors++;
+      if (vk_validation_errors <= 40)
+         fprintf(stderr, "[VALIDATION f%d] %s\n", frame_no, d->pMessage);
+   }
+   return VK_FALSE;
+}
+
+static void vk_set_image(void *handle, const struct retro_vulkan_image *image,
+      uint32_t num_semaphores, const VkSemaphore *semaphores,
+      uint32_t src_queue_family)
+{
+   uint32_t i;
+   (void)handle; (void)src_queue_family;
+   if (image)
+   {
+      vk_img = *image;
+      vk_img_valid = 1;
+   }
+   else
+      vk_img_valid = 0;
+   vk_nsems = num_semaphores > 8 ? 8 : num_semaphores;
+   for (i = 0; i < vk_nsems; i++)
+      vk_sems[i] = semaphores[i];
+}
+static uint32_t vk_sync_index;
+static uint32_t vk_get_sync_index(void *h) { (void)h; return vk_sync_index; }
+static uint32_t vk_get_sync_index_mask(void *h) { (void)h; return 0x7; }
+static void vk_set_command_buffers(void *h, uint32_t n, const VkCommandBuffer *c)
+{ (void)h; (void)n; (void)c; }
+static void vk_wait_sync_index(void *h) { (void)h; }
+static void vk_lock_queue(void *h) { (void)h; }
+static void vk_unlock_queue(void *h) { (void)h; }
+static void vk_set_signal_semaphore(void *h, VkSemaphore s) { (void)h; (void)s; }
+
+static int vk_setup(int validation)
+{
+   VkApplicationInfo app;
+   VkInstanceCreateInfo ici;
+   VkDeviceCreateInfo dci;
+   VkDeviceQueueCreateInfo qci;
+   VkCommandPoolCreateInfo pci;
+   VkPhysicalDeviceFeatures feats;
+   uint32_t n = 1, nq = 0, i;
+   VkQueueFamilyProperties qf[16];
+   float prio = 1.0f;
+   const char *layers[] = { "VK_LAYER_KHRONOS_validation" };
+   const char *iexts[]  = { "VK_EXT_debug_utils" };
+
+   memset(&app, 0, sizeof(app));
+   app.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO;
+   app.apiVersion = VK_API_VERSION_1_1;
+   memset(&ici, 0, sizeof(ici));
+   ici.sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO;
+   ici.pApplicationInfo = &app;
+   if (validation)
+   {
+      ici.enabledLayerCount = 1;
+      ici.ppEnabledLayerNames = layers;
+      ici.enabledExtensionCount = 1;
+      ici.ppEnabledExtensionNames = iexts;
+   }
+   if (vkCreateInstance(&ici, NULL, &vk_inst) != VK_SUCCESS)
+      return 0;
+   if (validation)
+   {
+      VkDebugUtilsMessengerCreateInfoEXT mci;
+      PFN_vkCreateDebugUtilsMessengerEXT f = (PFN_vkCreateDebugUtilsMessengerEXT)
+         vkGetInstanceProcAddr(vk_inst, "vkCreateDebugUtilsMessengerEXT");
+      memset(&mci, 0, sizeof(mci));
+      mci.sType = VK_STRUCTURE_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT;
+      mci.messageSeverity = VK_DEBUG_UTILS_MESSAGE_SEVERITY_WARNING_BIT_EXT
+                          | VK_DEBUG_UTILS_MESSAGE_SEVERITY_ERROR_BIT_EXT;
+      mci.messageType = VK_DEBUG_UTILS_MESSAGE_TYPE_GENERAL_BIT_EXT
+                      | VK_DEBUG_UTILS_MESSAGE_TYPE_VALIDATION_BIT_EXT;
+      mci.pfnUserCallback = dbg_cb;
+      if (f) f(vk_inst, &mci, NULL, &vk_dbg);
+   }
+   if (vkEnumeratePhysicalDevices(vk_inst, &n, &vk_gpu) < 0 || n == 0)
+      return 0;
+   nq = 16;
+   vkGetPhysicalDeviceQueueFamilyProperties(vk_gpu, &nq, qf);
+   for (i = 0; i < nq; i++)
+      if ((qf[i].queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+            == (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT))
+         break;
+   if (i == nq)
+      return 0;
+   vk_qfam = i;
+   memset(&qci, 0, sizeof(qci));
+   qci.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO;
+   qci.queueFamilyIndex = vk_qfam;
+   qci.queueCount = 1;
+   qci.pQueuePriorities = &prio;
+   vkGetPhysicalDeviceFeatures(vk_gpu, &feats);
+   memset(&dci, 0, sizeof(dci));
+   dci.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
+   dci.queueCreateInfoCount = 1;
+   dci.pQueueCreateInfos = &qci;
+   dci.pEnabledFeatures = &feats;
+   if (vkCreateDevice(vk_gpu, &dci, NULL, &vk_dev) != VK_SUCCESS)
+      return 0;
+   vkGetDeviceQueue(vk_dev, vk_qfam, 0, &vk_q);
+   memset(&pci, 0, sizeof(pci));
+   pci.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+   pci.queueFamilyIndex = vk_qfam;
+   pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+   vkCreateCommandPool(vk_dev, &pci, NULL, &vk_pool);
+
+   memset(&vk_if, 0, sizeof(vk_if));
+   vk_if.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
+   vk_if.interface_version = RETRO_HW_RENDER_INTERFACE_VULKAN_VERSION;
+   vk_if.handle = &vk_if;
+   vk_if.instance = vk_inst;
+   vk_if.gpu = vk_gpu;
+   vk_if.device = vk_dev;
+   vk_if.get_device_proc_addr = vkGetDeviceProcAddr;
+   vk_if.get_instance_proc_addr = vkGetInstanceProcAddr;
+   vk_if.queue = vk_q;
+   vk_if.queue_index = vk_qfam;
+   vk_if.set_image = vk_set_image;
+   vk_if.get_sync_index = vk_get_sync_index;
+   vk_if.get_sync_index_mask = vk_get_sync_index_mask;
+   vk_if.set_command_buffers = vk_set_command_buffers;
+   vk_if.wait_sync_index = vk_wait_sync_index;
+   vk_if.lock_queue = vk_lock_queue;
+   vk_if.unlock_queue = vk_unlock_queue;
+   vk_if.set_signal_semaphore = vk_set_signal_semaphore;
+   return 1;
+}
+
+static uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want)
+{
+   VkPhysicalDeviceMemoryProperties mp;
+   uint32_t i;
+   vkGetPhysicalDeviceMemoryProperties(vk_gpu, &mp);
+   for (i = 0; i < mp.memoryTypeCount; i++)
+      if ((bits & (1u << i)) && (mp.memoryTypes[i].propertyFlags & want) == want)
+         return i;
+   return 0;
+}
+
+static int should_dump(void)
+{
+   int i;
+   if (dump_every && (frame_no % dump_every) == 0)
+      return 1;
+   for (i = 0; i < dump_count; i++)
+      if (dump_list[i] == frame_no)
+         return 1;
+   return 0;
+}
+
+static uint64_t fnv(const uint8_t *p, size_t n, uint64_t h)
+{
+   size_t i;
+   for (i = 0; i < n; i++) { h ^= p[i]; h *= 1099511628211ull; }
+   return h;
+}
+
+static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
+{
+   char path[1024];
+   FILE *f;
+   frame_hash_acc = fnv(rgb, (size_t)w * h * 3, frame_hash_acc ? frame_hash_acc : 1469598103934665603ull);
+   if (!should_dump())
+      return;
+   snprintf(path, sizeof(path), "%s_%05d.ppm", out_prefix, frame_no);
+   f = fopen(path, "wb");
+   if (!f) return;
+   fprintf(f, "P6\n%u %u\n255\n", w, h);
+   fwrite(rgb, 1, (size_t)w * h * 3, f);
+   fclose(f);
+}
+
+/* Wait for the core's submit and copy the image to host memory. */
+static void vk_readback(unsigned w, unsigned h)
+{
+   VkBufferCreateInfo bci;
+   VkBuffer buf;
+   VkDeviceMemory mem;
+   VkMemoryRequirements mr;
+   VkMemoryAllocateInfo mai;
+   VkCommandBufferAllocateInfo cai;
+   VkCommandBuffer cb;
+   VkCommandBufferBeginInfo cbi;
+   VkImageMemoryBarrier b;
+   VkBufferImageCopy reg;
+   VkSubmitInfo si;
+   VkPipelineStageFlags stages[8];
+   VkFence fence;
+   VkFenceCreateInfo fci;
+   void *p;
+   uint8_t *rgb;
+   uint32_t i;
+   VkImage image = vk_img.create_info.image;
+   int bgr = (vk_img.create_info.format == VK_FORMAT_B8G8R8A8_UNORM
+           || vk_img.create_info.format == VK_FORMAT_B8G8R8A8_SRGB);
+   int need = should_dump() || 1;
+
+   memset(&cai, 0, sizeof(cai));
+   cai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+   cai.commandPool = vk_pool;
+   cai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+   cai.commandBufferCount = 1;
+   vkAllocateCommandBuffers(vk_dev, &cai, &cb);
+
+   memset(&bci, 0, sizeof(bci));
+   bci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+   bci.size = (VkDeviceSize)w * h * 4;
+   bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+   vkCreateBuffer(vk_dev, &bci, NULL, &buf);
+   vkGetBufferMemoryRequirements(vk_dev, buf, &mr);
+   memset(&mai, 0, sizeof(mai));
+   mai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+   mai.allocationSize = mr.size;
+   mai.memoryTypeIndex = find_mem(mr.memoryTypeBits,
+         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
+   vkAllocateMemory(vk_dev, &mai, NULL, &mem);
+   vkBindBufferMemory(vk_dev, buf, mem, 0);
+
+   memset(&cbi, 0, sizeof(cbi));
+   cbi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+   vkBeginCommandBuffer(cb, &cbi);
+   memset(&b, 0, sizeof(b));
+   b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+   b.srcAccessMask = 0;
+   b.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+   b.oldLayout = vk_img.image_layout;
+   b.newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+   b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+   b.image = image;
+   b.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+   b.subresourceRange.levelCount = 1;
+   b.subresourceRange.layerCount = 1;
+   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+         VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+   memset(&reg, 0, sizeof(reg));
+   reg.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+   reg.imageSubresource.layerCount = 1;
+   reg.imageExtent.width = w;
+   reg.imageExtent.height = h;
+   reg.imageExtent.depth = 1;
+   vkCmdCopyImageToBuffer(cb, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, buf, 1, &reg);
+   b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+   b.dstAccessMask = 0;
+   b.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+   b.newLayout = vk_img.image_layout;
+   vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT,
+         VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 1, &b);
+   vkEndCommandBuffer(cb);
+
+   for (i = 0; i < 8; i++)
+      stages[i] = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+   memset(&si, 0, sizeof(si));
+   si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+   si.waitSemaphoreCount = vk_nsems;
+   si.pWaitSemaphores = vk_sems;
+   si.pWaitDstStageMask = stages;
+   si.commandBufferCount = 1;
+   si.pCommandBuffers = &cb;
+   memset(&fci, 0, sizeof(fci));
+   fci.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
+   vkCreateFence(vk_dev, &fci, NULL, &fence);
+   vkQueueSubmit(vk_q, 1, &si, fence);
+   vkWaitForFences(vk_dev, 1, &fence, VK_TRUE, ~0ull);
+   vk_nsems = 0;
+
+   if (need)
+   {
+      const uint8_t *s;
+      size_t n = (size_t)w * h, k;
+      vkMapMemory(vk_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
+      s = (const uint8_t *)p;
+      rgb = (uint8_t *)malloc(n * 3);
+      for (k = 0; k < n; k++)
+      {
+         rgb[k * 3 + 0] = s[k * 4 + (bgr ? 2 : 0)];
+         rgb[k * 3 + 1] = s[k * 4 + 1];
+         rgb[k * 3 + 2] = s[k * 4 + (bgr ? 0 : 2)];
+      }
+      write_ppm(rgb, w, h);
+      free(rgb);
+      vkUnmapMemory(vk_dev, mem);
+   }
+   vkDestroyFence(vk_dev, fence, NULL);
+   vkFreeCommandBuffers(vk_dev, vk_pool, 1, &cb);
+   vkDestroyBuffer(vk_dev, buf, NULL);
+   vkFreeMemory(vk_dev, mem, NULL);
+   vk_sync_index = (vk_sync_index + 1) % 3;
+}
+
+static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   uint8_t *rgb;
+   unsigned x, y;
+   if (!data)
+      return;
+   if (data == RETRO_HW_FRAME_BUFFER_VALID && want_gl)
+   {
+      gl_readback(w, h);
+      return;
+   }
+   if (data == RETRO_HW_FRAME_BUFFER_VALID)
+   {
+      if (hw_active && vk_img_valid)
+         vk_readback(w, h);
+      return;
+   }
+   rgb = (uint8_t *)malloc((size_t)w * h * 3);
+   for (y = 0; y < h; y++)
+   {
+      const uint8_t *row = (const uint8_t *)data + y * pitch;
+      uint8_t *o = rgb + (size_t)y * w * 3;
+      if (pixfmt == RETRO_PIXEL_FORMAT_XRGB8888)
+      {
+         const uint32_t *s = (const uint32_t *)row;
+         for (x = 0; x < w; x++)
+         {
+            o[x*3+0] = (s[x] >> 16) & 0xff;
+            o[x*3+1] = (s[x] >> 8) & 0xff;
+            o[x*3+2] = s[x] & 0xff;
+         }
+      }
+      else
+      {
+         const uint16_t *s = (const uint16_t *)row;
+         for (x = 0; x < w; x++)
+         {
+            unsigned r = (s[x] >> 11) & 0x1f, g = (s[x] >> 5) & 0x3f, b = s[x] & 0x1f;
+            o[x*3+0] = (r << 3) | (r >> 2);
+            o[x*3+1] = (g << 2) | (g >> 4);
+            o[x*3+2] = (b << 3) | (b >> 2);
+         }
+      }
+   }
+   write_ppm(rgb, w, h);
+   free(rgb);
+}
+
+static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
+static size_t audio_batch(const int16_t *d, size_t f) { (void)d; return f; }
+static void input_poll(void) {}
+static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
+{ (void)p; (void)d; (void)i; (void)id; return 0; }
+
+static bool env_cb(unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = log_printf;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         pixfmt = *(const enum retro_pixel_format *)data;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+         *(const char **)data = sys_dir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = save_dir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *v = (struct retro_variable *)data;
+         int i;
+         for (i = 0; i < opt_count; i++)
+            if (!strcmp(opt_key[i], v->key))
+            {
+               v->value = opt_val[i];
+               return true;
+            }
+         v->value = NULL;
+         return false;
+      }
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data = false;
+         return true;
+      case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+         *(unsigned *)data = want_vulkan ? RETRO_HW_CONTEXT_VULKAN
+            : want_gl == 2 ? RETRO_HW_CONTEXT_OPENGL_CORE : want_gl ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_NONE;
+         return true;
+      case RETRO_ENVIRONMENT_SET_HW_RENDER:
+      {
+         struct retro_hw_render_callback *cb = (struct retro_hw_render_callback *)data;
+         if (want_gl)
+         {
+            if (want_gl == 2 && cb->context_type != RETRO_HW_CONTEXT_OPENGL_CORE) return false;
+            if (want_gl == 1 && cb->context_type != RETRO_HW_CONTEXT_OPENGL) return false;
+            cb->get_current_framebuffer = gl_get_fbo;
+            cb->get_proc_address = gl_get_proc;
+            hw = *cb;
+            hw_active = 1;
+            return true;
+         }
+         if (!want_vulkan || cb->context_type != RETRO_HW_CONTEXT_VULKAN)
+            return false;
+         hw = *cb;
+         hw_active = 1;
+         return true;
+      }
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
+         if (!hw_active || want_gl)
+            return false;
+         *(const struct retro_hw_render_interface **)data =
+            (const struct retro_hw_render_interface *)&vk_if;
+         return true;
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE:
+         if (!up_w || !hw_active || !vk_dev)
+            return false;
+         *(const struct retro_hw_render_upscaler_interface **)data = &up_if;
+         return true;
+      case RETRO_ENVIRONMENT_GET_CAN_DUPE:
+         *(bool *)data = true;
+         return true;
+      default:
+         return false;
+   }
+}
+
+#define SYM(n) do { *(void **)&core.n = dlsym(h, "retro_" #n); \
+   if (!core.n) { fprintf(stderr, "missing retro_" #n "\n"); return 1; } } while (0)
+
+int main(int argc, char **argv)
+{
+   void *h;
+   struct retro_game_info gi;
+   struct retro_system_av_info av;
+   const char *corepath = NULL, *content = NULL;
+   int frames = 60, i, validation = 0;
+
+   for (i = 1; i < argc; i++)
+   {
+      if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_prefix = argv[++i];
+      else if (!strcmp(argv[i], "--every") && i + 1 < argc) dump_every = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--sys") && i + 1 < argc) sys_dir = argv[++i];
+      else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_dir = argv[++i];
+      else if (!strcmp(argv[i], "--vulkan")) want_vulkan = 1;
+      else if (!strcmp(argv[i], "--gl")) want_gl = 1;
+      else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) sscanf(argv[++i], "%ux%u", &up_w, &up_h);
+      else if (!strcmp(argv[i], "--glcore")) want_gl = 2;
+      else if (!strcmp(argv[i], "--validate")) validation = 1;
+      else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+      else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
+      {
+         char *s = argv[++i];
+         while (*s && dump_count < 256)
+         {
+            dump_list[dump_count++] = (int)strtol(s, &s, 10);
+            if (*s == ',') s++;
+         }
+      }
+      else if (!strcmp(argv[i], "--opt") && i + 1 < argc)
+      {
+         char *eq = strchr(argv[++i], '=');
+         if (eq && opt_count < MAX_OPTS)
+         {
+            *eq = 0;
+            opt_key[opt_count] = argv[i];
+            opt_val[opt_count++] = eq + 1;
+         }
+      }
+      else if (!corepath) corepath = argv[i];
+      else if (!content) content = argv[i];
+   }
+   if (!corepath || !content)
+   {
+      fprintf(stderr, "usage: headless core.so content [--frames N] [--dump a,b] [--every N] [--out prefix] [--vulkan] [--validate] [--opt k=v]\n");
+      return 2;
+   }
+   h = dlopen(corepath, RTLD_NOW);
+   if (!h) { fprintf(stderr, "dlopen: %s\n", dlerror()); return 1; }
+   SYM(init); SYM(deinit); SYM(run); SYM(load_game); SYM(unload_game);
+   SYM(set_environment); SYM(set_video_refresh); SYM(set_audio_sample);
+   SYM(set_audio_sample_batch); SYM(set_input_poll); SYM(set_input_state);
+   SYM(get_system_av_info);
+
+   if (want_vulkan && !vk_setup(validation))
+   {
+      fprintf(stderr, "vulkan setup failed\n");
+      return 1;
+   }
+   if (want_gl && !gl_setup(want_gl == 2))
+   {
+      fprintf(stderr, "gl setup failed\n");
+      return 1;
+   }
+   core.set_environment(env_cb);
+   core.set_video_refresh(video_cb);
+   core.set_audio_sample(audio_sample);
+   core.set_audio_sample_batch(audio_batch);
+   core.set_input_poll(input_poll);
+   core.set_input_state(input_state);
+   core.init();
+   memset(&gi, 0, sizeof(gi));
+   gi.path = content;
+   if (!core.load_game(&gi)) { fprintf(stderr, "load_game failed\n"); return 1; }
+   core.get_system_av_info(&av);
+   if (hw_active && hw.context_reset)
+      hw.context_reset();
+   for (frame_no = 0; frame_no < frames; frame_no++)
+      core.run();
+   printf("hash %016llx frames %d validation_errors %d\n",
+         (unsigned long long)frame_hash_acc, frames, vk_validation_errors);
+   if (up_w)
+      printf("upscaler inputs %u bad %u\n", up_calls, up_bad);
+   if (hw_active && want_gl)
+   {
+      if (hw.context_destroy)
+         hw.context_destroy();
+   }
+   else if (hw_active)
+   {
+      vkDeviceWaitIdle(vk_dev);
+      if (hw.context_destroy)
+         hw.context_destroy();
+   }
+   core.unload_game();
+   core.deinit();
+   if (want_vulkan)
+   {
+      vkDestroyCommandPool(vk_dev, vk_pool, NULL);
+      vkDestroyDevice(vk_dev, NULL);
+      if (vk_dbg)
+      {
+         PFN_vkDestroyDebugUtilsMessengerEXT f = (PFN_vkDestroyDebugUtilsMessengerEXT)
+            vkGetInstanceProcAddr(vk_inst, "vkDestroyDebugUtilsMessengerEXT");
+         if (f) f(vk_inst, vk_dbg, NULL);
+      }
+      vkDestroyInstance(vk_inst, NULL);
+   }
+   return vk_validation_errors ? 3 : 0;
+}
