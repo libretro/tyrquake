@@ -1,0 +1,59 @@
+name: Renderers
+
+# Builds the core and runs every renderer that works without a GPU
+# (software, Vulkan on lavapipe under the validation layer, OpenGL on
+# llvmpipe) through tools/ci_render.sh.  The Direct3D devices are
+# compiled by the Windows job.
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
+            libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri
+
+      - name: Build
+        run: make -j"$(nproc)"
+
+      # The shareware episode, as RetroArch's content downloader serves it.
+      - name: Test data (cached)
+        id: pak
+        uses: actions/cache@v4
+        with:
+          path: testdata
+          key: quake-shareware-1
+
+      - name: Test data (download)
+        if: steps.pak.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p testdata/id1
+          curl -fsSL --retry 3 -o quake.zip \
+            'https://buildbot.libretro.com/assets/cores/Quake/Quake%20%28Shareware%29.zip'
+          unzip -p quake.zip Quake/PAK0.PAK > testdata/id1/pak0.pak
+          test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
+
+      - name: Renderers
+        run: sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+
+  windows-mingw:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64
+
+      - name: Build
+        run: make -j"$(nproc)" platform=win CC=x86_64-w64-mingw32-gcc

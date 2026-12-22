@@ -83,8 +83,11 @@ The draw path is everything `retro_run` reaches while a level plays.
 ## Checks before a change is delivered
 
 - Linux and MinGW builds, from clean.
-- `tools/headless.c` runs of the demos on the software renderer, the
-  Vulkan rasteriser and the compute renderer (lavapipe, validation layer
-  on, no validation message allowed), and on OpenGL in each mode.
+- `sh tools/ci_render.sh <core> <dir with id1/pak0.pak>`: the software
+  renderer, the Vulkan rasteriser and the compute renderer (lavapipe,
+  validation layer on, no message allowed) and OpenGL in each profile.
+  `.github/workflows/renderers.yml` runs the same on every push.
+- A renderer bug that is fixed gets a line in `tools/ci_render.sh` that
+  fails on the code before the fix.
 - ASan, UBSan and LeakSan over the same runs.
 - The patch applies with `git am --keep-cr` on a fresh clone.

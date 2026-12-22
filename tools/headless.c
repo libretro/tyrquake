@@ -8,7 +8,8 @@
  * surfaceless platform (llvmpipe will do).  --validate turns on the
  * Vulkan validation layer and makes any message fail the run;
  * --upscale WxH stands in for a frontend temporal upscaler and checks
- * what the core hands it.
+ * what the core hands it; --expect NAME fails the run unless that
+ * renderer came up and drew.  tools/ci_render.sh runs the set.
  *
  *   cc -o headless tools/headless.c -Ilibretro-common/include \
  *      -Ideps/vulkan/include -ldl -lvulkan -lEGL -lGL -lm
@@ -195,14 +196,30 @@ static uint32_t         vk_nsems;
 static VkDebugUtilsMessengerEXT vk_dbg;
 static int              vk_validation_errors;
 
+/* --expect NAME: the run fails unless the core reports "rhi: NAME
+ * backend active", hands over a picture that is not dark, and (with
+ * --upscale) gives the upscaler nothing it would refuse. */
+static const char *expect_backend;
+static int expect_seen;
+static unsigned pictures, last_lit, last_pixels;
+
 static void log_printf(enum retro_log_level level, const char *fmt, ...)
 {
+   char line[1024];
    va_list ap;
+   va_start(ap, fmt);
+   vsnprintf(line, sizeof(line), fmt, ap);
+   va_end(ap);
+   if (expect_backend && !strncmp(line, "rhi: ", 5))
+   {
+      size_t n = strlen(expect_backend);
+      if (!strncmp(line + 5, expect_backend, n)
+            && !strncmp(line + 5 + n, " backend active", 15))
+         expect_seen = 1;
+   }
    if (quiet && level < RETRO_LOG_WARN)
       return;
-   va_start(ap, fmt);
-   vfprintf(stderr, fmt, ap);
-   va_end(ap);
+   fputs(line, stderr);
 }
 
 static VKAPI_ATTR VkBool32 VKAPI_CALL dbg_cb(
@@ -377,6 +394,15 @@ static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
    char path[1024];
    FILE *f;
    frame_hash_acc = fnv(rgb, (size_t)w * h * 3, frame_hash_acc ? frame_hash_acc : 1469598103934665603ull);
+   if (expect_backend)
+   {
+      size_t k, n = (size_t)w * h;
+      for (last_lit = 0, k = 0; k < n; k++)
+         if (rgb[k * 3] > 8 || rgb[k * 3 + 1] > 8 || rgb[k * 3 + 2] > 8)
+            last_lit++;
+      last_pixels = (unsigned)n;
+      pictures++;
+   }
    if (!should_dump())
       return;
    snprintf(path, sizeof(path), "%s_%05d.ppm", out_prefix, frame_no);
@@ -713,6 +739,7 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) sscanf(argv[++i], "%ux%u", &up_w, &up_h);
       else if (!strcmp(argv[i], "--glcore")) want_gl = 2;
       else if (!strcmp(argv[i], "--validate")) validation = 1;
+      else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect_backend = argv[++i];
       else if (!strcmp(argv[i], "--quiet")) quiet = 1;
       else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
       {
@@ -802,5 +829,26 @@ int main(int argc, char **argv)
       }
       vkDestroyInstance(vk_inst, NULL);
    }
-   return vk_validation_errors ? 3 : 0;
+   if (vk_validation_errors)
+      return 3;
+   if (expect_backend)
+   {
+      if (!expect_seen)
+      {
+         fprintf(stderr, "expected the %s backend, it did not come up\n", expect_backend);
+         return 4;
+      }
+      if (up_w && (up_bad || !up_calls))
+      {
+         fprintf(stderr, "upscaler: %u calls, %u refused\n", up_calls, up_bad);
+         return 5;
+      }
+      if (!getenv("HL_STUCK_SYNC") && (!pictures || last_lit < last_pixels / 8))
+      {
+         fprintf(stderr, "no picture: %u frames read, %u of %u pixels lit in the last\n",
+               pictures, last_lit, last_pixels);
+         return 6;
+      }
+   }
+   return 0;
 }
