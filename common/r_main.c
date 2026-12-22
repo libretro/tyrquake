@@ -1319,6 +1319,8 @@ static void R_DrawBEntitiesOnList(void)
 R_EdgeDrawing
 ================
 */
+static qboolean r_liquid_pass_pending;
+
 static void R_EdgeDrawing(void)
 {
    /* These two buffers are sized purely from the build-time
@@ -1391,13 +1393,30 @@ static void R_EdgeDrawing(void)
     * second BSP walk + edge emit + scan when there's nothing to
     * stipple.  Big perf win on land-only sections of e1m1, e1m4,
     * e2m2, etc. */
-   if (r_renderpass == 1 && r_renderpass_seen_liquid) {
-      r_renderpass = 2;
-      R_BeginEdgeFrame();
-      R_RenderWorld();
-      R_DrawBEntitiesOnList();
-      R_ScanEdges();
-   }
+   r_liquid_pass_pending = (r_renderpass == 1 && r_renderpass_seen_liquid);
+   r_renderpass = 0;
+}
+
+/*
+================
+R_LiquidPass
+
+Pass 2 of two-pass mode: translucent liquid, z-tested and without z
+writes.  It runs after the entities, the view model and the particles,
+so that liquid in front of them covers them and they hide liquid behind
+them; the GPU compute path orders its dispatches the same way.
+================
+*/
+static void R_LiquidPass(void)
+{
+   if (!r_liquid_pass_pending)
+      return;
+   r_liquid_pass_pending = false;
+   r_renderpass = 2;
+   R_BeginEdgeFrame();
+   R_RenderWorld();
+   R_DrawBEntitiesOnList();
+   R_ScanEdges();
    r_renderpass = 0;
 }
 
@@ -1430,10 +1449,12 @@ R_RenderView(void)
 
     R_DrawParticles();
 
+    R_LiquidPass();
+
     if (r_dowarp)
 	D_WarpScreen();
     else if (g_rhi && g_rhi->dispatch_3d_warp_screen
-                   && g_rhi_compute_rendering
+                   && RHI_GPU_3D()
                    && r_waterwarp.value
                    && (r_viewleaf->contents <= CONTENTS_WATER))
 	/* Phase 5b-03: GPU compute warp.  R_SetupFrame
