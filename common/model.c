@@ -1394,8 +1394,10 @@ CalcSurfaceExtents(msurface_t *s)
 	 * extents bound below catches positive overflow but a
 	 * NaN-derived junk value can land coincidentally in
 	 * [0, 256].  Reject early. */
-	if (IS_NAN((float)mins[i]) || IS_NAN((float)maxs[i]))
+	if (IS_NAN((float)mins[i]) || IS_NAN((float)maxs[i])) {
 	    SV_Error("Bad surface extents (NaN/Inf vertex position)");
+	    mins[i] = maxs[i] = 0;
+	}
 
 	bmins[i] = floorf(mins[i] / 16);
 	bmaxs[i] = ceilf(maxs[i] / 16);
@@ -1423,8 +1425,28 @@ CalcSurfaceExtents(msurface_t *s)
 	 * override at Mod_LoadFaces still happens for water
 	 * surfaces, but those are routed away from the
 	 * lightmap path by the texture-name check. */
-	if (s->extents[i] < 0 || s->extents[i] > 256)
-	    SV_Error("Bad surface extents (%d)", s->extents[i]);
+    }
+}
+
+/* Sky and liquid surfaces run to any size and are never lightmapped.
+ * Any other surface is, into buffers sized for an extent of 256: one
+ * past that is made unlit and small, where it used to be reported and
+ * then lit regardless. */
+static void
+Mod_BoundSurfaceExtents(msurface_t *s)
+{
+    int i;
+
+    if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB))
+	return;
+    for (i = 0; i < 2; i++) {
+	if (s->extents[i] >= 0 && s->extents[i] <= 256)
+	    continue;
+	Con_DPrintf("%s: surface extents %d out of range, surface unlit\n",
+		    loadmodel->name, s->extents[i]);
+	s->extents[0] = s->extents[1] = 0;
+	s->samples    = NULL;
+	return;
     }
 }
 
@@ -1576,6 +1598,7 @@ Mod_LoadFaces_BSP29(lump_t *l)
             out->texturemins[i] = -8192;
          }
       }
+      Mod_BoundSurfaceExtents(out);
    }
 }
 
@@ -1675,6 +1698,7 @@ static void Mod_LoadFaces_BSP2(lump_t *l)
             out->texturemins[i] = -8192;
          }
       }
+      Mod_BoundSurfaceExtents(out);
    }
 }
 
@@ -1911,10 +1935,18 @@ Mod_LoadLeafs_BSP29(lump_t *l)
          out->compressed_vis = NULL;
       else
       {
-         if (p < 0 || p >= loadmodel->visdatasize)
+         /* A model with no visibility data at all (the item boxes)
+          * writes 0 here; that is no error. */
+         if (!loadmodel->visdatasize)
+            out->compressed_vis = NULL;
+         else if (p < 0 || p >= loadmodel->visdatasize)
+         {
             SV_Error("%s: bad visofs %i (visdatasize=%i) in %s",
                      __func__, p, loadmodel->visdatasize, loadmodel->name);
-         out->compressed_vis = loadmodel->visdata + p;
+            out->compressed_vis = NULL;
+         }
+         else
+            out->compressed_vis = loadmodel->visdata + p;
       }
       out->efrags = NULL;
 
@@ -1972,10 +2004,18 @@ Mod_LoadLeafs_BSP2(lump_t *l)
          out->compressed_vis = NULL;
       else
       {
-         if (p < 0 || p >= loadmodel->visdatasize)
+         /* A model with no visibility data at all (the item boxes)
+          * writes 0 here; that is no error. */
+         if (!loadmodel->visdatasize)
+            out->compressed_vis = NULL;
+         else if (p < 0 || p >= loadmodel->visdatasize)
+         {
             SV_Error("%s: bad visofs %i (visdatasize=%i) in %s",
                      __func__, p, loadmodel->visdatasize, loadmodel->name);
-         out->compressed_vis = loadmodel->visdata + p;
+            out->compressed_vis = NULL;
+         }
+         else
+            out->compressed_vis = loadmodel->visdata + p;
       }
       out->efrags = NULL;
 

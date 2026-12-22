@@ -48,11 +48,11 @@ struct retro_core_option_definition option_defs_us[] = {
       "Compute rendering (restart)",
       "Vulkan only. On: the software rasteriser's look, run in compute shaders. Off: polygons drawn by the graphics pipeline with a depth buffer. Requires a restart.",
       {
-         { "enabled",  "Enabled"  },
          { "disabled", "Disabled" },
+         { "enabled",  "Enabled"  },
          { NULL, NULL },
       },
-      "enabled"
+      "disabled"
    },
    {
       "tyrquake_gl_mode",

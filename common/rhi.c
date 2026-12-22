@@ -48,7 +48,7 @@ const render_backend_t *g_rhi = NULL;
  * preference; capability reporting comes when the
  * second compute-capable backend lands and there's
  * something to disambiguate). */
-qboolean g_rhi_compute_rendering = true;
+qboolean g_rhi_compute_rendering = false;
 
 /* environ_cb / log_cb are owned by libretro.c.  Same extern
  * pattern menu.c uses for environ_cb.  log_cb is the

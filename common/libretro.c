@@ -1057,17 +1057,14 @@ static void update_variables(bool startup)
     * backend's already-allocated resources aren't torn
     * down, so the active session keeps the path it
     * stood up at retro_load_game time.  The global is
-    * declared in rhi.h and defaults to `true` if this
-    * read fails or returns an unknown value. */
+    * declared in rhi.h and is off unless this read says
+    * "enabled". */
    var.key = "tyrquake_compute_rendering";
    var.value = NULL;
 
    if (environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var) && var.value)
    {
-      if (strcmp(var.value, "disabled") == 0)
-         g_rhi_compute_rendering = false;
-      else
-         g_rhi_compute_rendering = true;
+      g_rhi_compute_rendering = (strcmp(var.value, "enabled") == 0);
    }
 
    var.key = "tyrquake_invert_y_axis";

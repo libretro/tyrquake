@@ -1003,6 +1003,37 @@ ED_LoadFromFile(const char *data)
 }
 
 
+/* Which of a statement's operands (a: 1, b: 2, c: 4) the interpreter
+ * treats as a vector, three globals wide. */
+static unsigned PR_VectorOperands(unsigned op)
+{
+   switch (op)
+   {
+      case OP_DONE:
+      case OP_RETURN:
+      case OP_NOT_V:
+      case OP_STOREP_V:
+         return 1;
+      case OP_MUL_V:
+      case OP_EQ_V:
+      case OP_NE_V:
+      case OP_STORE_V:
+         return 1 | 2;
+      case OP_MUL_FV:
+         return 2 | 4;
+      case OP_MUL_VF:
+         return 1 | 4;
+      case OP_ADD_V:
+      case OP_SUB_V:
+         return 1 | 2 | 4;
+      case OP_LOAD_V:
+         return 4;
+      default:
+         break;
+   }
+   return 0;
+}
+
 /*
 ===============
 PR_LoadProgs
@@ -1198,10 +1229,13 @@ PR_LoadProgs(void)
                         "bad globals index a=%u (numglobals=%d)",
                         i, (unsigned)st->a, ng);
          } else {
-            /* Non-jump op: a/b/c must be valid globals indices. */
-            if ((unsigned)st->a > (unsigned)(ng - 3) ||
-                (unsigned)st->b > (unsigned)(ng - 3) ||
-                (unsigned)st->c > (unsigned)(ng - 3))
+            /* Non-jump op: a/b/c must be valid globals indices, with
+             * room for three globals where the op reads or writes a
+             * vector there and for one where it does not. */
+            unsigned vec = PR_VectorOperands(st->op);
+            if ((unsigned)st->a > (unsigned)(ng - ((vec & 1) ? 3 : 1)) ||
+                (unsigned)st->b > (unsigned)(ng - ((vec & 2) ? 3 : 1)) ||
+                (unsigned)st->c > (unsigned)(ng - ((vec & 4) ? 3 : 1)))
                SV_Error("progs.dat: statement %i (op %u) has "
                         "globals index out of range "
                         "(a=%u b=%u c=%u; numglobals=%d)",
