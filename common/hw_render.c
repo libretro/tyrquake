@@ -1941,7 +1941,7 @@ static void hw_end_frame(void)
         NULL, NULL, hw_queue_tile_clear                     \
     }
 
-HW_BACKEND(g_rhi_backend_hw_vk,    "vulkan",     RHI_BACKEND_VULKAN, hw_device_vulkan);
+HW_BACKEND(g_rhi_backend_hw_vk,    "vulkan rasteriser", RHI_BACKEND_VULKAN, hw_device_vulkan);
 HW_BACKEND(g_rhi_backend_hw_d3d9,  "direct3d9",  RHI_BACKEND_D3D9,   hw_device_d3d9);
 HW_BACKEND(g_rhi_backend_hw_d3d11, "direct3d11", RHI_BACKEND_D3D11,  hw_device_d3d11);
 HW_BACKEND(g_rhi_backend_hw_d3d12, "direct3d12", RHI_BACKEND_D3D12,  hw_device_d3d12);

@@ -68,6 +68,43 @@ rhi_vulkan_backend(void)
     return g_rhi_compute_rendering ? &g_rhi_backend_vk : &g_rhi_backend_hw_vk;
 }
 
+/* Whether the build has the device a backend draws with. */
+static qboolean
+rhi_compiled_in(const render_backend_t *b)
+{
+    if (b == &g_rhi_backend_vk || b == &g_rhi_backend_hw_vk)
+#ifdef RHI_HAVE_VULKAN
+        return true;
+#else
+        return false;
+#endif
+    if (b == &g_rhi_backend_hw_gl)
+#ifdef RHI_HAVE_OPENGL
+        return true;
+#else
+        return false;
+#endif
+    if (b == &g_rhi_backend_hw_d3d9)
+#ifdef RHI_HAVE_D3D9
+        return true;
+#else
+        return false;
+#endif
+    if (b == &g_rhi_backend_hw_d3d11)
+#ifdef RHI_HAVE_D3D11
+        return true;
+#else
+        return false;
+#endif
+    if (b == &g_rhi_backend_hw_d3d12)
+#ifdef RHI_HAVE_D3D12
+        return true;
+#else
+        return false;
+#endif
+    return true;
+}
+
 static const render_backend_t *
 rhi_pick_backend(void)
 {
@@ -99,6 +136,10 @@ rhi_pick_backend(void)
     /* Auto: the context type of the frontend's video driver. */
     if (environ_cb)
         environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred);
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO,
+               "rhi: renderer on auto, the frontend prefers context type %u\n",
+               preferred);
     switch (preferred)
     {
         case RETRO_HW_CONTEXT_D3D9:
@@ -137,6 +178,29 @@ rhi_init(void)
      * handshake fails), we still want a playable game.  The
      * log line documents which backend actually came up so
      * the user can see the fallback happened. */
+    /* Which build this is and what it can draw with, so that a log
+     * says for itself what was tried. */
+    if (log_cb)
+        log_cb(RETRO_LOG_INFO,
+               "rhi: selection built " __DATE__ " " __TIME__ "; devices:"
+#ifdef RHI_HAVE_VULKAN
+               " vulkan"
+#endif
+#ifdef RHI_HAVE_OPENGL
+               " opengl"
+#endif
+#ifdef RHI_HAVE_D3D9
+               " direct3d9"
+#endif
+#ifdef RHI_HAVE_D3D11
+               " direct3d11"
+#endif
+#ifdef RHI_HAVE_D3D12
+               " direct3d12"
+#endif
+               " software; compute rendering %s\n",
+               g_rhi_compute_rendering ? "on" : "off");
+
     candidate = rhi_pick_backend();
     if (candidate && candidate->init && candidate->init()) {
         g_rhi = candidate;
@@ -153,8 +217,12 @@ rhi_init(void)
     if (candidate && candidate != &g_rhi_backend_sw) {
         if (log_cb)
             log_cb(RETRO_LOG_WARN,
-                   "rhi: %s backend init failed; falling back to software\n",
-                   candidate->name ? candidate->name : "(unnamed)");
+                   "rhi: %s backend init failed (%s); falling back to software\n",
+                   candidate->name ? candidate->name : "(unnamed)",
+                   rhi_compiled_in(candidate)
+                   ? "the frontend refused the context: its video driver "
+                     "must be the same kind unless it may switch drivers"
+                   : "not compiled into this build");
     }
 
     if (g_rhi_backend_sw.init && g_rhi_backend_sw.init()) {

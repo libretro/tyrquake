@@ -11470,7 +11470,7 @@ backend_vk_dispatch_3d_turb_surface(const void *spans_head,
 }
 
 const render_backend_t g_rhi_backend_vk = {
-    "vulkan",
+    "vulkan compute",
     RHI_BACKEND_VULKAN,
     backend_vk_init,
     backend_vk_shutdown,
