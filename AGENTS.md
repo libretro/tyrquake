@@ -42,6 +42,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   upscaler, when the next one starts. Targets replaced on a change of
   size are set aside for a number of frames, not destroyed at once.
   `HL_UPSCALE_TOGGLE=N` with `tools/headless.c --upscale` checks it.
+- **No clock on the wall.** The core asks no clock for the time, not
+  the system's and not the frontend's: no `time()`, `clock()`,
+  `gettimeofday`, performance counters or `get_time_usec`. The only
+  time there is is what `retro_run` adds per frame (`host_frametime`,
+  `realtime`), so a run is the same every time it is made. Timing a
+  piece of code is done from outside, in `tools/`.
 - **No `SET_SYSTEM_AV_INFO` unless the geometry or rate really changed.**
 
 ## Renderers

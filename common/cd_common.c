@@ -21,7 +21,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* rights reserved. */
 
 #include <string.h>
-#include <time.h>
 #include <boolean.h>
 
 #include "qtypes.h"
@@ -33,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 
 #include "client.h"
+#include "host.h"
 
 static byte remap[100];
 static qboolean enabled = false;
@@ -154,13 +154,16 @@ CDAudio_Play(byte track, qboolean looping)
 void
 CDAudio_Update(void)
 {
-    static time_t lastchk;
+    /* Two seconds of the game's own time between checks: no clock on
+     * the wall is asked. */
+    static float until_check;
 
     if (!enabled)
 	return;
 
-    if (playing && lastchk < time(NULL)) {
-	lastchk = time(NULL) + 2;	/* two seconds between chks */
+    until_check -= (float)host_frametime;
+    if (playing && until_check <= 0.0f) {
+	until_check = 2.0f;
 	if (!CDDrv_IsPlaying(playTrack)) {
 	    playing = false;
 	    if (playLooping)

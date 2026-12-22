@@ -181,7 +181,6 @@
  */
 
 #include "rhi.h"
-#include "perf_timing.h"
 #include "vid.h"          /* viddef_t vid, d_8to24table_shifted --
                            * Phase 4d needs vid.buffer for the per-
                            * frame index upload; Phase 4f reads
@@ -9466,11 +9465,9 @@ backend_vk_begin_frame(void)
          * outruns CPU, this is where CPU yields.  Logged as
          * "bw" so a regression to the pre-3b 3.71 ms cost is
          * immediately visible. */
-        perf_timing_section_begin(PERF_SECTION_BEGIN_FRAME_WAIT);
         vk_fn.WaitForFences(vk_device, 1,
                             &vk_frame_ctx[vk_active_slot].done_fence,
                             VK_TRUE, UINT64_MAX);
-        perf_timing_section_end(PERF_SECTION_BEGIN_FRAME_WAIT);
         /* Reset only right before the submit that signals it
          * (end_frame): a frame that never submits leaves the
          * fence signaled, so the next rotation onto this slot
@@ -10988,9 +10985,7 @@ backend_vk_end_frame(void)
      * (which references the buffer handle, not its bytes)
      * and submit (which actually reads through the handle)
      * come after this. */
-    perf_timing_section_begin(PERF_SECTION_UPLOAD_VID);
     backend_vk_upload_vid_buffer();
-    perf_timing_section_end(PERF_SECTION_UPLOAD_VID);
 
     /* Phase 5b-02 + 5b-05 + 5b-06 + 5b-07b: if any compute-
      * 3D dispatch (particles, sprites, alias, or turb) was
@@ -11018,9 +11013,7 @@ backend_vk_end_frame(void)
      || vk_alias_count > 0
      || vk_turb_surface_count > 0
      || vk_sky_collected_count > 0) {
-        perf_timing_section_begin(PERF_SECTION_UPLOAD_ZBUF);
         backend_vk_upload_zbuffer();
-        perf_timing_section_end(PERF_SECTION_UPLOAD_ZBUF);
     }
 
     /* Fresh per-frame command-buffer recording.  Phase 4e
@@ -11038,28 +11031,8 @@ backend_vk_end_frame(void)
      * RECORD_FRAME or SUBMIT_PRESENT measurements.  The
      * values are populated by R_RenderView dispatches that
      * ran inside the prior Host_Frame call. */
-    perf_timing_counter_add(PERF_COUNTER_PARTICLES,      (uint64_t)vk_pending_particle_count);
-    perf_timing_counter_add(PERF_COUNTER_SPRITES,        (uint64_t)vk_sprite_count);
-    perf_timing_counter_add(PERF_COUNTER_ALIAS_ENTITIES, (uint64_t)vk_alias_count);
-    perf_timing_counter_add(PERF_COUNTER_TURB_SURFACES,  (uint64_t)vk_turb_surface_count);
-    perf_timing_counter_add(PERF_COUNTER_DISPATCHES,
-                            (uint64_t)(vk_pending_particle_count
-                                     + vk_sprite_count
-                                     + vk_alias_count
-                                     + vk_turb_surface_count));
-    perf_timing_counter_add(PERF_COUNTER_VID_BUFFER_BYTES,
-                            (uint64_t)(width * height));
-    if (vk_pending_particle_count > 0
-     || vk_sprite_count > 0
-     || vk_alias_count > 0
-     || vk_turb_surface_count > 0
-     || vk_sky_collected_count > 0)
-        perf_timing_counter_add(PERF_COUNTER_ZBUF_UPLOAD_BYTES,
-                                (uint64_t)(width * height * 2));
 
-    perf_timing_section_begin(PERF_SECTION_RECORD_FRAME);
     if (!backend_vk_record_frame()) {
-        perf_timing_section_end(PERF_SECTION_RECORD_FRAME);
         /* The slots they filled are in use; their images must
          * be uploaded all the same */
         if (ncb) {
@@ -11076,10 +11049,8 @@ backend_vk_end_frame(void)
         return;
     }
     cbs[ncb++] = vk_cmd_buffer;
-    perf_timing_section_end(PERF_SECTION_RECORD_FRAME);
 
     /* Submit the just-recorded command buffer. */
-    perf_timing_section_begin(PERF_SECTION_SUBMIT_PRESENT);
     memset(&si, 0, sizeof(si));
     si.sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO;
     si.commandBufferCount   = ncb;
@@ -11099,11 +11070,9 @@ backend_vk_end_frame(void)
     si.signalSemaphoreCount = 0;
     si.pSignalSemaphores    = NULL;
 
-    perf_timing_section_begin(PERF_SECTION_QUEUE_SUBMIT);
     vk_fn.ResetFences(vk_device, 1, &vk_frame_ctx[vk_active_slot].done_fence);
     r = vk_submit_locked(vk_queue, 1, &si,
                           vk_frame_ctx[vk_active_slot].done_fence);
-    perf_timing_section_end(PERF_SECTION_QUEUE_SUBMIT);
     if (r != VK_SUCCESS) {
         if (log_cb)
             log_cb(RETRO_LOG_ERROR, "rhi-vk: QueueSubmit failed (%d)\n", (int)r);
@@ -11111,7 +11080,6 @@ backend_vk_end_frame(void)
          * signals it, so the slot's next wait returns */
         vk_submit_locked(vk_queue, 0, NULL,
                           vk_frame_ctx[vk_active_slot].done_fence);
-        perf_timing_section_end(PERF_SECTION_SUBMIT_PRESENT);
         return;
     }
 
@@ -11124,8 +11092,7 @@ backend_vk_end_frame(void)
      * recording its CB while the frontend is still
      * consuming frame N's image (different slot, different
      * descriptor set, different framebuffer -- no race).
-     * Pre-3b this was a QueueWaitIdle drain; perf_timing
-     * tracks the new sync point as "bw" in begin_frame. */
+     * Pre-3b this was a QueueWaitIdle drain. */
 
     /* Hand the image to the frontend.  src_queue_family
      * matches the queue we submitted from, so no ownership
@@ -11134,23 +11101,18 @@ backend_vk_end_frame(void)
      * occurs).  Phase 5b-08 step 3b: pass the active
      * slot's render-done semaphore so the frontend waits
      * for GPU completion before consuming the image. */
-    perf_timing_section_begin(PERF_SECTION_SET_IMAGE);
     vk_iface->set_image(vk_iface->handle,
                         &vk_retro_image[vk_active_slot],
                         0, NULL,
                         vk_queue_family);
-    perf_timing_section_end(PERF_SECTION_SET_IMAGE);
 
     /* Tell the frontend a HW frame is ready.  The data
      * pointer is the magic value RETRO_HW_FRAME_BUFFER_VALID;
      * pitch is 0 (not meaningful for HW frames).  did_flip
      * suppresses retro_run's dupe-NULL-frame path. */
-    perf_timing_section_begin(PERF_SECTION_VIDEO_CB);
     if (video_cb)
         video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
-    perf_timing_section_end(PERF_SECTION_VIDEO_CB);
     did_flip = true;
-    perf_timing_section_end(PERF_SECTION_SUBMIT_PRESENT);
 #endif
 }
 

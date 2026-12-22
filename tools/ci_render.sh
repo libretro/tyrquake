@@ -118,4 +118,14 @@ if command -v arm-linux-gnueabihf-gcc > /dev/null 2>&1 \
         && kernel_test "mixer loops, ARMv7 NEON" qemu-arm-static "${OUT}/snd_kernel_a32"
 fi
 
+# No clock on the wall anywhere in the core's own sources.
+if grep -n -E '\b(time|clock|gettimeofday|clock_gettime|GetTickCount|timeGetTime|QueryPerformanceCounter|get_time_usec|get_perf_counter)\(' \
+        common/*.c common/*.h > "${OUT}/log" 2>&1; then
+    echo "FAIL  no wall clock in the core"
+    cat "${OUT}/log"
+    fail=1
+else
+    echo "ok    no wall clock in the core"
+fi
+
 exit ${fail}
