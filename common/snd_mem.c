@@ -156,7 +156,10 @@ S_LoadSound(sfx_t *s)
     strlcpy(namebuffer, "sound/", sizeof(namebuffer));
     strlcat(namebuffer, s->name, sizeof(namebuffer));
 
-    data = (byte*)COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf), NULL);
+    /* Resample straight out of the pack's mapping where there is one. */
+    data = (byte *)COM_BorrowFile(namebuffer, 2, NULL);
+    if (!data)
+	data = (byte*)COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf), NULL);
 
     if (!data) {
 	Con_Printf("Couldn't load %s\n", namebuffer);
@@ -164,6 +167,14 @@ S_LoadSound(sfx_t *s)
     }
 
     info = GetWavinfo(s->name, data, com_filesize);
+    if (data != stackbuf && info->width == 2 && ((size_t)(data + info->dataofs) & 1)) {
+	/* Lent 16-bit samples that sit on an odd address: load a copy. */
+	byte *copy = (byte*)COM_LoadStackFile(namebuffer, stackbuf, sizeof(stackbuf), NULL);
+	if (copy && copy != data) {
+	    data = copy;
+	    info = GetWavinfo(s->name, data, com_filesize);
+	}
+    }
     /* GetWavinfo sets info->width = 0 to signal a malformed
      * file (truncated header, bad sample format, OOB data
      * chunk extent etc.).  Don't try to ResampleSfx in that

@@ -601,6 +601,7 @@ static qboolean hwgl_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     frame->verts   = gl_verts;
     frame->indices = gl_indices;
     frame->consts  = gl_consts;
+    frame->consts_stride = sizeof(hw_consts_t);
     gl_in_frame    = true;
     return true;
 }

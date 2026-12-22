@@ -94,7 +94,6 @@ static int                 d12_w, d12_h;
 static d12_tex_t           d12_tex[HW_MAX_TEXTURES];
 static ID3D12Resource     *d12_vbs[D12_MAX_VBS];
 static unsigned            d12_vb_bytes[D12_MAX_VBS];
-static hw_consts_t        *d12_consts;
 
 #define D12_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
@@ -502,7 +501,9 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     d12_cur_index  = index;
     frame->verts   = (hw_vertex_t *)s->verts_ptr;
     frame->indices = (unsigned *)s->indices_ptr;
-    frame->consts  = d12_consts;
+    /* The blocks are written straight into the slot's constant buffer. */
+    frame->consts        = (hw_consts_t *)s->consts_ptr;
+    frame->consts_stride = D12_CB_STRIDE;
     return true;
 }
 
@@ -529,9 +530,6 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (!s)
         return;
     l = s->list;
-    for (i = 0; i < num_consts; i++)
-        memcpy((char *)s->consts_ptr + (size_t)i * D12_CB_STRIDE, &d12_consts[i],
-               sizeof(hw_consts_t));
 
     rtv    = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2);
     mv_rtv = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2 + 1);
@@ -745,8 +743,6 @@ static void d12_resources_destroy(void)
     if (d12_event)
         CloseHandle(d12_event);
     d12_event = NULL;
-    free(d12_consts);
-    d12_consts = NULL;
 }
 
 static ID3D12DescriptorHeap *d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT count,
@@ -935,9 +931,6 @@ static qboolean d12_resources_create(void)
             if (mask & (1u << i))
                 d12_num_slots = i + 1;
     }
-    d12_consts = (hw_consts_t *)malloc(sizeof(hw_consts_t) * HW_MAX_CONSTS);
-    if (!d12_consts)
-        return false;
     for (i = 0; i < d12_num_slots; i++)
     {
         d12_slot_t *s = &d12_slots[i];

@@ -1498,6 +1498,33 @@ static int COM_FindPakFile(const char *filename, pack_t **pak_out)
    return -1;
 }
 
+const void *COM_BorrowFile(const char *path, unsigned align,
+                           unsigned long *length)
+{
+#ifdef MSB_FIRST
+   /* The loaders swap what they read where it lies. */
+   (void)path;
+   (void)align;
+   (void)length;
+   return NULL;
+#else
+   pack_t *pak = NULL;
+   int pakidx  = COM_FindPakFile(path, &pak);
+   const uint8_t *p;
+
+   if (pakidx < 0 || !pak->map || pak->files[pakidx].filelen <= 0)
+      return NULL;
+   p = pak->map + pak->files[pakidx].filepos;
+   if (align > 1 && ((size_t)p & (size_t)(align - 1)))
+      return NULL;
+   com_filesize  = pak->files[pakidx].filelen;
+   file_from_pak = 1;
+   if (length)
+      *length = (unsigned long)com_filesize;
+   return p;
+#endif
+}
+
 static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
 {
    RFILE *f = NULL;
@@ -1699,9 +1726,27 @@ static pack_t *COM_LoadPackFile(const char *packfile)
       if (   filestream_volume(packhandle, RETRO_VFS_VOLUME_WANT_KIND, &vol)
           && (   vol.kind == RETRO_VFS_VOLUME_FIXED
               || vol.kind == RETRO_VFS_VOLUME_RAM))
-         pack->map = filestream_map(packhandle, &pack->maplen);
-      if (pack->map && pack->maplen < packsize)
-         pack->map = NULL;
+      {
+         /* Only a stream opened for frequent access is mapped: the pack
+          * is opened again that way and the first handle let go. */
+         RFILE *mapped = filestream_open(packfile, RETRO_VFS_FILE_ACCESS_READ,
+               RETRO_VFS_FILE_ACCESS_HINT_FREQUENT_ACCESS);
+         if (mapped)
+         {
+            int64_t maplen       = 0;
+            const uint8_t *bytes = filestream_map(mapped, &maplen);
+            if (bytes && maplen >= packsize)
+            {
+               filestream_close(packhandle);
+               packhandle   = mapped;
+               pack->handle = mapped;
+               pack->map    = bytes;
+               pack->maplen = maplen;
+            }
+            else
+               filestream_close(mapped);
+         }
+      }
    }
    pack->next_open = com_openpacks;
    com_openpacks   = pack;

@@ -263,6 +263,7 @@ static qboolean hwd11_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     frame->verts   = d11_verts;
     frame->indices = d11_indices;
     frame->consts  = d11_consts;
+    frame->consts_stride = sizeof(hw_consts_t);
     d11_in_frame   = true;
     return true;
 }

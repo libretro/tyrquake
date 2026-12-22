@@ -227,13 +227,19 @@ static void hw_tone(float *tone)
     tone[3] = 0.0f;
 }
 
+/* The frame's constant blocks are the device's own memory where it can
+ * lend it, spaced as its buffer wants them. */
+#define HW_CONSTS(i) ((hw_consts_t *)((char *)hw_frame.consts \
+                      + (size_t)(i) * hw_frame.consts_stride))
+
 static hw_consts_t *hw_new_consts(unsigned *index)
 {
     hw_consts_t *c;
     if (hw_num_consts >= HW_MAX_CONSTS)
         hw_num_consts = HW_MAX_CONSTS - 1;   /* reuse the last one */
     *index = hw_num_consts;
-    c      = &hw_frame.consts[hw_num_consts++];
+    c      = HW_CONSTS(hw_num_consts);
+    hw_num_consts++;
     memset(c, 0, sizeof(*c));
     c->color[0] = c->color[1] = c->color[2] = c->color[3] = 1.0f;
     c->params[0] = 1.0f;
@@ -1099,7 +1105,7 @@ static void hw_flush_chains(unsigned consts, qboolean translucent_ok)
                  * range and replay it from hw_flush_blend. */
                 unsigned ci;
                 hw_consts_t *c = hw_new_consts(&ci);
-                *c = hw_frame.consts[consts];
+                *c = *HW_CONSTS(consts);
                 c->params[0] = alpha;
                 if (hw_blend_count_add(r->tex, ci, first, n))
                     continue;

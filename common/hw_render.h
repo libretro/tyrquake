@@ -87,6 +87,7 @@ typedef struct hw_frame_s {
     hw_vertex_t *verts;
     unsigned    *indices;
     hw_consts_t *consts;
+    unsigned     consts_stride;  /* bytes from one block to the next */
 } hw_frame_t;
 
 typedef struct hw_device_s {

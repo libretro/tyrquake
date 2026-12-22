@@ -225,6 +225,12 @@ void COM_ScanDir(struct stree_root *root, const char *path,
 int COM_JoinPath(char *dst, size_t dst_size,
                  const char *a, char sep, const char *b);
 
+/* A file's octets where they already are in memory, to read and never
+ * to write: NULL when the file is not in a mapped pack or does not start
+ * on a multiple of `align` there, and the caller then loads it.  They
+ * stay valid until the filesystem shuts down. */
+const void *COM_BorrowFile(const char *path, unsigned align,
+			   unsigned long *length);
 void *COM_LoadStackFile(const char *path, void *buffer, int bufsize,
 			unsigned long *length);
 void *COM_LoadHunkFile(const char *path);

@@ -305,6 +305,7 @@ static qboolean hwd9_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     frame->verts   = d9_verts;
     frame->indices = d9_indices;
     frame->consts  = d9_consts;
+    frame->consts_stride = sizeof(hw_consts_t);
     d9_in_frame    = true;
     return true;
 }

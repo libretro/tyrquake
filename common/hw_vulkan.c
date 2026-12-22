@@ -135,7 +135,6 @@ static vk_slot_t       *vk_cur;
 static int              vk_w, vk_h;
 static vk_tex_t         vk_tex[HW_MAX_TEXTURES];
 static vk_buffer_t      vk_vbs[VK_MAX_VBS];
-static hw_consts_t     *vk_consts;
 
 /* ------------------------------------------------------------------ */
 
@@ -648,7 +647,9 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     vk_cur         = s;
     frame->verts   = (hw_vertex_t *)s->verts.ptr;
     frame->indices = (unsigned *)s->indices.ptr;
-    frame->consts  = vk_consts;
+    /* The blocks are written straight into the slot's uniform buffer. */
+    frame->consts        = (hw_consts_t *)s->ubo.ptr;
+    frame->consts_stride = (unsigned)vk_ubo_stride;
     return true;
 }
 
@@ -671,10 +672,6 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     (void)num_indices;
     if (!s)
         return;
-
-    for (i = 0; i < num_consts; i++)
-        memcpy((char *)s->ubo.ptr + (size_t)i * (size_t)vk_ubo_stride,
-               &vk_consts[i], sizeof(hw_consts_t));
 
     memset(clear, 0, sizeof(clear));
     clear[0].color.float32[3]   = 1.0f;
@@ -1126,8 +1123,7 @@ static qboolean vk_resources_create(void)
         if (mask & (1u << i))
             vk_num_slots = i + 1;
     vk_slots  = (vk_slot_t *)calloc(vk_num_slots, sizeof(*vk_slots));
-    vk_consts = (hw_consts_t *)malloc(sizeof(hw_consts_t) * HW_MAX_CONSTS);
-    if (!vk_slots || !vk_consts)
+    if (!vk_slots)
         return false;
 
     memset(&cai, 0, sizeof(cai));
@@ -1200,9 +1196,7 @@ static void vk_resources_destroy(void)
         vk_buffer_destroy(&s->staging);
     }
     free(vk_slots);
-    free(vk_consts);
     vk_slots     = NULL;
-    vk_consts    = NULL;
     vk_num_slots = 0;
     for (i = 0; i < HW_PIPE_COUNT; i++)
         if (vk_pipes[i])

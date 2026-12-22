@@ -536,6 +536,10 @@ Mod_LoadModel
 Loads a model into the cache
 ==================
 */
+/* The file being loaded is lent by the filesystem for as long as it
+ * runs: what a loader would copy out unchanged can be pointed at. */
+static qboolean mod_borrowed;
+
 static model_t *
 Mod_LoadModel(model_t *mod, qboolean crash)
 {
@@ -552,7 +556,11 @@ Mod_LoadModel(model_t *mod, qboolean crash)
     }
 
     /* load the file */
-    buf = (unsigned int*)COM_LoadStackFile(mod->name, stackbuf, sizeof(stackbuf), &size);
+    /* Read in place from the pack's mapping where there is one. */
+    buf = (unsigned int *)COM_BorrowFile(mod->name, 4, &size);
+    mod_borrowed = (buf != NULL);
+    if (!buf)
+	buf = (unsigned int*)COM_LoadStackFile(mod->name, stackbuf, sizeof(stackbuf), &size);
     if (!buf) {
 	if (crash)
 	    SV_Error("%s: %s not found", __func__, mod->name);
@@ -687,7 +695,9 @@ Mod_LoadTextures(lump_t *l)
                __func__, l->filelen);
    m = (dmiptexlump_t *)(mod_base + l->fileofs);
 
+#ifdef MSB_FIRST
    m->nummiptex = LittleLong(m->nummiptex);
+#endif
 
    /* nummiptex bounds.  Need (nummiptex >= 0) and the dataofs
     * array of int32_t * nummiptex to fit in the lump after the
@@ -704,7 +714,9 @@ Mod_LoadTextures(lump_t *l)
 
    for (i = 0; i < m->nummiptex; i++)
    {
+#ifdef MSB_FIRST
       m->dataofs[i] = LittleLong(m->dataofs[i]);
+#endif
       if (m->dataofs[i] == -1)
          continue;
       /* dataofs[i] is a byte offset within the texture lump.
@@ -992,9 +1004,13 @@ Mod_LoadLighting(lump_t *l)
 	}
 	else		/* mono lights */
 	{
-	    loadmodel->lightdata = (byte*)Hunk_Alloc(l->filelen);
 	    loadmodel->lightdatasize = l->filelen;
-	    memcpy(loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	    if (mod_borrowed)
+		loadmodel->lightdata = mod_base + l->fileofs;
+	    else {
+		loadmodel->lightdata = (byte*)Hunk_Alloc(l->filelen);
+		memcpy(loadmodel->lightdata, mod_base + l->fileofs, l->filelen);
+	    }
 	}
 }
 
@@ -1012,8 +1028,12 @@ Mod_LoadVisibility(lump_t *l)
 	loadmodel->visdatasize = 0;
 	return;
     }
-    loadmodel->visdata = (byte*)Hunk_Alloc(l->filelen);
     loadmodel->visdatasize = l->filelen;
+    if (mod_borrowed) {
+	loadmodel->visdata = mod_base + l->fileofs;
+	return;
+    }
+    loadmodel->visdata = (byte*)Hunk_Alloc(l->filelen);
     memcpy(loadmodel->visdata, mod_base + l->fileofs, l->filelen);
 }
 
@@ -2326,10 +2346,16 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
    header = (dheader_t *)buffer;
 
    /* swap all the header entries */
+#ifdef MSB_FIRST
    header->version = LittleLong(header->version);
+#endif
    for (i = 0; i < HEADER_LUMPS; i++) {
+#ifdef MSB_FIRST
       header->lumps[i].fileofs = LittleLong(header->lumps[i].fileofs);
+#endif
+#ifdef MSB_FIRST
       header->lumps[i].filelen = LittleLong(header->lumps[i].filelen);
+#endif
    }
 
    if (header->version != BSPVERSION && header->version != BSP2VERSION)
