@@ -44,6 +44,7 @@ void Draw_FadeScreen(void);
 void Draw_String(int x, int y, char *str);
 void *Draw_PicFromWad(const char *name);
 qpic_t *Draw_CachePic(const char *path);
+void Draw_PrecachePics(void (*each)(const qpic_t *pic));
 
 void Draw_Crosshair(void);
 

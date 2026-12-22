@@ -886,7 +886,7 @@ CL_ParseClientdata(void)
     if (cl.stats[STAT_ITEMS] != i) {	/* set flash times */
 	Sbar_Changed();
 	for (j = 0; j < 32; j++)
-	    if ((i & (1 << j)) && !(cl.stats[STAT_ITEMS] & (1 << j)))
+	    if ((i & (1u << j)) && !(cl.stats[STAT_ITEMS] & (1u << j)))
 		cl.item_gettime[j] = 0;
 	cl.stats[STAT_ITEMS] = i;
     }

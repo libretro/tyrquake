@@ -161,11 +161,14 @@ static void R_LightMapAccum(int *bl, const byte *lightmap, int size, unsigned sc
    }
    /* 4-wide cleanup for size%16 in [4..15] */
    for (; i < batch + batch4; i += 4) {
-      __m128i bytes = _mm_cvtsi32_si128(*(const int *)(lightmap + i));
-      __m128i bytes16 = _mm_unpacklo_epi8(bytes, zero);
-      __m128i bytes32 = _mm_unpacklo_epi16(bytes16, zero);
-      __m128i prod = _mm_madd_epi16(bytes32, vscale);
-      __m128i existing = _mm_loadu_si128((const __m128i *)(bl + i));
+      int four;
+      __m128i bytes, bytes16, bytes32, prod, existing;
+      memcpy(&four, lightmap + i, sizeof(four));   /* not aligned */
+      bytes    = _mm_cvtsi32_si128(four);
+      bytes16  = _mm_unpacklo_epi8(bytes, zero);
+      bytes32  = _mm_unpacklo_epi16(bytes16, zero);
+      prod     = _mm_madd_epi16(bytes32, vscale);
+      existing = _mm_loadu_si128((const __m128i *)(bl + i));
       _mm_storeu_si128((__m128i *)(bl + i), _mm_add_epi32(existing, prod));
    }
    for (; i < size; i++) bl[i] += lightmap[i] * scale;

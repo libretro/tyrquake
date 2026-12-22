@@ -1671,7 +1671,7 @@ void	VID_SetPalette2 (unsigned char *palette)
 		if (g>255) g = 255;
 		if (b>255) b = 255;
 		pal += 3;
-		v = (255<<24) + (r<<0) + (g<<8) + (b<<16);
+		v = (255u<<24) + (r<<0) + (g<<8) + (b<<16);
 		*table++ = v;
 		
 	}

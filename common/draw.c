@@ -136,6 +136,48 @@ Draw_CachePic(const char *path)
 
 
 
+/* Every picture the menus, the console and the intermission ask for
+ * by name. */
+static const char *const draw_cachepic_names[] = {
+    "gfx/conback.lmp",  "gfx/loading.lmp",  "gfx/qplaque.lmp",
+    "gfx/ttl_main.lmp", "gfx/mainmenu.lmp", "gfx/ttl_sgl.lmp",
+    "gfx/sp_menu.lmp",  "gfx/p_load.lmp",   "gfx/p_save.lmp",
+    "gfx/p_multi.lmp",  "gfx/mp_menu.lmp",  "gfx/p_option.lmp",
+    "gfx/ttl_cstm.lmp", "gfx/menuplyr.lmp", "gfx/bigbox.lmp",
+    "gfx/menudot1.lmp", "gfx/menudot2.lmp", "gfx/menudot3.lmp",
+    "gfx/menudot4.lmp", "gfx/menudot5.lmp", "gfx/menudot6.lmp",
+    "gfx/help0.lmp",    "gfx/help1.lmp",    "gfx/help2.lmp",
+    "gfx/help3.lmp",    "gfx/help4.lmp",    "gfx/help5.lmp",
+    "gfx/box_tl.lmp",   "gfx/box_tm.lmp",   "gfx/box_tr.lmp",
+    "gfx/box_ml.lmp",   "gfx/box_mm.lmp",   "gfx/box_mm2.lmp",
+    "gfx/box_mr.lmp",   "gfx/box_bl.lmp",   "gfx/box_bm.lmp",
+    "gfx/box_br.lmp",   "gfx/complete.lmp", "gfx/inter.lmp",
+    "gfx/finale.lmp",   "gfx/ranking.lmp"
+};
+
+/*
+===============
+Draw_PrecachePics
+
+Reads those pictures now, so that opening a menu during play reads no
+file, and hands each to the caller.
+===============
+*/
+void Draw_PrecachePics(void (*each)(const qpic_t *pic))
+{
+    size_t i;
+
+    for (i = 0; i < sizeof(draw_cachepic_names) / sizeof(draw_cachepic_names[0]); i++)
+    {
+        const qpic_t *pic;
+        if (!COM_FileExists(draw_cachepic_names[i]))
+            continue;
+        pic = Draw_CachePic(draw_cachepic_names[i]);
+        if (pic && each)
+            each(pic);
+    }
+}
+
 /*
 ===============
 Draw_Init
@@ -268,6 +310,8 @@ void Draw_Init(void)
      * cvar without a restart.  Cost is one-time at startup. */
     VID_SetPalette2(host_basepal);
     Draw_Generate18BPPTable();
+
+    Draw_PrecachePics(NULL);
 }
 
 /*

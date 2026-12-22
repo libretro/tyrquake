@@ -143,7 +143,8 @@ D_SCAlloc(int width, int size)
       Sys_Error("%s: bad cache size %d", __func__, size);
 
    size = offsetof(surfcache_t, data) + size;
-   size = (size + 3) & ~3;
+   /* The header holds pointers: blocks start where one may. */
+   size = (size + (int)sizeof(void *) - 1) & ~((int)sizeof(void *) - 1);
    if (size > sc_size)
       Sys_Error("%s: %i > cache size", __func__, size);
 

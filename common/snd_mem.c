@@ -110,9 +110,9 @@ ResampleSfx(sfx_t *sfx, int inrate, int inwidth, const byte *data)
       }
       else
       {
-         s0 = ((int)((unsigned char)data[srcsample]) - 128) << 8;
+         s0 = ((int)((unsigned char)data[srcsample]) - 128) * 256;
          s1 = (srcsample + 1 < srccount)
-            ? (((int)((unsigned char)data[srcsample + 1]) - 128) << 8) : s0;
+            ? (((int)((unsigned char)data[srcsample + 1]) - 128) * 256) : s0;
       }
 
       /* s0,s1 are in signed 16-bit range, so the blend stays in range too;
@@ -243,7 +243,7 @@ static int GetLittleLong(void)
     val = *data_p;
     val = val + (*(data_p + 1) << 8);
     val = val + (*(data_p + 2) << 16);
-    val = val + (*(data_p + 3) << 24);
+    val = val + (int)((unsigned)*(data_p + 3) << 24);
     data_p += 4;
     return val;
 }

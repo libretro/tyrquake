@@ -759,6 +759,8 @@ static void hw_level_build(void)
     free(page_px);
 }
 
+static void hw_preload_pic(const qpic_t *pic);
+
 static void hw_base_textures(void)
 {
     static const unsigned white = 0xffffffffu;
@@ -768,6 +770,8 @@ static void hw_base_textures(void)
         if (hw_tex_white >= 0)
             hw_dev->tex_upload(hw_tex_white, 0, 0, 0, 1, 1,
                                (const unsigned char *)&white, 4);
+        /* The menus can come up before any level does. */
+        Draw_PrecachePics(hw_preload_pic);
     }
     if (hw_tex_chars < 0 && draw_chars)
         hw_tex_chars = hw_tex_from_indexed(draw_chars, 128, 128, hw_rgba_pal, 0, false);
@@ -858,9 +862,16 @@ static int hw_pic_make(const qpic_t *pic)
 
 /* Textures for everything the level can show, made while it loads so
  * that none is created in the middle of play. */
+static void hw_preload_pic(const qpic_t *pic)
+{
+    hw_pic_make(pic);
+}
+
 static void hw_preload(void)
 {
     int i, j, k;
+
+    Draw_PrecachePics(hw_preload_pic);
 
     if (wad_base && wad_lumps)
         for (i = 0; i < wad_numlumps; i++)
