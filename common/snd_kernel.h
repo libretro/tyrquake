@@ -14,6 +14,7 @@
 #define SND_KERNEL_H
 
 #include <stddef.h>
+#include <math.h>
 
 #if !defined(SND_KERNEL_NO_SIMD)
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
@@ -243,7 +244,8 @@ sndk_mix16(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
 /* The output pass                                                      */
 /* ------------------------------------------------------------------ */
 
-/* The largest magnitude among n samples. */
+/* The largest magnitude among n samples; a NaN among them comes back
+ * as a NaN (the vector maximum alone would lose it). */
 static float
 sndk_peak(const float *p, int n)
 {
@@ -252,10 +254,15 @@ sndk_peak(const float *p, int n)
 #if defined(SNDK_SSE2)
     if (n >= 4) {
 	const __m128 sign = _mm_set1_ps(-0.0f);
-	__m128 m = _mm_setzero_ps();
+	__m128 m = _mm_setzero_ps(), bad = _mm_setzero_ps();
 	float t[4];
-	for (; i + 4 <= n; i += 4)
-	    m = _mm_max_ps(m, _mm_andnot_ps(sign, _mm_loadu_ps(p + i)));
+	for (; i + 4 <= n; i += 4) {
+	    __m128 x = _mm_loadu_ps(p + i);
+	    bad = _mm_or_ps(bad, _mm_cmpunord_ps(x, x));
+	    m   = _mm_max_ps(m, _mm_andnot_ps(sign, x));
+	}
+	if (_mm_movemask_ps(bad))
+	    return (float)sqrt(-1.0);
 	_mm_storeu_ps(t, m);
 	peak = t[0];
 	if (t[1] > peak) peak = t[1];
@@ -265,9 +272,17 @@ sndk_peak(const float *p, int n)
 #elif defined(SNDK_NEON)
     if (n >= 4) {
 	float32x4_t m = vdupq_n_f32(0.0f);
+	uint32x4_t ok = vdupq_n_u32(0xFFFFFFFFu);
+	uint32_t okw[4];
 	float t[4];
-	for (; i + 4 <= n; i += 4)
-	    m = vmaxq_f32(m, vabsq_f32(vld1q_f32(p + i)));
+	for (; i + 4 <= n; i += 4) {
+	    float32x4_t x = vld1q_f32(p + i);
+	    ok = vandq_u32(ok, vceqq_f32(x, x));
+	    m  = vmaxq_f32(m, vabsq_f32(x));
+	}
+	vst1q_u32(okw, ok);
+	if ((okw[0] & okw[1] & okw[2] & okw[3]) != 0xFFFFFFFFu)
+	    return (float)sqrt(-1.0);
 	vst1q_f32(t, m);
 	peak = t[0];
 	if (t[1] > peak) peak = t[1];
@@ -277,6 +292,8 @@ sndk_peak(const float *p, int n)
 #endif
     for (; i < n; i++) {
 	float a = p[i] < 0.0f ? -p[i] : p[i];
+	if (p[i] != p[i])
+	    return p[i];
 	if (a > peak)
 	    peak = a;
     }

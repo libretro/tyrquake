@@ -227,6 +227,8 @@ static int              vk_validation_errors;
 /* --expect NAME: the run fails unless the core reports "rhi: NAME
  * backend active", hands over a picture that is not dark, and (with
  * --upscale) gives the upscaler nothing it would refuse. */
+static int resolution_option_visible = 1;	/* as the core last set it */
+static int resolution_option_at_end = 1;
 static const char *expect_backend;
 static int expect_seen;
 static unsigned pictures, last_lit, last_pixels;
@@ -578,6 +580,20 @@ static void vk_readback(unsigned w, unsigned h)
       vkMapMemory(vk_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
       s = (const uint8_t *)p;
       rgb = (uint8_t *)malloc(n * 3);
+      /* HL_SHOW_MOTION_RAW=1: the image as it is (two half floats a
+       * pixel), beside the picture, for a script to check. */
+      if (show_mv && getenv("HL_SHOW_MOTION_RAW") && should_dump())
+      {
+         char path[1024];
+         FILE *f;
+         snprintf(path, sizeof(path), "%s_%05d.mv", out_prefix, frame_no);
+         f = fopen(path, "wb");
+         if (f)
+         {
+            fwrite(s, 4, n, f);
+            fclose(f);
+         }
+      }
       for (k = 0; show_mv && k < n; k++)
       {
          /* R16G16_SFLOAT, a fraction of the image's size */
@@ -744,6 +760,13 @@ static bool env_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
          *(const char **)data = save_dir;
          return true;
+      case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
+      {
+         const struct retro_core_option_display *d = (const struct retro_core_option_display *)data;
+         if (d && d->key && !strcmp(d->key, "tyrquake_resolution"))
+            resolution_option_visible = d->visible ? 1 : 0;
+         return true;
+      }
       case RETRO_ENVIRONMENT_GET_AUDIO_SAMPLE_BATCH_FLOAT:
          if (!want_float_audio)
             return false;
@@ -899,6 +922,7 @@ int main(int argc, char **argv)
       hw.context_reset();
    for (frame_no = 0; frame_no < frames; frame_no++)
       core.run();
+   resolution_option_at_end = resolution_option_visible;	/* (unloading shows it again) */
    if (wav_file)
    {
       wav_header(wav_file, (unsigned)av.timing.sample_rate, wav_frames);
@@ -956,6 +980,15 @@ int main(int argc, char **argv)
       {
          fprintf(stderr, "upscaler: %u calls, %u refused\n", up_calls, up_bad);
          return 5;
+      }
+      /* The resolution option is the upscaler's to decide while it
+       * takes the frames, and is hidden then. */
+      if (!getenv("HL_UPSCALE_TOGGLE") && !getenv("HL_STUCK_SYNC")
+            && resolution_option_at_end == (up_w && up_calls ? 1 : 0))
+      {
+         fprintf(stderr, "resolution option %s with the upscaler %s\n",
+               resolution_option_at_end ? "shown" : "hidden", up_w ? "on" : "off");
+         return 8;
       }
       if (!getenv("HL_STUCK_SYNC") && (!pictures || last_lit < last_pixels / 8))
       {

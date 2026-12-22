@@ -20,9 +20,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* snd_main.c -- the sound system
  *
  * Each video frame the platform layer asks for that frame's samples and
- * hands the same buffer to the frontend.  There is no output ring, no
- * play cursor and no paint buffer in between: every voice is mixed
- * straight into the buffer that leaves the core.
+ * hands the buffer it gets back to the frontend.  There is no output
+ * ring, no play cursor and no paint buffer in between: every voice is
+ * mixed straight into the buffer that leaves the core.
  *
  * A voice reads its sound's samples where the file has them (8 or 16 bit,
  * at the file's own rate, usually inside the mapped pack) and resamples
@@ -37,7 +37,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  *    would leave in the output is taken up by an offset that dies away
  *    over a couple of milliseconds;
  *  - the sum is not clamped at full scale: a limiter turns a passage
- *    that would pass it down as a whole.
+ *    that would pass it down as a whole, and sees a millisecond ahead
+ *    so that it is down before the peak arrives.
  */
 
 #include <math.h>
@@ -108,6 +109,15 @@ static sfx_t *ambient_sfx[NUM_AMBIENTS];
 static float snd_step_l, snd_step_r;
 static float snd_limit;			/* the limiter's gain (see S_Finish) */
 static float snd_limit_rise;		/* share of the way back to 1, a frame */
+/* The mix.  What S_Render returns points here: the frames kept back for
+ * the limiter to see ahead, then the newest. */
+#define SND_LOOK_SECONDS 0.001f
+#define SND_LOOK_MAX     128
+static float snd_mix[(AUDIO_MAX_FRAMES + SND_LOOK_MAX) * 2];
+static float snd_env[(AUDIO_MAX_FRAMES + SND_LOOK_MAX) / 4 + 2];
+static int   snd_look = 44;		/* frames kept back, a multiple of 4 */
+static int   snd_kept_at;		/* where in snd_mix they are, in frames */
+static float snd_carry_peak;		/* their largest magnitude */
 #define SND_LIMIT_SECONDS 0.25f
 #define SND_CEILING       0.98f
 static float snd_decay = 0.99f;
@@ -152,6 +162,11 @@ S_Startup(void)
     snd_decay      = (float)exp(-1.0 / (SND_STEP_SECONDS * (double)snd_speed));
     snd_limit_rise = 1.0f - (float)exp(-1.0 / (SND_LIMIT_SECONDS * (double)snd_speed));
     snd_limit      = 1.0f;
+    snd_look       = ((int)(SND_LOOK_SECONDS * (float)snd_speed) + 3) & ~3;
+    if (snd_look < 16)
+	snd_look = 16;
+    else if (snd_look > SND_LOOK_MAX)
+	snd_look = SND_LOOK_MAX;
     sound_started = true;
 }
 
@@ -760,56 +775,58 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const byte *pcm, float *out,
  * not touched at all. */
 static uint32_t snd_dither[4] = { 0x9E3779B9u, 0x7F4A7C15u, 0xF39CC060u, 0x5CEDC834u };
 
+/* buf holds snd_look frames kept back from the last call and then the
+ * `frames` just mixed.  The first `frames` of that are finished here and
+ * go out; the last snd_look stay as they are for the next call.  So the
+ * limiter knows of a peak snd_look frames before it has to put it out,
+ * and has its gain down by the time the peak comes: nothing is flattened
+ * on the way there.  Worked in blocks of four frames. */
 static void
-S_Finish(float *out, short *out16, int frames)
+S_Finish(float *buf, short *out16, int frames)
 {
-    const int samples = frames * 2;
-    float peak = sndk_peak(out, samples), g = snd_limit;
-    int i;
+    const int look   = snd_look;
+    const int total  = frames + look;
+    const int blocks = (total + 3) / 4;
+    float peak = sndk_peak(buf + look * 2, frames * 2), g = snd_limit;
+    float carried = snd_carry_peak;
+    int b;
 
     if (!(peak < 1e6f)) {	/* (a NaN or an infinity got in) */
-	memset(out, 0, (size_t)samples * sizeof(float));
+	memset(buf + look * 2, 0, (size_t)frames * 2 * sizeof(float));
 	peak = 0.0f;
     }
+    snd_carry_peak = sndk_peak(buf + frames * 2, look * 2);
+    if (carried > peak)
+	peak = carried;
+
     if (peak > SND_CEILING || g < 1.0f) {
-	/* Four frames at a time while they fit under the ceiling as
-	 * they are, which is nearly always; frame by frame through a
-	 * peak.  With no peak in the whole buffer the gain is only on
-	 * its way back and nothing needs looking at. */
-	const float    rise  = snd_limit_rise;
-	const float    rise4 = 1.0f - (1.0f - rise) * (1.0f - rise)
-				    * (1.0f - rise) * (1.0f - rise);
-	const qboolean calm  = peak <= SND_CEILING;
-	int k;
-	for (i = 0; i + 4 <= frames; i += 4) {
-	    float *o = out + i * 2;
-	    if (calm || sndk_peak(o, 8) * g <= SND_CEILING) {
-		sndk_scale(o, 8, g);
-		g += (1.0f - g) * rise4;
-		continue;
-	    }
-	    for (k = 0; k < 4; k++) {
-		float a = o[k * 2] < 0.0f ? -o[k * 2] : o[k * 2];
-		float b = o[k * 2 + 1] < 0.0f ? -o[k * 2 + 1] : o[k * 2 + 1];
-		if (b > a)
-		    a = b;
-		if (a * g > SND_CEILING)
-		    g = SND_CEILING / a;
-		o[k * 2]     *= g;
-		o[k * 2 + 1] *= g;
-		g += (1.0f - g) * rise;
+	const float rise  = snd_limit_rise;
+	const float rise4 = 1.0f - (1.0f - rise) * (1.0f - rise)
+				 * (1.0f - rise) * (1.0f - rise);
+	if (peak > SND_CEILING) {
+	    /* The lowest gain each block may have: what its own peak
+	     * allows, and no more than a step above the block after it,
+	     * so that the way down to a peak is a ramp snd_look long. */
+	    const float step = 4.0f / (float)look;
+	    float e = 1.0f;
+	    for (b = blocks - 1; b >= 0; b--) {
+		int   n = total - b * 4 < 4 ? total - b * 4 : 4;
+		float a = sndk_peak(buf + b * 8, n * 2);
+		e += step;
+		if (e > 1.0f)
+		    e = 1.0f;
+		if (a * e > SND_CEILING)
+		    e = SND_CEILING / a;
+		snd_env[b] = e;
 	    }
 	}
-	for (; i < frames; i++) {
-	    float l = out[i * 2], r = out[i * 2 + 1];
-	    float a = l < 0.0f ? -l : l, b = r < 0.0f ? -r : r;
-	    if (b > a)
-		a = b;
-	    if (a * g > SND_CEILING)
-		g = SND_CEILING / a;
-	    out[i * 2]     = l * g;
-	    out[i * 2 + 1] = r * g;
-	    g += (1.0f - g) * rise;
+	for (b = 0; b * 4 < frames; b++) {
+	    int n = frames - b * 4 < 4 ? frames - b * 4 : 4;
+	    g += (1.0f - g) * rise4;
+	    if (peak > SND_CEILING && g > snd_env[b])
+		g = snd_env[b];
+	    if (g < 1.0f)
+		sndk_scale(buf + b * 8, n * 2, g);
 	}
 	if (g > 0.9999f)
 	    g = 1.0f;
@@ -818,9 +835,9 @@ S_Finish(float *out, short *out16, int frames)
     if (out16) {
 	/* Silence stays silence: no dither on a buffer of zeros. */
 	if (peak == 0.0f)
-	    memset(out16, 0, (size_t)samples * sizeof(short));
+	    memset(out16, 0, (size_t)frames * 2 * sizeof(short));
 	else
-	    sndk_to_s16(out, out16, samples, snd_dither);
+	    sndk_to_s16(buf, out16, frames * 2, snd_dither);
     }
 }
 
@@ -829,23 +846,33 @@ S_Finish(float *out, short *out16, int frames)
 S_Render
 ============
 */
-void
-S_Render(float *out, short *out16, int frames)
+const float *
+S_Render(short *out16, int frames, qboolean silent)
 {
     int i;
     channel_t *ch;
     float vol;
+    float *out = NULL;
 
     if (frames <= 0)
-	return;
+	return NULL;
     if (frames > AUDIO_MAX_FRAMES)
 	frames = AUDIO_MAX_FRAMES;
-    if (out)
+    if (!silent) {
+	/* The frames kept back come to the front (a millisecond of
+	 * samples; the mix itself is never copied) and the new ones are
+	 * mixed in behind them. */
+	if (snd_kept_at)
+	    memmove(snd_mix, snd_mix + (size_t)snd_kept_at * 2,
+		    (size_t)snd_look * 2 * sizeof(float));
+	snd_kept_at = frames;
+	out = snd_mix + (size_t)snd_look * 2;
 	memset(out, 0, (size_t)frames * 2 * sizeof(float));
+    }
     if (!sound_started) {
-	if (out16)
+	if (out16 && !silent)
 	    memset(out16, 0, (size_t)frames * 2 * sizeof(short));
-	return;
+	return silent ? NULL : snd_mix;
     }
 
     /* sfxvolume is a user cvar; NaN must not reach the gains. */
@@ -922,9 +949,10 @@ S_Render(float *out, short *out16, int frames)
     }
 
     if (!out)
-	return;
+	return NULL;
     BGM_Mix(out, frames, snd_speed);
-    S_Finish(out, out16, frames);
+    S_Finish(snd_mix, out16, frames);
+    return snd_mix;
 }
 
 /*

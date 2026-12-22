@@ -159,10 +159,8 @@ static int audio_samplerate = AUDIO_SAMPLERATE_DEFAULT;
 #define RETRO_ENVIRONMENT_GET_TARGET_SAMPLE_RATE (81 | RETRO_ENVIRONMENT_EXPERIMENTAL)
 #endif
 
-/* The frame's audio.  S_Render mixes straight into audio_mix, and a
- * frontend that takes float samples is handed that same buffer;
- * audio_out16 is written only for one that takes nothing but int16. */
-static float   audio_mix[AUDIO_MAX_FRAMES * 2];
+/* Written only for a frontend that takes nothing but int16; one that
+ * takes float samples is handed the engine's mix itself. */
 static int16_t audio_out16[AUDIO_MAX_FRAMES * 2];
 /* Sample frames owed from earlier video frames, in 1/1000 of a frame:
  * rate / fps is rarely whole, and what is cut off one frame is made up
@@ -1120,6 +1118,24 @@ byte* surfcache;
 
 static void audio_step(void);
 
+/* While the frontend's upscaler takes the frames it is the upscaler that
+ * says what size they are rendered at, and "Internal resolution" has no
+ * say: the option is hidden for as long as that lasts. */
+extern qboolean g_rhi_hw_raster;
+extern qboolean hw_upscale_active;
+static int resolution_option_shown = 1;
+
+static void resolution_option_show(int show)
+{
+   struct retro_core_option_display d;
+   if (show == resolution_option_shown)
+      return;
+   resolution_option_shown = show;
+   d.key     = "tyrquake_resolution";
+   d.visible = show != 0;
+   environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &d);
+}
+
 /* did_flip is non-static so HW backends (backend_vulkan.c) can
  * set it from their end_frame after handing a frame to the
  * frontend via video_cb(RETRO_HW_FRAME_BUFFER_VALID, ...) --
@@ -1200,6 +1216,7 @@ void retro_run(void)
     * skip-path. */
    if (cls.state == ca_active)
       CL_DecayLights();
+   resolution_option_show(!(g_rhi_hw_raster && hw_upscale_active));
    perf_timing_section_begin(PERF_SECTION_AUDIO);
    audio_step();
    perf_timing_section_end(PERF_SECTION_AUDIO);
@@ -1541,6 +1558,7 @@ void retro_unload_game(void)
     * against whatever frontend loads the next game. */
    audio_batch_cb_float = NULL;
    use_float_output     = 0;
+   resolution_option_show(1);
 
    rhi_shutdown();
 }
@@ -1849,11 +1867,12 @@ void D_EndDirectRect(int x, int y, int w, int h)
  * SOUND (TODO)
  */
 
-/* Per-frame audio: the engine mixes this video frame's samples straight
- * into audio_mix, and that buffer is what the frontend is handed. */
+/* Per-frame audio: the engine mixes this video frame's samples and the
+ * buffer it mixed them in is what the frontend is handed. */
 static void audio_step(void)
 {
    unsigned frames, done = 0;
+   const float *audio_mix;
    int      av_flags = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
    qboolean push_audio;
 
@@ -1889,10 +1908,12 @@ static void audio_step(void)
 
    if (!push_audio)
    {
-      S_Render(NULL, NULL, (int)frames);
+      S_Render(NULL, (int)frames, true);
       return;
    }
-   S_Render(audio_mix, use_float_output ? NULL : audio_out16, (int)frames);
+   audio_mix = S_Render(use_float_output ? NULL : audio_out16, (int)frames, false);
+   if (!audio_mix)
+      return;
 
    /* A frontend may take less than it is offered in one call: offer the
     * rest again, and no more than it took from then on. */

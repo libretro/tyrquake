@@ -97,6 +97,19 @@ static void check_output(int n)
       printf("FAIL peak n %d: %g vs %g\n", n, sndk_peak(in, n), peak);
       failures++;
    }
+   if (n)
+   {
+      /* a NaN anywhere must come back as one */
+      float keep = in[n / 2], got;
+      in[n / 2] = (float)sqrt(-1.0);
+      got = sndk_peak(in, n);
+      if (got == got)
+      {
+         printf("FAIL peak lost a NaN at %d of %d\n", n / 2, n);
+         failures++;
+      }
+      in[n / 2] = keep;
+   }
    memcpy(sc, in, sizeof(float) * n);
    sndk_scale(sc, n, g);
    for (i = 0; i < n; i++)

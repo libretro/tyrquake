@@ -81,11 +81,13 @@ void S_StopSound(int entnum, int entchannel);
 void S_StopAllSounds(qboolean clear);
 void S_Update(vec3_t origin, vec3_t v_forward, vec3_t v_right, vec3_t v_up);
 
-/* Mixes the next `frames` stereo frames.  They are written to `out` as
- * floats in [-1, 1]; with `out16` they are also written there as signed
- * 16 bit, for a frontend that takes nothing else.  With out NULL nothing
- * is mixed and the sounds only move on by that much time. */
-void S_Render(float *out, short *out16, int frames);
+/* Mixes the next `frames` stereo frames and returns them: floats in
+ * [-1, 1], good until the next call.  With `out16` they are also written
+ * there as signed 16 bit, for a frontend that takes nothing else.  What
+ * comes out is a millisecond behind what was mixed (the limiter looks
+ * that far ahead).  With `silent` nothing is mixed, the sounds only move
+ * on by that much time, and NULL is returned. */
+const float *S_Render(short *out16, int frames, qboolean silent);
 
 /* For whatever adds to the mix besides the voices (the music): a step of
  * (l, r) that its coming in or going out leaves at out[0], with n frames

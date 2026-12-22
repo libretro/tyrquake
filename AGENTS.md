@@ -77,7 +77,8 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **One mix, one buffer.** `S_Render` mixes a video frame's samples
   straight into the float buffer the frontend is handed. No output
   ring, no play cursor, no paint buffer, no queue of converted music:
-  do not add a buffer between a source and that one.
+  do not add a buffer between a source and that one. The only samples
+  ever moved are the millisecond kept back for the limiter to see ahead.
 - **Samples are read where the file has them.** A sound's 8 or 16 bit
   samples are borrowed from the mapped pack (or its file is cached as it
   is) and resampled as they are mixed, `common/snd_kernel.h`. Nothing is

@@ -21,9 +21,13 @@ ${CC:-cc} -O1 -o "${HL}" tools/headless.c -Ilibretro-common/include \
 printf 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
 
 # run <label> <env assignments or ""> <headless arguments...>
+# (each run with a save directory of its own: a config.cfg left by
+# another run would bring its volume and its options along)
 run() {
     label="$1"; envs="$2"; shift 2
+    rm -rf "${OUT}/save"
     if env ${envs} "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+           --save "${OUT}/save" \
            --out "${OUT}/frame" --every 100000 --frames "${FRAMES}" "$@" \
            > "${OUT}/log" 2>&1; then
         echo "ok    ${label}"
