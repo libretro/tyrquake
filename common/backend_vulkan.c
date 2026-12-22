@@ -2245,6 +2245,30 @@ backend_vk_refresh_pic_slot(unsigned slot_idx, const uint8_t *data,
     return true;
 }
 
+/* The frontend may be on the queue from its video thread: every submit
+ * and every wait for the queue or the device is taken under its lock. */
+static void vk_queue_lock(void)
+{
+    if (vk_iface && vk_iface->lock_queue)
+        vk_iface->lock_queue(vk_iface->handle);
+}
+
+static void vk_queue_unlock(void)
+{
+    if (vk_iface && vk_iface->unlock_queue)
+        vk_iface->unlock_queue(vk_iface->handle);
+}
+
+static VkResult vk_submit_locked(VkQueue queue, uint32_t count,
+                                 const VkSubmitInfo *info, VkFence fence)
+{
+    VkResult r;
+    vk_queue_lock();
+    r = vk_fn.QueueSubmit(queue, count, info, fence);
+    vk_queue_unlock();
+    return r;
+}
+
 static qboolean
 backend_vk_end_uploads(void)
 {
@@ -2272,7 +2296,7 @@ backend_vk_end_uploads(void)
     submit.commandBufferCount = 1;
     submit.pCommandBuffers    = &cb;
 
-    r = vk_fn.QueueSubmit(vk_queue, 1, &submit, vk_upload_fence);
+    r = vk_submit_locked(vk_queue, 1, &submit, vk_upload_fence);
     if (r != VK_SUCCESS) {
         if (log_cb)
             log_cb(RETRO_LOG_ERROR,
@@ -5480,7 +5504,7 @@ backend_vk_create_resources(void)
         wt_si.commandBufferCount = 1;
         wt_si.pCommandBuffers    = &vk_cmd_buffer;
 
-        r = vk_fn.QueueSubmit(vk_queue, 1, &wt_si, VK_NULL_HANDLE);
+        r = vk_submit_locked(vk_queue, 1, &wt_si, VK_NULL_HANDLE);
         if (r != VK_SUCCESS) {
             if (log_cb)
                 log_cb(RETRO_LOG_ERROR,
@@ -5489,7 +5513,9 @@ backend_vk_create_resources(void)
             return false;
         }
 
+        vk_queue_lock();
         vk_fn.QueueWaitIdle(vk_queue);
+        vk_queue_unlock();
 
         /* Staging buffer's job is done; free it.  Mapped
          * memory is implicitly unmapped by FreeMemory. */
@@ -6627,7 +6653,11 @@ backend_vk_destroy_resources(void)
      * a stronger barrier than QueueWaitIdle (covers every
      * queue), which is what we want at teardown. */
     if (vk_fn.DeviceWaitIdle && vk_device != VK_NULL_HANDLE)
+    {
+        vk_queue_lock();
         vk_fn.DeviceWaitIdle(vk_device);
+        vk_queue_unlock();
+    }
 
     backend_vk_destroy_zwiden();
 
@@ -11038,9 +11068,9 @@ backend_vk_end_frame(void)
             si.commandBufferCount = ncb;
             si.pCommandBuffers    = cbs;
             vk_fn.ResetFences(vk_device, 1, &vk_frame_ctx[vk_active_slot].done_fence);
-            if (vk_fn.QueueSubmit(vk_queue, 1, &si,
+            if (vk_submit_locked(vk_queue, 1, &si,
                         vk_frame_ctx[vk_active_slot].done_fence) != VK_SUCCESS)
-                vk_fn.QueueSubmit(vk_queue, 0, NULL,
+                vk_submit_locked(vk_queue, 0, NULL,
                                   vk_frame_ctx[vk_active_slot].done_fence);
         }
         return;
@@ -11067,7 +11097,7 @@ backend_vk_end_frame(void)
 
     perf_timing_section_begin(PERF_SECTION_QUEUE_SUBMIT);
     vk_fn.ResetFences(vk_device, 1, &vk_frame_ctx[vk_active_slot].done_fence);
-    r = vk_fn.QueueSubmit(vk_queue, 1, &si,
+    r = vk_submit_locked(vk_queue, 1, &si,
                           vk_frame_ctx[vk_active_slot].done_fence);
     perf_timing_section_end(PERF_SECTION_QUEUE_SUBMIT);
     if (r != VK_SUCCESS) {
@@ -11075,7 +11105,7 @@ backend_vk_end_frame(void)
             log_cb(RETRO_LOG_ERROR, "rhi-vk: QueueSubmit failed (%d)\n", (int)r);
         /* The fence was reset for this submit: an empty one
          * signals it, so the slot's next wait returns */
-        vk_fn.QueueSubmit(vk_queue, 0, NULL,
+        vk_submit_locked(vk_queue, 0, NULL,
                           vk_frame_ctx[vk_active_slot].done_fence);
         perf_timing_section_end(PERF_SECTION_SUBMIT_PRESENT);
         return;

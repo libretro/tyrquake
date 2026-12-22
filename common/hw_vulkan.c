@@ -257,6 +257,28 @@ static void vk_tex_free(vk_tex_t *t)
 }
 
 /* Releases what was retired the last time this slot was current. */
+/* The frontend may be using the queue on its video thread, and waiting
+ * for the device needs the queues to itself: the wait is taken under
+ * the frontend's queue lock.  It is for the rare places that have to
+ * destroy what the GPU may still be using (the context going away, the
+ * frame changing size), never for a frame. */
+static void vk_wait_idle_locked(void)
+{
+    if (!vk_dev || !vkf.DeviceWaitIdle)
+        return;
+    if (vk_if && vk_if->lock_queue)
+        vk_if->lock_queue(vk_if->handle);
+    vkf.DeviceWaitIdle(vk_dev);
+    if (vk_if && vk_if->unlock_queue)
+        vk_if->unlock_queue(vk_if->handle);
+}
+
+/* Textures and buffers let go outside a frame wait here for the next
+ * frame's slot to retire them. */
+static vk_tex_t    vk_late_tex[VK_MAX_GARBAGE];
+static vk_buffer_t vk_late_buf[VK_MAX_VBS];
+static int         vk_num_late_tex, vk_num_late_buf;
+
 static void vk_slot_collect(vk_slot_t *s)
 {
     int i;
@@ -556,9 +578,14 @@ static void hwvk_tex_destroy(int tex)
         vk_cur->dead_tex[vk_cur->num_dead_tex++] = *t;
         memset(t, 0, sizeof(*t));
     }
+    else if (vk_num_late_tex < VK_MAX_GARBAGE)
+    {
+        vk_late_tex[vk_num_late_tex++] = *t;
+        memset(t, 0, sizeof(*t));
+    }
     else
     {
-        vkf.DeviceWaitIdle(vk_dev);
+        vk_wait_idle_locked();
         vk_tex_free(t);
     }
 }
@@ -602,9 +629,14 @@ static void hwvk_vb_destroy(int vb)
         vk_cur->dead_buf[vk_cur->num_dead_buf++] = vk_vbs[vb];
         memset(&vk_vbs[vb], 0, sizeof(vk_vbs[vb]));
     }
+    else if (vk_num_late_buf < VK_MAX_VBS)
+    {
+        vk_late_buf[vk_num_late_buf++] = vk_vbs[vb];
+        memset(&vk_vbs[vb], 0, sizeof(vk_vbs[vb]));
+    }
     else
     {
-        vkf.DeviceWaitIdle(vk_dev);
+        vk_wait_idle_locked();
         vk_buffer_destroy(&vk_vbs[vb]);
     }
 }
@@ -724,7 +756,9 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 
     if (w != vk_w || h != vk_h)
     {
-        vkf.DeviceWaitIdle(vk_dev);
+        /* Nothing to wait for the first time: there are no targets yet. */
+        if (vk_w || vk_h)
+            vk_wait_idle_locked();
         vk_targets_destroy();
         if (!vk_targets_create(w, h))
         {
@@ -733,6 +767,11 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         }
     }
     vk_slot_collect(s);
+    /* What was let go between frames retires with this slot. */
+    while (vk_num_late_tex && s->num_dead_tex < VK_MAX_GARBAGE)
+        s->dead_tex[s->num_dead_tex++] = vk_late_tex[--vk_num_late_tex];
+    while (vk_num_late_buf && s->num_dead_buf < VK_MAX_VBS)
+        s->dead_buf[s->num_dead_buf++] = vk_late_buf[--vk_num_late_buf];
 
     vkf.ResetCommandBuffer(s->cmd, 0);
     memset(&bi, 0, sizeof(bi));
@@ -1277,8 +1316,13 @@ static void vk_resources_destroy(void)
     unsigned i;
     if (!vk_dev)
         return;
-    vkf.DeviceWaitIdle(vk_dev);
+    vk_wait_idle_locked();
     vk_cur = NULL;
+    for (i = 0; i < (unsigned)vk_num_late_tex; i++)
+        vk_tex_free(&vk_late_tex[i]);
+    for (i = 0; i < (unsigned)vk_num_late_buf; i++)
+        vk_buffer_destroy(&vk_late_buf[i]);
+    vk_num_late_tex = vk_num_late_buf = 0;
     for (i = 0; i < HW_MAX_TEXTURES; i++)
         if (vk_tex[i].used)
             vk_tex_free(&vk_tex[i]);
