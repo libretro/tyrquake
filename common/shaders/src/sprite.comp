@@ -129,6 +129,12 @@ uint sample_palette(int byte_off)
     return (packed >> (lane * 8u)) & 0xffu;
 }
 
+bool covers(float w, vec2 a, vec2 b)
+{
+    float lean = (b.x - a.x) - (b.y - a.y);
+    return w > 0.0 || (w == 0.0 && (lean > 0.0 || (lean == 0.0 && b.y < a.y)));
+}
+
 void main()
 {
     /* Dispatch is sized to ceil(bbox_w/8) x ceil(bbox_h/8)
@@ -152,7 +158,9 @@ void main()
     int   tex_h  = pc.tex_info.x;
     uint  trans  = uint(pc.tex_info.y);
 
-    vec2 p   = vec2(float(pos.x) + 0.5, float(pos.y) + 0.5);
+    /* Vertices are in the software renderer's coordinates, where a
+     * pixel's centre is at its integer position. */
+    vec2 p   = vec2(float(pos.x), float(pos.y));
     vec2 v0  = vec2(verts.v[v_off].u, verts.v[v_off].v);
 
     float inv_z_0   = verts.v[v_off].inv_z;
@@ -183,9 +191,10 @@ void main()
         if (area == 0.0)
             continue;   /* degenerate */
 
+        /* Half open spans, as the software rasteriser draws them. */
         bool inside = (area > 0.0)
-            ? (w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0)
-            : (w0 <= 0.0 && w1 <= 0.0 && w2 <= 0.0);
+            ? (covers(w0, b, c) && covers(w1, c, a) && covers(w2, a, b))
+            : (covers(-w0, c, b) && covers(-w1, a, c) && covers(-w2, b, a));
 
         if (inside) {
             float inv_area = 1.0 / area;

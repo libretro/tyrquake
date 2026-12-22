@@ -180,6 +180,12 @@ uint sample_cmap(int byte_off)
     return (packed >> (lane * 8u)) & 0xffu;
 }
 
+bool covers(int w, ivec2 a, ivec2 b)
+{
+    int lean = (b.x - a.x) - (b.y - a.y);
+    return w > 0 || (w == 0 && (lean > 0 || (lean == 0 && b.y < a.y)));
+}
+
 void main()
 {
     /* Dispatch is sized to ceil(bbox_w/8) x ceil(bbox_h/8)
@@ -301,7 +307,11 @@ void main()
         if (area <= 0)
             continue;
 
-        bool inside = (w0 >= 0 && w1 >= 0 && w2 >= 0);
+        /* The software rasteriser's spans are half open: a pixel on
+         * a left or top edge is drawn, one on a right or bottom edge
+         * is not.  That is the edge function a hair down and right
+         * of the pixel. */
+        bool inside = covers(w0, b, c) && covers(w1, c, a) && covers(w2, a, b);
         if (!inside)
             continue;
 
