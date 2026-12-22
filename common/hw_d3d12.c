@@ -447,27 +447,16 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     if (!d12_generation)
         return false;
 
-    if (d12_v2)
-    {
-        if (d12_if->wait_sync_index)
-            d12_if->wait_sync_index(d12_if->handle);
-        index = d12_if->get_sync_index ? d12_if->get_sync_index(d12_if->handle) : 0;
-        if (index >= d12_num_slots)
-            index = 0;
-        s = &d12_slots[index];
-    }
-    else
-    {
-        /* Version 1 says nothing of when a frame is done with: take the
-         * next of the ring, whose own work has long finished. */
-        index = d12_ring++ % d12_num_slots;
-        s     = &d12_slots[index];
-        if (ID3D12Fence_GetCompletedValue(d12_fence) < s->fence_value && d12_event)
-        {
-            ID3D12Fence_SetEventOnCompletion(d12_fence, s->fence_value, d12_event);
-            WaitForSingleObject(d12_event, INFINITE);
-        }
-    }
+    /* The slots go round in the core's own order, each done when the
+     * device's fence has passed the value its frame signalled.  The
+     * frontend's sync index is its video thread's frame, not the
+     * core's, and says nothing about them.  A slot the GPU has not
+     * finished is not touched: the frame is skipped, never waited for. */
+    index = d12_ring % d12_num_slots;
+    s     = &d12_slots[index];
+    if (ID3D12Fence_GetCompletedValue(d12_fence) < s->fence_value)
+        return false;
+    d12_ring++;
 
     if (d12_up && d12_up->get_request)
     {
@@ -484,7 +473,9 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     }
     if (*pw != d12_w || *ph != d12_h)
     {
-        d12_drain();
+        /* Nothing to wait for the first time: there are no targets yet. */
+        if (d12_w || d12_h)
+            d12_drain();
         d12_targets_destroy();
         if (!d12_targets_create(*pw, *ph))
         {
@@ -922,15 +913,11 @@ static qboolean d12_resources_create(void)
     d12_fence_next = 0;
     d12_event      = CreateEventA(NULL, FALSE, FALSE, NULL);
 
-    d12_num_slots = 3;
-    if (d12_v2 && d12_if->get_sync_index_mask)
-    {
-        mask = d12_if->get_sync_index_mask(d12_if->handle);
-        d12_num_slots = 1;
-        for (i = 0; i < D12_MAX_SLOTS; i++)
-            if (mask & (1u << i))
-                d12_num_slots = i + 1;
-    }
+    /* The frame being drawn and the three before it, which the frontend
+     * may still be showing or holding for its video thread. */
+    (void)mask;
+    d12_num_slots = 4;
+    d12_ring      = 0;
     for (i = 0; i < d12_num_slots; i++)
     {
         d12_slot_t *s = &d12_slots[i];

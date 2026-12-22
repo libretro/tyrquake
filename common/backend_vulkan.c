@@ -310,7 +310,7 @@ static qboolean         vk_resources_ready;
  * every static array decl can reference it.  Full
  * explanation of the ring design at the
  * vk_frame_ctx_t declaration further down. */
-#define VK_FRAME_RING_DEPTH 2
+#define VK_FRAME_RING_DEPTH 4
 
 /* Phase 5b-08 step 3a: vk_image / _memory / _view ring-
  * buffered.  vk_image is the R8G8B8A8_UNORM final compose
@@ -11092,8 +11092,12 @@ backend_vk_end_frame(void)
      * (pSubmits' fence parameter) so begin_frame's next
      * rotation back to this slot blocks until the slot's
      * prior frame's GPU work completes. */
-    si.signalSemaphoreCount = 1;
-    si.pSignalSemaphores    = &vk_frame_ctx[vk_active_slot].render_done_semaphore;
+    /* No semaphore goes to the frontend: one it does not get to wait
+     * on, because its video thread dropped the frame, could never be
+     * signalled again.  Its read is a later submit on the same queue,
+     * which is all the ordering it needs. */
+    si.signalSemaphoreCount = 0;
+    si.pSignalSemaphores    = NULL;
 
     perf_timing_section_begin(PERF_SECTION_QUEUE_SUBMIT);
     vk_fn.ResetFences(vk_device, 1, &vk_frame_ctx[vk_active_slot].done_fence);
@@ -11133,7 +11137,7 @@ backend_vk_end_frame(void)
     perf_timing_section_begin(PERF_SECTION_SET_IMAGE);
     vk_iface->set_image(vk_iface->handle,
                         &vk_retro_image[vk_active_slot],
-                        1, &vk_frame_ctx[vk_active_slot].render_done_semaphore,
+                        0, NULL,
                         vk_queue_family);
     perf_timing_section_end(PERF_SECTION_SET_IMAGE);
 

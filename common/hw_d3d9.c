@@ -144,6 +144,7 @@ static IDirect3DSurface9           *d9_depth;
 static d9_tex_t                     d9_tex[HW_MAX_TEXTURES];
 static unsigned                     d9_vb_count[D9_MAX_VBS];
 static unsigned                     d9_num_slots, d9_slot;
+static unsigned d9_ring;
 static int                          d9_w, d9_h;
 static qboolean                     d9_in_frame;
 
@@ -286,10 +287,9 @@ static qboolean hwd9_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     d9_in_frame = false;
     if (!d9_generation)
         return false;
-    d9_slot = d9_if->get_sync_index(d9_if->handle);
-    d9_if->wait_sync_index(d9_if->handle);
-    if (d9_slot >= d9_num_slots)
-        d9_slot = 0;
+    /* The targets go round in the core's own order: the frontend's sync
+     * index is its video thread's frame, not the core's. */
+    d9_slot = d9_ring++ % d9_num_slots;
     if (*pw != d9_w || *ph != d9_h)
     {
         qboolean ok;
@@ -562,11 +562,10 @@ static qboolean d9_resources_create(void)
     if (!d9_verts || !d9_indices || !d9_consts)
         return false;
 
-    d9_num_slots = 1;
-    mask = d9_if->get_sync_index_mask(d9_if->handle);
-    for (i = 0; i < D9_MAX_SLOTS; i++)
-        if (mask & (1u << i))
-            d9_num_slots = i + 1;
+    (void)mask;
+    (void)i;
+    d9_num_slots = 4;
+    d9_ring      = 0;
     return true;
 }
 

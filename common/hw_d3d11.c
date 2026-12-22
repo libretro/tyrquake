@@ -66,6 +66,7 @@ static ID3D11Buffer            *d11_cbuf, *d11_stream_vb, *d11_stream_ib;
 static ID3D11Buffer            *d11_vbs[D11_MAX_VBS];
 static d11_tex_t                d11_tex[HW_MAX_TEXTURES];
 static d11_target_t             d11_targets[D11_MAX_SLOTS];
+static unsigned                 d11_ring;
 static unsigned                 d11_num_slots, d11_slot;
 static ID3D11Texture2D         *d11_depth_tex;
 static ID3D11DepthStencilView  *d11_dsv;
@@ -238,16 +239,10 @@ static qboolean hwd11_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     d11_in_frame = false;
     if (!d11_generation)
         return false;
-    d11_slot = 0;
-    if (d11_v2)
-    {
-        if (d11_if->wait_sync_index)
-            d11_if->wait_sync_index(d11_if->handle);
-        if (d11_if->get_sync_index)
-            d11_slot = d11_if->get_sync_index(d11_if->handle);
-        if (d11_slot >= d11_num_slots)
-            d11_slot = 0;
-    }
+    /* The targets go round in the core's own order: the frontend's sync
+     * index is its video thread's frame and may stand still for the
+     * core's, which would draw over the texture being shown. */
+    d11_slot = d11_ring++ % d11_num_slots;
     if (*pw != d11_w || *ph != d11_h)
     {
         d11_lock();
@@ -540,14 +535,12 @@ static qboolean d11_resources_create(void)
     if (!d11_verts || !d11_indices || !d11_consts)
         return false;
 
-    d11_num_slots = 1;
-    if (d11_v2 && d11_if->get_sync_index_mask)
-    {
-        mask = d11_if->get_sync_index_mask(d11_if->handle);
-        for (i = 0; i < D11_MAX_SLOTS; i++)
-            if (mask & (1u << i))
-                d11_num_slots = i + 1;
-    }
+    /* The frame being drawn and the three before it, which the frontend
+     * may still be showing or holding for its video thread. */
+    (void)mask;
+    (void)i;
+    d11_num_slots = 4;
+    d11_ring      = 0;
     return true;
 }
 
