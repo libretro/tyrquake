@@ -326,6 +326,11 @@ CL_KeepaliveMessage(void)
     SZ_Clear(&cls.message);
 }
 
+/* Storage for the precache names of the level being loaded, made once
+ * and kept. */
+static char  *cl_names;
+static size_t cl_names_size;
+
 /*
 ==================
 CL_ParseServerInfo
@@ -338,12 +343,24 @@ CL_ParseServerInfo(void)
     const char *mapname;
     int i, maxlen;
     int nummodels, numsounds;
-    char **model_precache = malloc(sizeof(char*) * MAX_MODELS);
-    char **sound_precache = malloc(sizeof(char*) * MAX_SOUNDS);
-    for (i = 0; i < MAX_MODELS; i++)
-       model_precache[i] = malloc(sizeof(char) * MAX_QPATH);
-    for (i = 0; i < MAX_SOUNDS; i++)
-       sound_precache[i] = malloc(sizeof(char) * MAX_QPATH);
+    /* The names, one after the other in cl_names: they come out of one
+     * message, so together they are never longer than it. */
+    static const char *model_precache[MAX_MODELS];
+    static const char *sound_precache[MAX_SOUNDS];
+    size_t names_used = 0;
+
+    if (!cl_names || cl_names_size < (size_t)net_message.maxsize + 2)
+    {
+       free(cl_names);
+       cl_names_size = (size_t)net_message.maxsize + 2;
+       cl_names      = (char *)malloc(cl_names_size);
+       if (!cl_names)
+       {
+          cl_names_size = 0;
+          Host_Error("%s: out of memory", __func__);
+          return;
+       }
+    }
 
     Con_DPrintf("Serverinfo packet received.\n");
 
@@ -395,24 +412,24 @@ CL_ParseServerInfo(void)
           break;
        if (nummodels == max_models(cl.protocol))
        {
-          /* Host_Error longjmps out of this function and the
-           * locals go away with the stack frame, so the cleanup
-           * at done: never runs.  Free the per-call buffers
-           * here before we hand off.  Returning afterwards is
-           * defensive -- Host_Error doesn't return in practice
-           * but if that ever changes we still want to fall
-           * through the cleanup. */
-          for (i = 0; i < MAX_MODELS; i++)
-             free(model_precache[i]);
-          free(model_precache);
-          for (i = 0; i < MAX_SOUNDS; i++)
-             free(sound_precache[i]);
-          free(sound_precache);
           Host_Error("Server sent too many model precaches (max = %d)",
                 max_models(cl.protocol));
           return;
        }
-       strlcpy(model_precache[nummodels], in, MAX_QPATH);
+       {
+          size_t len = strlen(in);
+          if (len >= MAX_QPATH)
+             len = MAX_QPATH - 1;
+          if (names_used + len + 1 > cl_names_size)
+          {
+             Host_Error("Server sent precache names past the message");
+             return;
+          }
+          memcpy(cl_names + names_used, in, len);
+          cl_names[names_used + len] = '\0';
+          model_precache[nummodels] = cl_names + names_used;
+          names_used += len + 1;
+       }
        Mod_TouchModel(in);
     }
 
@@ -425,20 +442,25 @@ CL_ParseServerInfo(void)
           break;
        if (numsounds == max_sounds(cl.protocol))
        {
-          /* Same longjmp/stack-frame issue as the model-precache
-           * Host_Error above: clean up before handing off. */
-          for (i = 0; i < MAX_MODELS; i++)
-             free(model_precache[i]);
-          free(model_precache);
-          for (i = 0; i < MAX_SOUNDS; i++)
-             free(sound_precache[i]);
-          free(sound_precache);
           Host_Error("Server sent too many sound precaches (max = %d)",
                 max_sounds(cl.protocol));
           return;
        }
 
-       strlcpy(sound_precache[numsounds], in, MAX_QPATH);
+       {
+          size_t len = strlen(in);
+          if (len >= MAX_QPATH)
+             len = MAX_QPATH - 1;
+          if (names_used + len + 1 > cl_names_size)
+          {
+             Host_Error("Server sent precache names past the message");
+             return;
+          }
+          memcpy(cl_names + names_used, in, len);
+          cl_names[names_used + len] = '\0';
+          sound_precache[numsounds] = cl_names + names_used;
+          names_used += len + 1;
+       }
        S_TouchSound(in);
     }
 
@@ -481,12 +503,7 @@ CL_ParseServerInfo(void)
     noclip_anglehack = false;
 
 done:
-    for (i = 0; i < MAX_MODELS; i++)
-       free(model_precache[i]);
-    free(model_precache);
-    for (i = 0; i < MAX_SOUNDS; i++)
-       free(sound_precache[i]);
-    free(sound_precache);
+    return;
 }
 
 

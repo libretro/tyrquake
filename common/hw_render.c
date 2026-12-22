@@ -371,12 +371,26 @@ static int hw_tex_from_indexed(const byte *data, int w, int h,
     int tex;
     if (w <= 0 || h <= 0 || w > 4096 || h > 4096)
         return -1;
-    px = hw_scratch_get(w * h);
-    if (!px)
-        return -1;
     tex = hw_dev->tex_create(w, h, 1, 0);
     if (tex < 0)
         return -1;
+    /* Converted straight into the device's memory where it lends some. */
+    if (hw_dev->tex_lend)
+    {
+        int pitch = 0;
+        px = (unsigned *)hw_dev->tex_lend(tex, 0, 0, w, h, &pitch);
+        if (px && pitch == w * 4)
+        {
+            hw_convert(px, data, w * h, pal, hole, mark_fullbright);
+            return tex;
+        }
+    }
+    px = hw_scratch_get(w * h);
+    if (!px)
+    {
+        hw_dev->tex_destroy(tex);
+        return -1;
+    }
     hw_convert(px, data, w * h, pal, hole, mark_fullbright);
     hw_dev->tex_upload(tex, 0, 0, 0, w, h, (const unsigned char *)px, w * 4);
     return tex;
