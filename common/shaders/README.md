@@ -142,3 +142,22 @@ done.
 The output should be byte-identical to what's checked in.  If
 it isn't, either the toolchain version changed or somebody
 edited a generated file by hand.
+
+## Hardware rasteriser shaders (hw_*)
+
+The shaders of the hardware rasteriser (`common/hw_render.c` and its
+Vulkan, OpenGL and Direct3D devices) are compiled by **rslc**, the
+shader compiler in RetroArch's `libretro-common/gfx/shaders`, straight
+from the GLSL under `src/` to SPIR-V (`generated/spv`), Direct3D 11
+bytecode (`generated/dxbc`) and DXIL (`generated/dxil`).  No glslang, no
+SPIRV-Cross and no HLSL are involved, and nothing is compiled when the
+core runs.  Regenerate with:
+
+```
+RSLC_DIR=/path/to/RetroArch/libretro-common sh tools/shaders_regen.sh
+```
+
+The OpenGL device carries its GLSL and ARB assembly as text
+(`common/hw_gl.c`), and the Direct3D 9 device compiles
+`src/hw_d3d9.hlsl` once at context creation with the compiler the
+frontend's Direct3D 9 interface provides.

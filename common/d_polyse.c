@@ -228,6 +228,10 @@ D_PolysetDraw
 CACHE_ALIGN_DECL(static spanpackage_t
     d_polyset_spans[CACHE_PAD_ARRAY(DPS_MAXSPANS + 1, spanpackage_t)]);
 
+void hw_render_alias(const finalvert_t *fv, const mtriangle_t *tris, int num_tris,
+                     int seamfixup, const byte *skin, int skin_w, int skin_h,
+                     const byte *colormap);
+
 void
 D_PolysetDraw(void)
 {
@@ -258,9 +262,21 @@ D_PolysetDraw(void)
     * does that implicitly per pixel, so the GPU path
     * is correct (and slightly more accurate than
     * D_DrawSubdiv) for both. */
+   /* A hardware rasteriser takes the vertices and triangles as they
+    * are, with no limit on their number. */
+   if (g_rhi_hw_raster)
+   {
+      if (r_affinetridesc.numtriangles >= 1 && acolormap)
+         hw_render_alias(r_affinetridesc.pfinalverts, r_affinetridesc.ptriangles,
+               r_affinetridesc.numtriangles, r_affinetridesc.seamfixupX16,
+               (const byte *)r_affinetridesc.pskin, r_affinetridesc.skinwidth,
+               r_affinetridesc.skinheight, (const byte *)acolormap);
+      return;
+   }
+
    if (g_rhi
        && g_rhi->dispatch_3d_alias
-       && g_rhi_compute_rendering
+       && RHI_GPU_3D()
        && r_affinetridesc.numtriangles >= 1
        && r_affinetridesc.pfinalverts
        && r_affinetridesc.ptriangles
@@ -407,6 +423,9 @@ D_PolysetDrawFinalVerts(finalvert_t *fv, int nverts)
 {
    int i, z;
    int16_t *zbuf;
+
+   if (g_rhi_hw_raster)
+      return;
 
    for (i = 0; i < nverts; i++, fv++)
    {

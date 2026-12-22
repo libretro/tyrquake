@@ -30,11 +30,15 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "tyrquake_renderer",
       "Renderer (restart)",
-      "Select the renderer backend. 'Auto' picks the best HW backend the frontend offers, falling back to software when no HW context is available. 'Software' forces the SW span rasterizer regardless of frontend video driver -- useful when the SW renderer's specific look (per-span affine texturing, palette + colormap output) is preferred. 'Vulkan' forces the Vulkan HW backend; falls back to software if the build was made without Vulkan support or the frontend won't grant a Vulkan context. Requires a restart.",
+      "Renderer backend. Auto follows the frontend's video driver and falls back to Software. The Direct3D renderers and Vulkan with Compute rendering off draw with the graphics pipeline. Requires a restart.",
       {
          { "auto",     "Auto"     },
          { "software", "Software" },
          { "vulkan",   "Vulkan"   },
+         { "opengl",   "OpenGL"   },
+         { "d3d9",     "Direct3D 9"  },
+         { "d3d11",    "Direct3D 11" },
+         { "d3d12",    "Direct3D 12" },
          { NULL, NULL },
       },
       "auto"
@@ -42,13 +46,27 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "tyrquake_compute_rendering",
       "Compute rendering (restart)",
-      "On HW renderer backends that support compute shaders (Vulkan today, future D3D12 / GL 4.3+ / Metal), render the 3D view via a GPU port of Quake's software rasterizer (spans, affine textures, surface cache, alias edge stepping). Output is pixel-identical to the Software renderer but offloaded from CPU to GPU -- much faster at the higher 'Internal resolution' settings. When disabled, the HW backend uses traditional graphics pipelines with hardware rasterization, depth buffer and texture filtering (different visual: cleaner edges, filtered textures). Has no effect when the Software renderer is selected, or on HW backends that don't support compute. Requires a restart.",
+      "Vulkan only. On: the software rasteriser's look, run in compute shaders. Off: polygons drawn by the graphics pipeline with a depth buffer. Requires a restart.",
       {
          { "enabled",  "Enabled"  },
          { "disabled", "Disabled" },
          { NULL, NULL },
       },
       "enabled"
+   },
+   {
+      "tyrquake_gl_mode",
+      "OpenGL mode (restart)",
+      "How the OpenGL renderer shades. Auto: GLSL 3.30 on a core profile video driver, ARB2 programs otherwise. Fixed function runs on OpenGL 1.x, without liquid warp, fullbright texels or gamma.",
+      {
+         { "auto",  "Auto" },
+         { "fixed", "Fixed function (OpenGL 1.x)" },
+         { "arb2",  "ARB2 programs" },
+         { "glsl",  "GLSL (OpenGL 2.x)" },
+         { "core",  "GLSL (OpenGL 3.3 Core)" },
+         { NULL, NULL },
+      },
+      "auto"
    },
    {
       "tyrquake_resolution",

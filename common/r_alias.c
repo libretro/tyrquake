@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "model.h"
 #include "quakedef.h"
 #include "r_local.h"
+#include "rhi.h"
 #include "r_subdiv.h"
 #include "sys.h"
 #include "world.h"   /* SV_RecursiveHullCheck for r_shadows ground trace */
@@ -1369,6 +1370,10 @@ void R_AliasDrawShadow(entity_t *e)
     static float shadow_screen[MAXALIASVERTS_RUNTIME][2];
     static float shadow_depth[MAXALIASVERTS_RUNTIME];
     static byte  shadow_clipped[MAXALIASVERTS_RUNTIME];
+
+    /* No shadow pass in the hardware rasterisers yet. */
+    if (g_rhi_hw_raster)
+	return;
 
     if (!e->model || e->model->type != mod_alias)
 	return;

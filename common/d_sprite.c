@@ -401,7 +401,7 @@ D_DrawSprite(void)
     * `if (btemp != 255)` test in D_SpriteDrawSpans). */
    if (g_rhi
        && g_rhi->dispatch_3d_sprite
-       && g_rhi_compute_rendering
+       && RHI_GPU_3D()
        && r_spritedesc.nump >= 3
        && r_spritedesc.pspriteframe) {
       g_rhi->dispatch_3d_sprite(
@@ -413,6 +413,8 @@ D_DrawSprite(void)
          255);
       return;
    }
+   if (g_rhi_hw_raster)
+      return;
 
    /* find the top and bottom vertices, and make sure there's at least one scan to */
    /* draw */

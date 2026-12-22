@@ -1,46 +1,33 @@
 #!/bin/sh
 #
-# shaders_regen.sh -- regenerate every SPIR-V bytecode header
-# under common/shaders/generated/spv/ from the GLSL source
-# files under common/shaders/src/.
+# shaders_regen.sh -- regenerate the shader bytecode headers under
+# common/shaders/generated/ from the GLSL under common/shaders/src/.
 #
-# This script is OFFLINE tooling.  The tyrquake build never
-# runs it: the build sees only the pre-compiled .h files
-# under common/shaders/generated/spv/, which are committed to
-# the repository alongside the source.  This script is what
-# the developer runs after editing a .glsl source to refresh
-# the corresponding generated header.
+# OFFLINE tooling.  The tyrquake build never runs it: the build sees
+# only the generated headers, which are committed with the source.
 #
-# Required tools (developer side, NOT a build dependency):
-#   glslang      -- GLSL -> SPIR-V compiler.  Khronos
-#                   reference implementation.  Ubuntu apt
-#                   package: glslang-tools.  Windows: download
-#                   from the LunarG Vulkan SDK or build from
-#                   KhronosGroup/glslang.
-#   python3      -- for tools/spv2h.py
+# The hardware rasteriser's shaders (hw_*) are compiled by rslc, the
+# shader compiler in RetroArch's libretro-common, straight from GLSL to
+# SPIR-V (Vulkan), Direct3D bytecode (Direct3D 11) and DXIL
+# (Direct3D 12): no glslang, no SPIRV-Cross, no HLSL.  Point RSLC_DIR at
+# a RetroArch checkout's libretro-common:
 #
-# Optional:
-#   spirv-opt    -- SPIR-V optimizer.  Reduces bytecode size
-#                   and applies legalization passes.  We pass
-#                   -O which is a balanced default.  If not
-#                   installed, the script falls back to the
-#                   unoptimized glslang output.  Ubuntu apt
-#                   package: spirv-tools.
+#   RSLC_DIR=~/RetroArch/libretro-common sh tools/shaders_regen.sh
 #
-# Usage:
-#   sh tools/shaders_regen.sh
+# The Direct3D 9 shaders are vs_3_0 / ps_3_0 bytecode compiled from
+# common/shaders/src/hw_d3d9.hlsl by tools/fxc9 (a small D3DCompile
+# front end, run natively on Windows or under wine); set FXC9 to it.
 #
-# Add a new shader: drop a .vert or .frag file under
-# common/shaders/src/, then append a regen_shader line below.
+# The compute renderer's shaders are still compiled by glslang, as rslc
+# has no r8ui images yet; that part runs only when glslang is installed.
 
 set -eu
 
 cd "$(dirname "$0")/.."
 
-if ! command -v glslang >/dev/null 2>&1; then
-    echo "error: glslang not found in PATH" >&2
-    echo "       Ubuntu/Debian: apt-get install glslang-tools" >&2
-    exit 1
+HAVE_GLSLANG=0
+if command -v glslang >/dev/null 2>&1; then
+    HAVE_GLSLANG=1
 fi
 
 OPT=""
@@ -90,9 +77,10 @@ regen_shader() {
 }
 
 # ============================================================
-# Add new shaders below.
+# Compute renderer and overlay shaders (glslang).
 # ============================================================
 
+if [ "${HAVE_GLSLANG}" = 1 ]; then
 regen_shader vert fullscreen_quad  vs
 regen_shader frag gradient         fs
 regen_shader frag textured         fs
@@ -107,5 +95,49 @@ regen_shader comp alias            cs
 regen_shader comp sky              cs
 regen_shader comp turb             cs
 regen_shader comp zwiden           cs
+else
+    echo "glslang not found: compute renderer shaders left as they are"
+fi
+
+# ============================================================
+# Hardware rasteriser shaders (rslc).
+# ============================================================
+
+rslc_shader() {
+    # $1 = stage (vert | frag), $2 = base name, $3 = suffix (vs | fs)
+    src="common/shaders/src/$2.$1"
+    for dst in spirv dxbc dxil; do
+        case "${dst}" in
+            spirv) dir=spv;  pfx=spv ;;
+            *)     dir=${dst}; pfx=${dst} ;;
+        esac
+        mkdir -p "common/shaders/generated/${dir}"
+        echo "rslc: ${src} -> generated/${dir}/$2_$3.h"
+        "${RSLC_GEN}" "${dst}" "$1" "${src}" \
+            "common/shaders/generated/${dir}/$2_$3.h" "${pfx}_$2_$3"
+    done
+}
+
+if [ -n "${RSLC_DIR:-}" ]; then
+    RSLC_GEN="${TMPDIR:-/tmp}/tyrquake_rslc_gen"
+    ${CC:-cc} -O1 -o "${RSLC_GEN}" tools/rslc_gen.c \
+        "${RSLC_DIR}/gfx/shaders/rslc_front.c" \
+        "${RSLC_DIR}/gfx/shaders/rslc_ir.c" \
+        "${RSLC_DIR}/gfx/shaders/rslc_emit.c" \
+        "${RSLC_DIR}/gfx/shaders/rslc_dxbc.c" \
+        "${RSLC_DIR}/gfx/shaders/rslc_dxil.c" \
+        -DRSLC_EXTENDED -I"${RSLC_DIR}/include" -I"${RSLC_DIR}/gfx/shaders" -lm
+    rslc_shader vert hw        vs
+    rslc_shader vert hw_screen vs
+    rslc_shader vert hw_mv     vs
+    rslc_shader frag hw_lit    fs
+    rslc_shader frag hw_turb   fs
+    rslc_shader frag hw_sky    fs
+    rslc_shader frag hw_flat   fs
+    rslc_shader frag hw_mv     fs
+    rm -f "${RSLC_GEN}"
+else
+    echo "RSLC_DIR not set: hardware rasteriser shaders left as they are"
+fi
 
 echo "done."

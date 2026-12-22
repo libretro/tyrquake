@@ -254,7 +254,7 @@ R_SetupFrame(void)
      * mirroring "else if" added there in this commit. */
     if (r_dowarp
             && g_rhi && g_rhi->dispatch_3d_warp_screen
-            && g_rhi_compute_rendering) {
+            && RHI_GPU_3D()) {
         r_dowarp = false;
     }
 

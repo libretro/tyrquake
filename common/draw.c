@@ -1059,6 +1059,11 @@ Draw_TileClear(int x, int y, int w, int h)
 	y < 0 || (unsigned)(y + h) > vid.height)
 	Sys_Error("%s: bad coordinates", __func__);
 
+    if (g_rhi && g_rhi->queue_2d_tile_clear) {
+	g_rhi->queue_2d_tile_clear(x, y, w, h, draw_backtile);
+	return;
+    }
+
     r_rectdesc.rect.x = x;
     r_rectdesc.rect.y = y;
     r_rectdesc.rect.width = w;

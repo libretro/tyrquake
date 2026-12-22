@@ -403,10 +403,15 @@ extern void V_NewMap (void);
 R_NewMap
 ===============
 */
+void hw_render_new_map(void);
+
 void
 R_NewMap(void)
 {
     int i;
+
+    if (g_rhi_hw_raster)
+	hw_render_new_map();
 
     memset(&r_worldentity, 0, sizeof(r_worldentity));
     r_worldentity.model = cl.worldmodel;
@@ -1484,4 +1489,35 @@ R_RenderView(void)
      * (commit c992cb3) and broke the renderer entirely;
      * the longjmp was reverted in 3301dcf, but the
      * checks themselves are noise and have been removed. */
+}
+
+/*
+================
+R_RenderViewHW
+
+The frame for a hardware rasteriser: the software renderer's setup and
+entity front end, with the world left to draw_world.  Alias models,
+sprites and particles reach the backend through its dispatch_3d_*
+entries.
+================
+*/
+void
+R_RenderViewHW(void (*draw_world)(void))
+{
+    r_warpbuffer = r_warpbuffer_storage;
+
+    R_SetupFrame();
+    R_PushDlights(cl.worldmodel->nodes);
+    R_MarkSurfaces();
+
+    if (!r_worldentity.model || !cl.worldmodel)
+	Sys_Error("%s: NULL worldmodel", __func__);
+
+    draw_world();
+
+    R_DrawEntitiesOnList();
+    R_DrawViewModel();
+    R_DrawParticles();
+
+    V_SetContentsColor(r_viewleaf->contents);
 }

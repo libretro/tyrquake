@@ -561,7 +561,7 @@ SubdivOnePass(int *numverts_io, int *numtris_io, int numposes, int skinwidth,
      * too big" and let the per-pass loop fall back. */
     {
 	int max_verts, max_tris;
-	if (g_rhi_compute_rendering) {
+	if (RHI_GPU_3D()) {
 	    max_verts = MAXALIASVERTS_RUNTIME_RHI;
 	    max_tris  = MAXALIASTRIS_RUNTIME_RHI;
 	} else {

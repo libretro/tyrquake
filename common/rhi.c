@@ -60,41 +60,60 @@ qboolean g_rhi_compute_rendering = true;
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
 
+/* The Vulkan backend for the user's compute preference: the compute
+ * port of the software rasteriser, or the hardware rasteriser. */
+static const render_backend_t *
+rhi_vulkan_backend(void)
+{
+    return g_rhi_compute_rendering ? &g_rhi_backend_vk : &g_rhi_backend_hw_vk;
+}
+
 static const render_backend_t *
 rhi_pick_backend(void)
 {
     struct retro_variable var;
     const char *value = NULL;
+    unsigned preferred = RETRO_HW_CONTEXT_NONE;
 
     var.key   = "tyrquake_renderer";
     var.value = NULL;
     if (environ_cb && environ_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &var))
         value = var.value;
 
-    /* Explicit selection -- caller named a backend, honour
-     * it unconditionally.  Returning a backend whose init()
-     * will fail (e.g. the user asked for 'vulkan' on a build
-     * without RHI_HAVE_VULKAN) is fine: rhi_init logs the
-     * failure and the next launch picks something else. */
+    /* Explicit selection.  A backend whose init() fails (the build has
+     * no such backend, or the frontend has no such context) falls back
+     * to software in rhi_init. */
     if (value && strcmp(value, "software") == 0)
         return &g_rhi_backend_sw;
     if (value && strcmp(value, "vulkan") == 0)
-        return &g_rhi_backend_vk;
+        return rhi_vulkan_backend();
+    if (value && strcmp(value, "d3d9") == 0)
+        return &g_rhi_backend_hw_d3d9;
+    if (value && strcmp(value, "d3d11") == 0)
+        return &g_rhi_backend_hw_d3d11;
+    if (value && strcmp(value, "d3d12") == 0)
+        return &g_rhi_backend_hw_d3d12;
+    if (value && strcmp(value, "opengl") == 0)
+        return &g_rhi_backend_hw_gl;
 
-    /* Auto.  Try HW backends in order, falling through to
-     * software when their init() refuses.  The order is
-     * roughly modern-first: Vulkan, then (future) D3D12,
-     * D3D11, GL.  Each backend's init() is responsible for
-     * actually negotiating the HW context with the frontend
-     * -- a false return here means the frontend declined or
-     * the build flag is off, and we should try the next.
-     *
-     * Note: the actual try-and-fall-through happens in
-     * rhi_init below, not here.  This function picks the
-     * preferred candidate; rhi_init drives the fallback
-     * chain.  When more backends ship, the fallback chain
-     * grows. */
-    return &g_rhi_backend_vk;  /* preferred HW backend today */
+    /* Auto: the context type of the frontend's video driver. */
+    if (environ_cb)
+        environ_cb(RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER, &preferred);
+    switch (preferred)
+    {
+        case RETRO_HW_CONTEXT_D3D9:
+            return &g_rhi_backend_hw_d3d9;
+        case RETRO_HW_CONTEXT_D3D11:
+            return &g_rhi_backend_hw_d3d11;
+        case RETRO_HW_CONTEXT_D3D12:
+            return &g_rhi_backend_hw_d3d12;
+        case RETRO_HW_CONTEXT_OPENGL:
+        case RETRO_HW_CONTEXT_OPENGL_CORE:
+            return &g_rhi_backend_hw_gl;
+        default:
+            break;
+    }
+    return rhi_vulkan_backend();
 }
 
 qboolean

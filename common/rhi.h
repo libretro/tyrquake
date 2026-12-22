@@ -93,6 +93,7 @@ typedef enum {
     RHI_BACKEND_SOFTWARE,
     RHI_BACKEND_VULKAN,
     RHI_BACKEND_GL,
+    RHI_BACKEND_D3D9,
     RHI_BACKEND_D3D11,
     RHI_BACKEND_D3D12,
     RHI_BACKEND_COUNT
@@ -603,6 +604,12 @@ typedef struct render_backend_s {
                                          int turb_phase,
                                          int alpha,
                                          int is_pass2);
+
+    /* 2D tile intercept: Draw_TileClear's rectangle, filled with the
+     * repeating tile pic (the border around a reduced view and beside
+     * the status bar).  NULL: the software path writes vid.buffer. */
+    void     (*queue_2d_tile_clear)(int x, int y, int w, int h,
+                                    const qpic_t *tile);
 } render_backend_t;
 
 /* The active backend.  Set by rhi_init(), read by every
@@ -623,6 +630,21 @@ extern const render_backend_t *g_rhi;
  * through to the next candidate). */
 extern const render_backend_t g_rhi_backend_sw;
 extern const render_backend_t g_rhi_backend_vk;
+/* Hardware rasterisers (hw_render.c), one per device. */
+extern const render_backend_t g_rhi_backend_hw_vk;
+extern const render_backend_t g_rhi_backend_hw_d3d9;
+extern const render_backend_t g_rhi_backend_hw_d3d11;
+extern const render_backend_t g_rhi_backend_hw_d3d12;
+extern const render_backend_t g_rhi_backend_hw_gl;
+
+/* True while a hardware rasteriser is the active backend: the software
+ * pipeline's front end still runs for entities and hands them over
+ * through the dispatch_3d_* entries, and nothing may rasterise into
+ * vid.buffer. */
+extern qboolean g_rhi_hw_raster;
+
+/* Either GPU path takes the dispatch_3d_* entries. */
+#define RHI_GPU_3D() (g_rhi_compute_rendering || g_rhi_hw_raster)
 
 /* User preference: render the 3D view via GPU compute
  * shaders that port Quake's SW rasterizer line-for-line

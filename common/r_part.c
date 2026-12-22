@@ -731,7 +731,7 @@ void R_DrawParticles(void)
     * snapshots (r_pright / r_pup / r_ppn) reflects this
     * frame's camera. */
    if (g_rhi && g_rhi->dispatch_3d_particles
-            && g_rhi_compute_rendering) {
+            && RHI_GPU_3D()) {
       g_rhi->dispatch_3d_particles(active_particles);
       D_EndParticles();
       return;

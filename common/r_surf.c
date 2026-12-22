@@ -672,6 +672,83 @@ static void R_BuildLightMapRGB (void)
 
 /*
 ===============
+R_BuildLightMapHW
+
+The surface's lightmap for a hardware rasteriser: one RGBA texel per
+lightmap sample, 255 being twice the texture's brightness as the
+colormap has it.
+===============
+*/
+extern int coloredlights;
+
+void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch)
+{
+   int smax = (surf->extents[0] >> 4) + 1;
+   int tmax = (surf->extents[1] >> 4) + 1;
+   int size = smax * tmax;
+   int maps, s, t;
+   byte *lightmap = surf->samples;
+   const int *bl  = blocklights;
+
+   r_drawsurf.surf = surf;
+   for (maps = 0; maps < MAXLIGHTMAPS; maps++)
+      r_drawsurf.lightadj[maps] = d_lightstylevalue[surf->styles[maps]];
+
+   if (coloredlights)
+   {
+      size *= 3;
+      if (!cl.worldmodel->lightdata)
+         R_LightMapFill(blocklights, size, 255 << 8);
+      else
+      {
+         R_LightMapFill(blocklights, size, r_refdef.ambientlight << 8);
+         if (lightmap)
+            for (maps = 0; maps < MAXLIGHTMAPS && surf->styles[maps] != 255; maps++)
+            {
+               R_LightMapAccum(blocklights, lightmap, size, r_drawsurf.lightadj[maps]);
+               lightmap += size;
+            }
+         if (surf->dlightframe == r_framecount)
+            R_AddDynamicLightsRGB();
+      }
+      for (t = 0; t < tmax; t++, out += pitch)
+         for (s = 0; s < smax; s++, bl += 3)
+         {
+            int r = bl[0] >> 8, g = bl[1] >> 8, b = bl[2] >> 8;
+            out[s * 4 + 0] = (unsigned char)(r > 255 ? 255 : r);
+            out[s * 4 + 1] = (unsigned char)(g > 255 ? 255 : g);
+            out[s * 4 + 2] = (unsigned char)(b > 255 ? 255 : b);
+            out[s * 4 + 3] = 255;
+         }
+      return;
+   }
+
+   if (r_fullbright.value || !cl.worldmodel->lightdata)
+      R_LightMapFill(blocklights, size, 128 << 8);
+   else
+   {
+      R_LightMapFill(blocklights, size, r_refdef.ambientlight << 8);
+      if (lightmap)
+         for (maps = 0; maps < MAXLIGHTMAPS && surf->styles[maps] != 255; maps++)
+         {
+            R_LightMapAccum(blocklights, lightmap, size, r_drawsurf.lightadj[maps]);
+            lightmap += size;
+         }
+      if (surf->dlightframe == r_framecount)
+         R_AddDynamicLights();
+   }
+   for (t = 0; t < tmax; t++, out += pitch)
+      for (s = 0; s < smax; s++, bl++)
+      {
+         int l = bl[0] >> 8;
+         unsigned char c = (unsigned char)(l > 255 ? 255 : l);
+         out[s * 4 + 0] = out[s * 4 + 1] = out[s * 4 + 2] = c;
+         out[s * 4 + 3] = 255;
+      }
+}
+
+/*
+===============
 R_TextureAnimation
 
 Returns the proper texture for a given time and base texture

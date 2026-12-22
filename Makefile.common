@@ -12,17 +12,42 @@ ifneq (,$(findstring msvc2003,$(platform)))
 INCFLAGS += -I$(LIBRETRO_COMM_DIR)/include/compat/msvc
 endif
 
-# Vulkan renderer backend.  Off by default so the base build
-# has no dependency on vendored Vulkan headers.  Enable with
-# `make RHI_HAVE_VULKAN=1`; the headers must be vendored under
-# deps/vulkan/include/ (see deps/vulkan/README.md for what
-# goes there and where to fetch from).  When unset, the
-# backend_vulkan.c TU still compiles but its init() returns
-# false unconditionally so the active backend stays software.
+# Renderer backends.  The hardware rasteriser (hw_render.c) has a
+# device per graphics API; each compiles to a stub unless its flag is
+# set, so every flag is safe to leave off.  The shaders are bytecode
+# committed under common/shaders/generated: nothing but a C compiler is
+# needed.  Desktop builds get them by default:
+#   unix    Vulkan, OpenGL
+#   win     Vulkan, OpenGL, Direct3D 9, 11 and 12
+ifneq (,$(filter $(platform),unix win))
+RHI_HAVE_VULKAN ?= 1
+RHI_HAVE_OPENGL ?= 1
+endif
+ifeq ($(platform), win)
+RHI_HAVE_D3D9  ?= 1
+RHI_HAVE_D3D11 ?= 1
+RHI_HAVE_D3D12 ?= 1
+endif
 RHI_HAVE_VULKAN ?= 0
+RHI_HAVE_OPENGL ?= 0
+RHI_HAVE_D3D9   ?= 0
+RHI_HAVE_D3D11  ?= 0
+RHI_HAVE_D3D12  ?= 0
 ifeq ($(RHI_HAVE_VULKAN), 1)
 CFLAGS  += -DRHI_HAVE_VULKAN
 INCFLAGS += -I$(VULKAN_DIR)/include
+endif
+ifeq ($(RHI_HAVE_OPENGL), 1)
+CFLAGS  += -DRHI_HAVE_OPENGL
+endif
+ifeq ($(RHI_HAVE_D3D9), 1)
+CFLAGS  += -DRHI_HAVE_D3D9
+endif
+ifeq ($(RHI_HAVE_D3D11), 1)
+CFLAGS  += -DRHI_HAVE_D3D11
+endif
+ifeq ($(RHI_HAVE_D3D12), 1)
+CFLAGS  += -DRHI_HAVE_D3D12
 endif
 
 SOURCES_C :=  \
@@ -82,6 +107,12 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/rhi.c \
 	$(CORE_DIR)/common/backend_sw.c \
 	$(CORE_DIR)/common/backend_vulkan.c \
+	$(CORE_DIR)/common/hw_render.c \
+	$(CORE_DIR)/common/hw_vulkan.c \
+	$(CORE_DIR)/common/hw_d3d9.c \
+	$(CORE_DIR)/common/hw_d3d11.c \
+	$(CORE_DIR)/common/hw_d3d12.c \
+	$(CORE_DIR)/common/hw_gl.c \
 	$(CORE_DIR)/common/sbar.c \
 	$(CORE_DIR)/common/screen.c \
 	$(CORE_DIR)/common/shell.c \
