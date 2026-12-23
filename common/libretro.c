@@ -1348,12 +1348,12 @@ bool retro_load_game(const struct retro_game_info *info)
                 MEMSIZE_MB);
    }
 
+   parms.memsize = MEMSIZE_MB * 1024 * 1024;
 #ifdef HUNK_TEST_MB
    /* (a test build only: the suite asks for heaps that are too small) */
-   if (getenv("TYRQUAKE_HUNK_MB") && atoi(getenv("TYRQUAKE_HUNK_MB")) > 0)
-      MEMSIZE_MB = (unsigned)atoi(getenv("TYRQUAKE_HUNK_MB"));
+   if (getenv("TYRQUAKE_HUNK_KB") && atoi(getenv("TYRQUAKE_HUNK_KB")) > 0)
+      parms.memsize = atoi(getenv("TYRQUAKE_HUNK_KB")) * 1024;
 #endif
-   parms.memsize = MEMSIZE_MB * 1024 * 1024;
    argv[0] = empty_string;
 
    if (strstr(path_lower, "rogue"))

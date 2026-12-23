@@ -208,15 +208,15 @@ Cvar_Set(const char *var_name, const char *value)
      * lines, key-bind reload) can drive the zone into
      * fragmentation/exhaustion.  Stock Quake cvars are
      * short numeric or path-like strings; the longest
-     * legitimate cases (like _cl_name) fit in MAX_QPATH.
+     * legitimate cases (like _cl_name) fit in MAX_OSPATH.
      * Truncate rather than reject so a malformed config
      * line doesn't refuse-to-load the rest of the
      * settings.  PF_cvar_set additionally rejects
      * upstream so QC sees an error rather than silent
      * truncation. */
-    if (strlen(value) >= MAX_QPATH) {
+    if (strlen(value) >= MAX_OSPATH) {
 	Con_Printf("Cvar_Set: \"%s\" value too long (%u >= %d), truncating\n",
-	           var_name, (unsigned)strlen(value), MAX_QPATH);
+	           var_name, (unsigned)strlen(value), MAX_OSPATH);
     }
 
     {
@@ -232,8 +232,8 @@ Cvar_Set(const char *var_name, const char *value)
 	 * bytes stay live across the operation.  Slightly higher
 	 * peak footprint during the realloc, no UB. */
 	size_t valuelen = strlen(value) + 1;
-	if (valuelen > MAX_QPATH)
-	    valuelen = MAX_QPATH;
+	if (valuelen > MAX_OSPATH)
+	    valuelen = MAX_OSPATH;
 	newstring = (char*)Z_Malloc(valuelen);
 	memcpy(newstring, value, valuelen - 1);
 	newstring[valuelen - 1] = 0;

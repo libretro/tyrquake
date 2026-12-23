@@ -158,6 +158,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   a caller goes without (`tools/zone_test.c`). With a frame or command
   running, `Hunk_Alloc` running out ends the game in progress through
   `Host_Error` (`Host_OutOfMemory`) and the core runs on.
+- **Tables are sized by what they hold.** `MAX_QPATH` is 64: every
+  model, sound, picture and pack entry has a name of that size, and
+  with the host's path length there instead they were megabytes. A
+  buffer for a host path or any other string takes `MAX_OSPATH`.
 - **Small heaps are built and run.** GameCube has 8 MB. CI builds the
   core with `-DHW_DOL -DHUNK_TEST_MB=8` and starts a new game in it
   (`ci_render.sh`, `CORE_SMALLHEAP`); what is sized by a compile-time

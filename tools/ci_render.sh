@@ -127,28 +127,30 @@ CFG='playdemo demo1\n'
 
 # A core built for a small heap keeps its sounds as their files have
 # them; what it plays is what the others play.  And a new game starts in
-# it: the server's edicts fit, and the level's sounds are heard.
+# it with 2 MB of GameCube's 8 to spare: the server's edicts fit, the
+# tables of names are small (MAX_QPATH), and the level's sounds are heard.
 if [ -n "${CORE_SMALLHEAP:-}" ]; then
     for map in e1m1 e1m3; do
         rm -rf "${OUT}/save"
         printf '%b' "map ${map}\n" > "${DATA}/id1/autoexec.cfg"
-        if env "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" --quiet \
+        if env TYRQUAKE_HUNK_KB=6144 "${HL}" "${CORE_SMALLHEAP}" \
+               "${DATA}/id1/pak0.pak" --quiet \
                --save "${OUT}/save" --frames 400 --expect-audio \
                > "${OUT}/log" 2>&1 \
            && ! grep -q "failed on\|out of memory\|not enough" "${OUT}/log"; then
-            echo "ok    small heap, a new game on ${map}"
+            echo "ok    small heap, a new game on ${map} in 6 MB"
         else
-            echo "FAIL  small heap, a new game on ${map}"
+            echo "FAIL  small heap, a new game on ${map} in 6 MB"
             tail -n 12 "${OUT}/log"
             fail=1
         fi
     done
     # With less than the level needs (the test build takes its heap's
-    # size from TYRQUAKE_HUNK_MB) the game in progress ends and the core
+    # size from TYRQUAKE_HUNK_KB) the game in progress ends and the core
     # runs on; with less than the game needs it is refused, not crashed.
     rm -rf "${OUT}/save"
-    printf '%b' 'map e1m3\n' > "${DATA}/id1/autoexec.cfg"
-    if env TYRQUAKE_HUNK_MB=6 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
+    printf '%b' 'map e1m1\n' > "${DATA}/id1/autoexec.cfg"
+    if env TYRQUAKE_HUNK_KB=5500 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
            --quiet --save "${OUT}/save" --frames 300 > "${OUT}/log" 2>&1 \
        && grep -q "Hunk_Alloc: failed on" "${OUT}/log"; then
         echo "ok    small heap, a level that does not fit ends the game only"
@@ -158,7 +160,7 @@ if [ -n "${CORE_SMALLHEAP:-}" ]; then
         fail=1
     fi
     rm -rf "${OUT}/save"
-    env TYRQUAKE_HUNK_MB=4 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
+    env TYRQUAKE_HUNK_KB=4096 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
         --quiet --save "${OUT}/save" --frames 30 > "${OUT}/log" 2>&1
     if [ $? -eq 1 ] && grep -q "load_game failed" "${OUT}/log"; then
         echo "ok    small heap, a game that does not fit is refused"

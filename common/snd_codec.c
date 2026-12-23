@@ -200,7 +200,7 @@ snd_stream_t *S_CodecOpenStreamAny (const char *filename)
 	ext = COM_FileExtension(filename);
 	if (! *ext)	/* try all available */
 	{
-		char tmp[MAX_QPATH];
+		char tmp[MAX_OSPATH];
 
 		codec = codecs;
 		while (codec)
@@ -297,7 +297,7 @@ snd_stream_t *S_CodecUtilOpen(const char *filename, snd_codec_t *codec)
 	stream->fh.pos    = 0;
 	stream->fh.length = length;
 	stream->fh.pak    = stream->pak = pak;
-	strlcpy(stream->name, filename, MAX_QPATH);
+	strlcpy(stream->name, filename, MAX_OSPATH);
 
 	return stream;
 }

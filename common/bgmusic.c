@@ -197,7 +197,7 @@ void BGM_Shutdown (void)
 
 static void BGM_Play_noext (const char *filename, unsigned int allowed_types)
 {
-	char tmp[MAX_QPATH];
+	char tmp[MAX_OSPATH];
 	music_handler_t *handler;
 
 	handler = music_handlers;
@@ -237,7 +237,7 @@ static void BGM_Play_noext (const char *filename, unsigned int allowed_types)
 
 void BGM_Play (const char *filename)
 {
-	char tmp[MAX_QPATH];
+	char tmp[MAX_OSPATH];
 	const char *ext;
 	music_handler_t *handler;
 
@@ -300,7 +300,7 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
  * is below *.ogg in the music_handler order, the mp3 will still
  * have priority over track02.ogg from, say, id1.
  */
-	char tmp[MAX_QPATH];
+	char tmp[MAX_OSPATH];
 	const char *ext;
 	unsigned int type;
 	music_handler_t *handler;

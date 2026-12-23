@@ -302,7 +302,7 @@ command from the console.  Active clients are kicked off.
 static void Host_Map_f(void)
 {
    int i;
-   char name[MAX_QPATH];
+   char name[MAX_OSPATH];
 
    if (cmd_source != src_command)
       return;
@@ -377,7 +377,7 @@ Goes to a new map, taking all clients along
 */
 static void Host_Changelevel_f(void)
 {
-   char level[MAX_QPATH];
+   char level[MAX_OSPATH];
 
    if (Cmd_Argc() != 2)
    {
@@ -405,7 +405,7 @@ Restarts the current server for a dead player
 */
 static void Host_Restart_f(void)
 {
-   char mapname[MAX_QPATH];
+   char mapname[MAX_OSPATH];
 
    if (cls.demoplayback || !sv.active)
       return;
@@ -446,7 +446,7 @@ User command to connect to server
 */
 static void Host_Connect_f(void)
 {
-   char name[MAX_QPATH];
+   char name[MAX_OSPATH];
 
    cls.demonum = -1;		/* stop demo loop in case this fails */
    if (cls.demoplayback)
@@ -629,7 +629,7 @@ void Host_Loadgame_f(void)
 {
    char name[MAX_OSPATH];
    RFILE *f;
-   char mapname[MAX_QPATH];
+   char mapname[MAX_OSPATH];
    float time, tfloat;
    /* str was previously a 32 KB stack buffer.  Combined with
     * other locals this made the function consume ~33 KB of

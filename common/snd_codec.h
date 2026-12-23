@@ -53,7 +53,7 @@ typedef struct snd_stream_s
 {
 	fshandle_t fh;
 	qboolean pak;
-	char name[MAX_QPATH];	/* name of the source file */
+	char name[MAX_OSPATH];	/* name of the source file */
 	snd_info_t info;
 	stream_status_t status;
 	snd_codec_t *codec;	/* codec handling this stream */

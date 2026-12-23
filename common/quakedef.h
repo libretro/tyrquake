@@ -85,7 +85,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define	ROLL	2
 
 
-#define	MAX_QPATH	PATH_MAX_LENGTH	/* max length of a quake game pathname */
+/* A game path is short (a pack's directory has 56 characters for one),
+ * and every model, sound, picture and pack entry keeps its own: tables
+ * of them are sized by this.  What may hold a path of the host's, or
+ * any other string, is sized by MAX_OSPATH. */
+#define	MAX_QPATH	64		/* max length of a quake game pathname */
 #define	MAX_OSPATH	PATH_MAX_LENGTH	/* max length of a filesystem pathname */
 
 #define	ON_EPSILON	0.1	/* point on plane side epsilon */

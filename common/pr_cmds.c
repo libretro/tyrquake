@@ -883,19 +883,19 @@ static void PF_cvar_set(void)
      * (sister to PF_lightstyle / PF_precache_*).  Stock
      * Quake cvar values are short numeric strings and
      * the longest legitimate use case (e.g. _cl_name) is
-     * still under 64 bytes; cap at MAX_QPATH for the
+     * still under 64 bytes; cap at MAX_OSPATH for the
      * same reasons as the precache path -- generous but
      * finite.  Also bound the cvar name itself; a QC-
      * supplied multi-KB name walks Cvar_FindVar's
      * strcmp loop pointlessly. */
-    if (strlen(var) >= MAX_QPATH)
+    if (strlen(var) >= MAX_OSPATH)
         PR_RunError("%s: cvar name too long (%u, max %d)",
                     __func__, (unsigned)strlen(var),
-                    MAX_QPATH - 1);
-    if (strlen(val) >= MAX_QPATH)
+                    MAX_OSPATH - 1);
+    if (strlen(val) >= MAX_OSPATH)
         PR_RunError("%s: cvar value too long (%u, max %d)",
                     __func__, (unsigned)strlen(val),
-                    MAX_QPATH - 1);
+                    MAX_OSPATH - 1);
 
     Cvar_Set(var, val);
 }
