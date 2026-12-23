@@ -130,6 +130,14 @@ typedef struct hw_device_s {
     void     (*frame_end)(const hw_draw_t *draws, unsigned num_draws,
                           unsigned num_verts, unsigned num_indices,
                           unsigned num_consts, const int *scissor);
+
+    /* Memory to build a vertex buffer of up to count vertices in, and
+     * the buffer made of the first used of them (-1 on failure, as
+     * vb_create).  The memory is written only, never read.  NULL (the
+     * entry or its answer) where the device cannot lend: the caller
+     * then builds in memory of its own and uses vb_create. */
+    hw_vertex_t *(*vb_lend)(unsigned count, int *vb);
+    int      (*vb_done)(int vb, unsigned used);
 } hw_device_t;
 
 extern const hw_device_t hw_device_vulkan;

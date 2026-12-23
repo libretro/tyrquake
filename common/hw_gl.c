@@ -580,6 +580,30 @@ static int hwgl_vb_create(const hw_vertex_t *v, unsigned count)
     return i;
 }
 
+/* Without buffer objects the array the draws read is the one lent. */
+static hw_vertex_t *hwgl_vb_lend(unsigned count, int *vb)
+{
+    int i;
+    if (!gl_generation || !count || gl_have_vbo)
+        return NULL;
+    for (i = 0; i < GL_MAX_VBS; i++)
+        if (!gl_vbs[i].buf && !gl_vbs[i].mem)
+            break;
+    if (i == GL_MAX_VBS)
+        return NULL;
+    gl_vbs[i].mem = (hw_vertex_t *)malloc(count * sizeof(hw_vertex_t));
+    if (!gl_vbs[i].mem)
+        return NULL;
+    *vb = i;
+    return gl_vbs[i].mem;
+}
+
+static int hwgl_vb_done(int vb, unsigned used)
+{
+    (void)used;
+    return vb;
+}
+
 static void hwgl_vb_destroy(int vb)
 {
     if (vb < 0 || vb >= GL_MAX_VBS)
@@ -1191,7 +1215,8 @@ const hw_device_t hw_device_opengl = {
     hwgl_init, hwgl_shutdown, hwgl_generation,
     hwgl_tex_create, hwgl_tex_upload, hwgl_tex_destroy, NULL,
     hwgl_vb_create, hwgl_vb_destroy,
-    hwgl_frame_begin, hwgl_frame_end
+    hwgl_frame_begin, hwgl_frame_end,
+    hwgl_vb_lend, hwgl_vb_done
 };
 
 #else /* !RHI_HAVE_OPENGL */

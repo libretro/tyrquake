@@ -668,7 +668,7 @@ static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px)
 
 static void hw_level_build(void)
 {
-    int i, j, total = 0, nmodels = 0;
+    int i, j, total = 0, nmodels = 0, lent = -1;
     unsigned cursor = 0;
     hw_vertex_t *verts;
     unsigned char *page_px;
@@ -693,11 +693,17 @@ static void hw_level_build(void)
         return;
 
     hw_models     = (hw_model_t *)calloc((size_t)nmodels, sizeof(*hw_models));
-    verts         = (hw_vertex_t *)malloc((size_t)total * sizeof(*verts));
-    if (!hw_models || !verts)
-    {
-        free(verts);
+    if (!hw_models)
         return;
+    /* The level is built straight into the device's memory where it
+     * lends some */
+    verts = hw_dev->vb_lend ? hw_dev->vb_lend((unsigned)total, &lent) : NULL;
+    if (!verts)
+    {
+        lent  = -1;
+        verts = (hw_vertex_t *)malloc((size_t)total * sizeof(*verts));
+        if (!verts)
+            return;
     }
     hw_num_models = nmodels;
 
@@ -719,8 +725,13 @@ static void hw_level_build(void)
         hw_build_model(hm, verts, &cursor);
     }
 
-    hw_level_vb = hw_dev->vb_create(verts, cursor);
-    free(verts);
+    if (lent >= 0)
+        hw_level_vb = hw_dev->vb_done(lent, cursor);
+    else
+    {
+        hw_level_vb = hw_dev->vb_create(verts, cursor);
+        free(verts);
+    }
 
     page_px = NULL;
     for (i = 0; i < hw_lm_pages; i++)

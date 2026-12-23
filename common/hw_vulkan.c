@@ -605,49 +605,70 @@ static void hwvk_tex_destroy(int tex)
     }
 }
 
-static int hwvk_vb_create(const hw_vertex_t *v, unsigned count)
+/* The staging a lent vertex buffer is being built in */
+static VkBuffer     vk_vb_src;
+static VkDeviceSize vk_vb_off;
+
+static hw_vertex_t *hwvk_vb_lend(unsigned count, int *vb)
 {
     int i;
-    VkBuffer src;
-    VkDeviceSize off, size = (VkDeviceSize)count * sizeof(*v);
+    VkDeviceSize size = (VkDeviceSize)count * sizeof(hw_vertex_t);
     void *dst;
-    VkBufferCopy r;
 
     if (!vk_cur || !count)
-        return -1;
+        return NULL;
     for (i = 0; i < VK_MAX_VBS; i++)
         if (!vk_vbs[i].buf)
             break;
     if (i == VK_MAX_VBS)
-        return -1;
-    dst = vk_stage(size, &src, &off);
+        return NULL;
+    dst = vk_stage(size, &vk_vb_src, &vk_vb_off);
     if (!dst || !vk_buffer_create(&vk_vbs[i], size,
             VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false))
     {
         vk_buffer_destroy(&vk_vbs[i]);
+        return NULL;
+    }
+    *vb = i;
+    return (hw_vertex_t *)dst;
+}
+
+static int hwvk_vb_done(int vb, unsigned used)
+{
+    VkBufferCopy r;
+    VkBufferMemoryBarrier b;
+
+    if (!vk_cur || vb < 0 || vb >= VK_MAX_VBS || !vk_vbs[vb].buf)
         return -1;
-    }
-    memcpy(dst, v, (size_t)size);
-    r.srcOffset = off;
+    if (!used)
+        return vb;
+    r.srcOffset = vk_vb_off;
     r.dstOffset = 0;
-    r.size      = size;
-    vkf.CmdCopyBuffer(vk_cur->cmd, src, vk_vbs[i].buf, 1, &r);
+    r.size      = (VkDeviceSize)used * sizeof(hw_vertex_t);
+    vkf.CmdCopyBuffer(vk_cur->cmd, vk_vb_src, vk_vbs[vb].buf, 1, &r);
     /* The draws of this same command buffer read what was just copied. */
-    {
-        VkBufferMemoryBarrier b;
-        memset(&b, 0, sizeof(b));
-        b.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        b.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-        b.dstAccessMask       = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
-        b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        b.buffer              = vk_vbs[i].buf;
-        b.size                = VK_WHOLE_SIZE;
-        vkf.CmdPipelineBarrier(vk_cur->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                               VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0,
-                               0, NULL, 1, &b, 0, NULL);
-    }
-    return i;
+    memset(&b, 0, sizeof(b));
+    b.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    b.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask       = VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.buffer              = vk_vbs[vb].buf;
+    b.size                = VK_WHOLE_SIZE;
+    vkf.CmdPipelineBarrier(vk_cur->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                           VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, 0,
+                           0, NULL, 1, &b, 0, NULL);
+    return vb;
+}
+
+static int hwvk_vb_create(const hw_vertex_t *v, unsigned count)
+{
+    int vb = -1;
+    hw_vertex_t *dst = hwvk_vb_lend(count, &vb);
+    if (!dst)
+        return -1;
+    memcpy(dst, v, (size_t)count * sizeof(*v));
+    return hwvk_vb_done(vb, count);
 }
 
 static void hwvk_vb_destroy(int vb)
@@ -1663,7 +1684,8 @@ const hw_device_t hw_device_vulkan = {
     hwvk_init, hwvk_shutdown, hwvk_generation,
     hwvk_tex_create, hwvk_tex_upload, hwvk_tex_destroy, hwvk_tex_lend,
     hwvk_vb_create, hwvk_vb_destroy,
-    hwvk_frame_begin, hwvk_frame_end
+    hwvk_frame_begin, hwvk_frame_end,
+    hwvk_vb_lend, hwvk_vb_done
 };
 
 #else /* !RHI_HAVE_VULKAN */

@@ -331,32 +331,54 @@ static void hwd12_tex_destroy(int tex)
     d12_tex[tex].used = 0;
 }
 
-static int hwd12_vb_create(const hw_vertex_t *v, unsigned count)
+/* The upload memory a lent vertex buffer is being built in */
+static ID3D12Resource *d12_vb_up;
+static UINT64          d12_vb_off;
+
+static hw_vertex_t *hwd12_vb_lend(unsigned count, int *vb)
 {
-    ID3D12Resource *up;
-    UINT64 off, size = (UINT64)count * sizeof(*v);
+    UINT64 size = (UINT64)count * sizeof(hw_vertex_t);
     void *p;
     int i;
 
     if (!d12_cur || !count)
-        return -1;
+        return NULL;
     for (i = 0; i < D12_MAX_VBS; i++)
         if (!d12_vbs[i])
             break;
     if (i == D12_MAX_VBS)
-        return -1;
-    p = d12_stage(size, &up, &off);
+        return NULL;
+    p = d12_stage(size, &d12_vb_up, &d12_vb_off);
     if (!p)
-        return -1;
+        return NULL;
     d12_vbs[i] = d12_buffer(size, false, NULL, D3D12_RESOURCE_STATE_COPY_DEST);
     if (!d12_vbs[i])
-        return -1;
-    memcpy(p, v, (size_t)size);
-    ID3D12GraphicsCommandList_CopyBufferRegion(d12_cur->list, d12_vbs[i], 0, up, off, size);
-    d12_transition(d12_vbs[i], 0, D3D12_RESOURCE_STATE_COPY_DEST,
-                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+        return NULL;
     d12_vb_bytes[i] = (unsigned)size;
-    return i;
+    *vb = i;
+    return (hw_vertex_t *)p;
+}
+
+static int hwd12_vb_done(int vb, unsigned used)
+{
+    if (!d12_cur || vb < 0 || vb >= D12_MAX_VBS || !d12_vbs[vb])
+        return -1;
+    if (used)
+        ID3D12GraphicsCommandList_CopyBufferRegion(d12_cur->list, d12_vbs[vb], 0,
+                d12_vb_up, d12_vb_off, (UINT64)used * sizeof(hw_vertex_t));
+    d12_transition(d12_vbs[vb], 0, D3D12_RESOURCE_STATE_COPY_DEST,
+                   D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER);
+    return vb;
+}
+
+static int hwd12_vb_create(const hw_vertex_t *v, unsigned count)
+{
+    int vb = -1;
+    hw_vertex_t *dst = hwd12_vb_lend(count, &vb);
+    if (!dst)
+        return -1;
+    memcpy(dst, v, (size_t)count * sizeof(*v));
+    return hwd12_vb_done(vb, count);
 }
 
 static void hwd12_vb_destroy(int vb)
@@ -1150,7 +1172,8 @@ const hw_device_t hw_device_d3d12 = {
     hwd12_init, hwd12_shutdown, hwd12_generation,
     hwd12_tex_create, hwd12_tex_upload, hwd12_tex_destroy, NULL,
     hwd12_vb_create, hwd12_vb_destroy,
-    hwd12_frame_begin, hwd12_frame_end
+    hwd12_frame_begin, hwd12_frame_end,
+    hwd12_vb_lend, hwd12_vb_done
 };
 
 #else /* !RHI_HAVE_D3D12 */
