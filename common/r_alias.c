@@ -273,6 +273,8 @@ qboolean R_AliasCheckBBox(entity_t *e)
    e->trivial_accept = 0;
    pmodel = e->model;
    pahdr = (aliashdr_t*)Mod_Extradata(pmodel);
+   if (!pahdr)
+      return false;
 
    R_AliasSetUpTransform(e, pahdr, 0);
 
@@ -1267,6 +1269,8 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    pauxverts = &auxverts[0];
 
    pahdr = (aliashdr_t*)Mod_Extradata(e->model);
+   if (!pahdr)
+      return;
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
@@ -1404,6 +1408,8 @@ void R_AliasDrawShadow(entity_t *e)
     floor_z = trace.endpos[2] + R_SHADOW_FLOOR_BIAS;
 
     pahdr = (aliashdr_t *)Mod_Extradata(e->model);
+    if (!pahdr)
+	return;
     swhdr = SW_Aliashdr(pahdr);
     /* Run R_AliasSetupFrame to set r_apverts to the entity's
      * current pose verts -- lerped between previous and current

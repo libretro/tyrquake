@@ -1579,7 +1579,13 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
       Sys_Error("%s: bad usehunk", __func__);
 
    if (!buf)
+   {
       Sys_Error("%s: not enough space for %s", __func__, path);
+      if (f)
+         rfclose(f);
+      com_filesize = -1;
+      return NULL;
+   }
 
    buf[len] = 0;
 

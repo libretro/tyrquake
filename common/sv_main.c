@@ -1283,8 +1283,14 @@ void SV_SpawnServer(char *server)
    PR_LoadProgs();
 
    /* allocate server memory */
-   sv.max_edicts = MAX_EDICTS;
+   sv.max_edicts = SV_EDICTS;
    sv.edicts = (edict_t*)Hunk_Alloc(sv.max_edicts * pr_edict_size);
+   if (!sv.edicts) {
+      Con_Printf("Not enough memory for a server\n");
+      sv.max_edicts = 0;
+      sv.active = false;
+      return;
+   }
 
    sv.datagram.maxsize = sizeof(sv.datagram_buf);
    sv.datagram.cursize = 0;

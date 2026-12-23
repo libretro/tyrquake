@@ -446,9 +446,11 @@ void *Hunk_Alloc(int size)
 
    size = sizeof(hunk_t) + ((size + 15) & ~15);
 
+   /* (said and refused: what follows would write past the heap) */
    if (hunk_size - hunk_low_used - hunk_high_used < size)
    {
       Sys_Error ("%s: failed on %i bytes", __func__, size);
+      return NULL;
    }
 
    h = (hunk_t *)(hunk_base + hunk_low_used);
@@ -814,8 +816,9 @@ static cache_system_t *Cache_TryAlloc(int size, qboolean nobottom)
    /* is the cache completely empty? */
    if (!nobottom && cache_head.prev == &cache_head)
    {
+      /* (the caller says so) */
       if (hunk_size - hunk_high_used - hunk_low_used < size)
-         Sys_Error("%s: %i is greater than free hunk", __func__, size);
+         return NULL;
 
       newobj = (cache_system_t *)(hunk_base + hunk_low_used);
       memset(newobj, 0, sizeof(*newobj));
@@ -935,7 +938,10 @@ void Cache_Free(cache_user_t *c)
    int             payload;
 
    if (!c->data)
+   {
       Sys_Error("%s: not allocated", __func__);
+      return;
+   }
 
    cs = Cache_System(c);
    Cache_CheckSentinal(cs, __func__);
@@ -1028,20 +1034,34 @@ void *Cache_Alloc(cache_user_t *c, int size)
  */
 void *Cache_AllocPadded(cache_user_t *c, int pad, int size)
 {
+   /* None of these stops the game (Sys_Error says it and comes back):
+    * what cannot be had is NULL, and the caller goes without. */
    if (c->data)
+   {
       Sys_Error("%s: allready allocated", __func__);
+      Cache_Free(c);
+   }
 
    if (size <= 0)
+   {
       Sys_Error("%s: size %i", __func__, size);
+      return NULL;
+   }
    /* Reject sizes that would overflow the alignment math below.
     * pad is typically a small alignment fudge but isn't bounded
     * from above; reject negative pad explicitly and reject any
     * size + pad that would walk past INT_MAX after adding
     * sizeof(cache_system_t) and the 15-byte rounding slack. */
    if (pad < 0)
+   {
       Sys_Error("%s: bad pad %i", __func__, pad);
+      return NULL;
+   }
    if (size > INT_MAX - pad - (int)sizeof(cache_system_t) - 15)
+   {
       Sys_Error("%s: size %i (pad %i) too large", __func__, size, pad);
+      return NULL;
+   }
 
    size = (size + pad + sizeof(cache_system_t) + 15) & ~15;
 
@@ -1057,10 +1077,13 @@ void *Cache_AllocPadded(cache_user_t *c, int pad, int size)
          c->data = Cache_Data(cs);
          break;
       }
-      /* free the least recently used cache data */
+      /* not enough memory at all: nothing is left to throw out */
       if (cache_head.lru_prev == &cache_head)
-         Sys_Error("%s: out of memory", __func__);
-      /* not enough memory at all */
+      {
+         Sys_Error("%s: out of memory (%i bytes)", __func__, size);
+         return NULL;
+      }
+      /* free the least recently used cache data */
       Cache_Free(cache_head.lru_prev->user);
    }
 

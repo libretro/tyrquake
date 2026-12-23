@@ -35,9 +35,9 @@ jobs:
           make clean
           find . -name '*.o' -delete
 
-      - name: Build with the small heaps' sound
+      - name: Build with GameCube's heap
         run: |
-          make -j"$(nproc)" CC="cc -DSND_SMALL_HEAP"
+          make -j"$(nproc)" CC="cc -DHW_DOL -DHUNK_TEST_MB=8"
           cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_smallheap.so"
           make clean
           find . -name '*.o' -delete

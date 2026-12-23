@@ -70,6 +70,10 @@ void *Draw_PicFromWad(const char *name)
     return (qpic_t*)W_GetLumpName(name);
 }
 
+/* What stands in for a picture that could not be had: nothing of it
+ * is drawn. */
+static qpic_t draw_nopic;
+
 /*
 ================
 Draw_CachePic
@@ -106,6 +110,7 @@ Draw_CachePic(const char *path)
     dat = (qpic_t *)pic->cache.data;
     if (!dat) {
 	Sys_Error("%s: failed to load %s", __func__, path);
+	return &draw_nopic;
     }
 
     SwapPic(dat);
@@ -127,9 +132,13 @@ Draw_CachePic(const char *path)
         || (size_t)com_filesize < sizeof(qpic_t)
         || (size_t)dat->width * (size_t)dat->height
              > (size_t)com_filesize - offsetof(qpic_t, data))
+    {
 	Sys_Error("%s: %s has bad dimensions %dx%d (filesize %d)",
                   __func__, path, dat->width, dat->height,
                   com_filesize);
+	Cache_Free(&pic->cache);
+	return &draw_nopic;
+    }
 
     return dat;
 }

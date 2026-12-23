@@ -135,8 +135,10 @@ ED_Alloc(void)
 	}
     }
 
-    if (i == MAX_EDICTS)
-	SV_Error("%s: no free edicts", __func__);
+    /* (the server is over; Sys_Error would come back and the next
+     * edict be written past the last) */
+    if (i >= sv.max_edicts)
+	Host_Error("%s: no free edicts", __func__);
     sv.num_edicts++;
 
     e = EDICT_NUM(i);

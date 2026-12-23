@@ -98,6 +98,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* per-level limits */
 /**/
 #define	MAX_EDICTS	8192	/* FIXME: Arbitrary increase, make dynamic? */
+/* How many of them a server has.  All of them are more than GameCube's
+ * 8 MB heap holds; there it has what the game shipped with. */
+#if defined(HW_DOL)
+#define	SV_EDICTS	600
+#else
+#define	SV_EDICTS	MAX_EDICTS
+#endif
 #define	MAX_LIGHTSTYLES	64
 /*
  * Model and sound limits depend on the net protocol version being used

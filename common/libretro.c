@@ -133,6 +133,12 @@ static bool libretro_supports_bitmasks = false;
 #define DEFAULT_MEMSIZE_MB 64
 #endif
 
+/* (a test build's heap: tools/ci_render.sh runs one that is too small) */
+#ifdef HUNK_TEST_MB
+#undef  DEFAULT_MEMSIZE_MB
+#define DEFAULT_MEMSIZE_MB HUNK_TEST_MB
+#endif
+
 /* Bounds for frontend-driven hunk sizing via
  * RETRO_ENVIRONMENT_GET_MEMORY_STATUS: take at most 1/4 of the memory the
  * frontend reports free, cap it, and never shrink below the per-platform

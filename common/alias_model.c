@@ -564,7 +564,10 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
 
    Cache_AllocPadded(&mod->cache, pad, total - pad);
    if (!mod->cache.data)
+   {
+      Hunk_FreeToLowMark(start);
       return;
+   }
 
    memcpy((byte *)mod->cache.data - pad, container, total);
 

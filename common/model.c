@@ -2539,6 +2539,7 @@ void *Mod_Extradata(model_t *mod)
 
    Mod_LoadModel(mod, true);
 
+   /* (NULL then: its callers leave the model out) */
    if (!mod->cache.data)
       Sys_Error("%s: caching failed", __func__);
    return mod->cache.data;

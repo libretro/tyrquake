@@ -4,8 +4,9 @@
 #
 #   sh tools/ci_render.sh <core> <dir holding id1/pak0.pak>
 #
-# CORE_SMALLHEAP=<core built with -DSND_SMALL_HEAP> has its sound compared
-# with the core's.
+# CORE_SMALLHEAP=<core built with -DHW_DOL -DHUNK_TEST_MB=8, GameCube's
+# heap and what goes with it> has its sound compared with the core's and
+# a new game started.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0> runs the link cable
 # over that one as well.
 #
@@ -124,9 +125,24 @@ CFG='volume 0.2\nplaydemo demo3\n'
 run "sound, no steps in the effects"    "" --frames 1500 --float-audio --expect-smooth
 CFG='playdemo demo1\n'
 
-# A core built for a small heap (-DSND_SMALL_HEAP) keeps its sounds as
-# their files have them; what it plays is what the others play.
+# A core built for a small heap keeps its sounds as their files have
+# them; what it plays is what the others play.  And a new game starts in
+# it: the server's edicts fit, and the level's sounds are heard.
 if [ -n "${CORE_SMALLHEAP:-}" ]; then
+    for map in e1m1 e1m3; do
+        rm -rf "${OUT}/save"
+        printf '%b' "map ${map}\n" > "${DATA}/id1/autoexec.cfg"
+        if env "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" --quiet \
+               --save "${OUT}/save" --frames 400 --expect-audio \
+               > "${OUT}/log" 2>&1 \
+           && ! grep -q "failed on\|out of memory\|not enough" "${OUT}/log"; then
+            echo "ok    small heap, a new game on ${map}"
+        else
+            echo "FAIL  small heap, a new game on ${map}"
+            tail -n 12 "${OUT}/log"
+            fail=1
+        fi
+    done
     for mode in "" "--float-audio"; do
         rm -f "${OUT}/a.wav" "${OUT}/b.wav"
         run "sound, small heap ${mode:-16 bit}, the reference" "" --frames 900 ${mode} \
@@ -141,6 +157,17 @@ if [ -n "${CORE_SMALLHEAP:-}" ]; then
             fail=1
         fi
     done
+fi
+
+# The heap and the cache with too little of them (see the test).
+if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \
+       -Icommon -Ilibretro-common/include -DNQ_HACK -DINLINE=inline \
+       > "${OUT}/log" 2>&1 && "${OUT}/zone_test" >> "${OUT}/log" 2>&1; then
+    echo "ok    heap and cache, out of memory"
+else
+    echo "FAIL  heap and cache, out of memory"
+    tail -n 12 "${OUT}/log"
+    fail=1
 fi
 
 kernel_test() {
