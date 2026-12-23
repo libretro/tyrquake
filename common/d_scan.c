@@ -1138,13 +1138,16 @@ D_DrawZSpans(espan_t *pspan)
        * 8*step. */
       if (count >= 8)
       {
-         __m128i v0 = _mm_setr_epi32(izi + 0*izistep, izi + 1*izistep,
-                                     izi + 2*izistep, izi + 3*izistep);
-         __m128i v1 = _mm_setr_epi32(izi + 4*izistep, izi + 5*izistep,
-                                     izi + 6*izistep, izi + 7*izistep);
-         __m128i step8 = _mm_set1_epi32(izistep * 8);
+         /* (unsigned: a span that starts at the end of the range wraps,
+          * as the vector adds below do) */
+         const unsigned zu = (unsigned)izi, zs = (unsigned)izistep;
+         __m128i v0 = _mm_setr_epi32((int)zu, (int)(zu + zs),
+                                     (int)(zu + 2u*zs), (int)(zu + 3u*zs));
+         __m128i v1 = _mm_setr_epi32((int)(zu + 4u*zs), (int)(zu + 5u*zs),
+                                     (int)(zu + 6u*zs), (int)(zu + 7u*zs));
+         __m128i step8 = _mm_set1_epi32((int)(zs * 8u));
          int batches = count >> 3;
-         izi  += izistep * 8 * batches;
+         izi   = (int)(zu + zs * 8u * (unsigned)batches);
          count &= 7;
          do {
             __m128i hi0 = _mm_srai_epi32(v0, 16);
