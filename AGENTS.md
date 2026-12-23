@@ -81,6 +81,13 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **The software renderer is the reference.** The Vulkan compute
   renderer is compared against it pixel for pixel; a threaded or GPU
   path that changes the software image is a defect.
+- **No name the Windows headers take.** `near`, `far`, `huge`, `small`,
+  `interface`, `pascal`, `cdecl` are defined away there (`int i, near;`
+  broke every Windows build), and short common words such as `top` are
+  not safe with MSVC 2005 either: name a variable for what it holds.
+  `tools/msvc_macro_check.py` fails on the first list, and a change is
+  built for Windows (MinGW, both widths) after its last edit, not
+  before it.
 - **Core options are described in a sentence or two.**
 
 ## Sound

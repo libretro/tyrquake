@@ -523,7 +523,7 @@ sndk_out16_gain(const int *l, const int *r, int n, short *out,
 #if defined(SNDK_SSE2)
     if (n >= 4) {
 	const __m128  sign = _mm_set1_ps(-0.0f), full = _mm_set1_ps(1.0f / SNDK_BUS_FULL);
-	const __m128  top  = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
+	const __m128  limit  = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
 	const __m128i back = _mm_set1_epi32(32768);
 	const __m128  step = _mm_set1_ps(dk);
 	__m128 m = _mm_setzero_ps(), kv = _mm_set1_ps(k);
@@ -537,8 +537,8 @@ sndk_out16_gain(const int *l, const int *r, int n, short *out,
 	    __m128 x = _mm_add_ps(_mm_unpacklo_ps(ak, bk), _mm_loadu_ps(dither + i * 2));
 	    __m128 y = _mm_add_ps(_mm_unpackhi_ps(ak, bk), _mm_loadu_ps(dither + i * 2 + 4));
 	    m = _mm_max_ps(m, _mm_max_ps(_mm_andnot_ps(sign, a), _mm_andnot_ps(sign, b)));
-	    x = _mm_min_ps(_mm_max_ps(x, zero), top);
-	    y = _mm_min_ps(_mm_max_ps(y, zero), top);
+	    x = _mm_min_ps(_mm_max_ps(x, zero), limit);
+	    y = _mm_min_ps(_mm_max_ps(y, zero), limit);
 	    _mm_storeu_si128((__m128i *)(out + i * 2), _mm_packs_epi32(
 			_mm_sub_epi32(_mm_cvttps_epi32(x), back),
 			_mm_sub_epi32(_mm_cvttps_epi32(y), back)));
@@ -553,7 +553,7 @@ sndk_out16_gain(const int *l, const int *r, int n, short *out,
 #elif defined(SNDK_NEON)
     if (n >= 4) {
 	const float32x4_t full = vdupq_n_f32(1.0f / SNDK_BUS_FULL);
-	const float32x4_t top  = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
+	const float32x4_t limit  = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
 	const int32x4_t   back = vdupq_n_s32(32768);
 	float32x4_t m = vdupq_n_f32(0.0f);
 	float q[4];
@@ -565,8 +565,8 @@ sndk_out16_gain(const int *l, const int *r, int n, short *out,
 	    float32x4_t x = vaddq_f32(z.val[0], vld1q_f32(dither + i * 2));
 	    float32x4_t y = vaddq_f32(z.val[1], vld1q_f32(dither + i * 2 + 4));
 	    m = vmaxq_f32(m, vmaxq_f32(vabsq_f32(a), vabsq_f32(b)));
-	    x = vminq_f32(vbslq_f32(vcgtq_f32(x, zero), x, zero), top);
-	    y = vminq_f32(vbslq_f32(vcgtq_f32(y, zero), y, zero), top);
+	    x = vminq_f32(vbslq_f32(vcgtq_f32(x, zero), x, zero), limit);
+	    y = vminq_f32(vbslq_f32(vcgtq_f32(y, zero), y, zero), limit);
 	    vst1q_s16(out + i * 2, vcombine_s16(
 			vmovn_s32(vsubq_s32(vcvtq_s32_f32(x), back)),
 			vmovn_s32(vsubq_s32(vcvtq_s32_f32(y), back))));
@@ -881,7 +881,7 @@ sndk_f_to_s16(const float *in, short *out, int n, const float *dither)
     int i = 0;
 #if defined(SNDK_SSE2)
     const __m128  scale = _mm_set1_ps(32768.0f);
-    const __m128  top   = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
+    const __m128  limit   = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
     const __m128i back  = _mm_set1_epi32(32768);
     for (; i + 8 <= n; i += 8) {
 	__m128 v0 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i), scale),
@@ -889,22 +889,22 @@ sndk_f_to_s16(const float *in, short *out, int n, const float *dither)
 	__m128 v1 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i + 4), scale),
 			       _mm_loadu_ps(dither + i + 4));
 	/* (max first: it gives its second operand for a NaN) */
-	v0 = _mm_min_ps(_mm_max_ps(v0, zero), top);
-	v1 = _mm_min_ps(_mm_max_ps(v1, zero), top);
+	v0 = _mm_min_ps(_mm_max_ps(v0, zero), limit);
+	v1 = _mm_min_ps(_mm_max_ps(v1, zero), limit);
 	_mm_storeu_si128((__m128i *)(out + i), _mm_packs_epi32(
 		    _mm_sub_epi32(_mm_cvttps_epi32(v0), back),
 		    _mm_sub_epi32(_mm_cvttps_epi32(v1), back)));
     }
 #elif defined(SNDK_NEON)
     const float32x4_t scale = vdupq_n_f32(32768.0f);
-    const float32x4_t top   = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
+    const float32x4_t limit   = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
     const int32x4_t   back  = vdupq_n_s32(32768);
     for (; i + 8 <= n; i += 8) {
 	float32x4_t v0 = vaddq_f32(vmulq_f32(vld1q_f32(in + i), scale), vld1q_f32(dither + i));
 	float32x4_t v1 = vaddq_f32(vmulq_f32(vld1q_f32(in + i + 4), scale), vld1q_f32(dither + i + 4));
 	/* (a NaN compares false and takes zero) */
-	v0 = vminq_f32(vbslq_f32(vcgtq_f32(v0, zero), v0, zero), top);
-	v1 = vminq_f32(vbslq_f32(vcgtq_f32(v1, zero), v1, zero), top);
+	v0 = vminq_f32(vbslq_f32(vcgtq_f32(v0, zero), v0, zero), limit);
+	v1 = vminq_f32(vbslq_f32(vcgtq_f32(v1, zero), v1, zero), limit);
 	vst1q_s16(out + i, vcombine_s16(
 		    vmovn_s32(vsubq_s32(vcvtq_s32_f32(v0), back)),
 		    vmovn_s32(vsubq_s32(vcvtq_s32_f32(v1), back))));

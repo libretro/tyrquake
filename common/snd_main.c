@@ -688,7 +688,7 @@ Places the listener and works out what every voice's gains should be.
 void
 S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 {
-    int i, j, k, top, near;
+    int i, j, k, dyn_end, reach;
     channel_t *ch;
     channel_t *combine;
 
@@ -710,13 +710,13 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	    S_Heard(ch);
 
     /* update spatialization for dynamic sounds, as far as there are any */
-    top = NUM_AMBIENTS;
+    dyn_end = NUM_AMBIENTS;
     ch  = channels + NUM_AMBIENTS;
     for (i = NUM_AMBIENTS; i < snd_dyn_top; i++, ch++) {
 	const sfx_t *s = ch->sfx;
 	if (!s)
 	    continue;
-	top = i + 1;
+	dyn_end = i + 1;
 	SND_Spatialize(ch);
 	if (ch->leftvol != 0.0f || ch->rightvol != 0.0f || (ch->gain_l | ch->gain_r))
 	    S_Heard(ch);
@@ -727,31 +727,31 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	     * once is over when it would have been. */
 	    ch->sfx = NULL;
     }
-    snd_dyn_top = top;
+    snd_dyn_top = dyn_end;
 
     /* and for static sounds.  Most of a level's are out of range at any
      * moment, and which are is not to be guessed: they are told apart
      * first, with no branch taken on it, and only those in range (or
      * with something left to fade out) are gone through. */
-    near = 0;
+    reach = 0;
     if (cl.viewentity) {
 	const float lx = listener_origin[0], ly = listener_origin[1], lz = listener_origin[2];
 	for (i = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; i < total_channels; i++) {
 	    const float *c = snd_cull[i];
 	    const float dx = c[0] - lx, dy = c[1] - ly, dz = c[2] - lz;
-	    snd_near[near] = (unsigned short)i;
-	    near += (dx * dx + dy * dy + dz * dz < c[3]) | snd_live[i];
+	    snd_near[reach] = (unsigned short)i;
+	    reach += (dx * dx + dy * dy + dz * dz < c[3]) | snd_live[i];
 	}
     } else {
 	/* (no view entity yet: SND_Spatialize has every one at full
 	 * volume, so every one is gone through) */
 	for (i = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; i < total_channels; i++) {
-	    snd_near[near++] = (unsigned short)i;
+	    snd_near[reach++] = (unsigned short)i;
 	    snd_live[i]      = 1;
 	}
     }
     combine = NULL;
-    for (k = 0; k < near; k++) {
+    for (k = 0; k < reach; k++) {
 	i  = snd_near[k];
 	ch = channels + i;
 	if (cl.viewentity) {
@@ -875,7 +875,7 @@ static qboolean
 S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
 	     int frames, int gl, int gr, float *bound)
 {
-    int al, ar, dl = 0, dr = 0, v, top;
+    int al, ar, dl = 0, dr = 0, v, loudest;
     qboolean ramp;
 
     if (ch->fresh) {
@@ -891,17 +891,17 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
     ramp = ch->gain_l != gl || ch->gain_r != gr;
     al   = ch->gain_l << 16;
     ar   = ch->gain_r << 16;
-    top  = gl > gr ? gl : gr;
+    loudest  = gl > gr ? gl : gr;
     if (ramp) {
 	/* (in as many steps as the frame has runs of SNDK_RAMP samples;
 	 * the first run is at the gain it had) */
 	const int steps = (frames + SNDK_RAMP - 1) / SNDK_RAMP;
 	dl = (gl - ch->gain_l) * 65536 / steps;
 	dr = (gr - ch->gain_r) * 65536 / steps;
-	if (ch->gain_l > top) top = ch->gain_l;
-	if (ch->gain_r > top) top = ch->gain_r;
+	if (ch->gain_l > loudest) loudest = ch->gain_l;
+	if (ch->gain_r > loudest) loudest = ch->gain_r;
     }
-    *bound += (float)(s->peak * top);
+    *bound += (float)(s->peak * loudest);
 
     while (frames > 0) {
 	int n = s->length - ch->pos, m;

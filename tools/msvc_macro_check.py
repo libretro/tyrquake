@@ -2,12 +2,18 @@
 """A macro parameter must not be spelled like the tail of a number in the
 macro's own body: MSVC 2005 and 2010 replace it there too (parameter f
 and the constant 1.0f gave "bad suffix on number").  Lists every such
-macro under the directories given and fails if there is one."""
+macro under the directories given and fails if there is one.
+
+A variable, parameter or field must not be named near, far, huge, small,
+interface, pascal or cdecl either: the Windows headers and those
+compilers define them away, and the declaration no longer parses
+("int i, near;" broke every Windows build).  Listed and failed the same."""
 import re, sys, os
 
 define = re.compile(r'^[ \t]*#[ \t]*define[ \t]+(\w+)\(([^)]*)\)(.*)$')
 number = re.compile(r'(?<![\w.])\.?\d(?:[eEpP][+-]|[\w.])*')
 bad = 0
+taken = re.compile(r'^[^#\n]*?\b(?:int|unsigned|short|long|char|float|double|size_t|qboolean|vec_t|vec3_t|byte|\w+_t|struct \w+|\w+ \*)[ \t*]+(?:[\w \t*\[\]=.+-]*,[ \t*]*)*(near|far|huge|small|interface|pascal|cdecl)\b[ \t]*(?:[,;=)\[])')
 for top in sys.argv[1:]:
     for d, _, names in os.walk(top):
         for name in names:
@@ -15,6 +21,15 @@ for top in sys.argv[1:]:
                 continue
             path = os.path.join(d, name)
             lines = open(path, encoding='latin-1').read().split('\n')
+            if name.endswith('.c') or name.endswith('.h'):
+                depth = 0
+                for ln, text in enumerate(lines):
+                    code = re.sub(r'/\*.*?\*/', ' ', text)
+                    code = re.sub(r'"(?:\\.|[^"\\])*"', '""', code)
+                    t = taken.match(code)
+                    if t and '/*' not in code and not code.lstrip().startswith('*'):
+                        print('%s:%d: "%s" is taken by the Windows headers' % (path, ln + 1, t.group(1)))
+                        bad += 1
             i = 0
             while i < len(lines):
                 m = define.match(lines[i])
