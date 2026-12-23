@@ -172,7 +172,7 @@ fi
 link_case() {
     label="$1"; shift
     if "${OUT}/linktest" "${LINK_CORE}" "${OUT}/link/host/id1/pak0.pak" \
-           "${OUT}/link/join/id1/pak0.pak" --frames 400 --expect-game "$@" \
+           "${OUT}/link/join/id1/pak0.pak" ${LINK_MORE:-} --frames 400 --expect-game "$@" \
            > "${OUT}/log" 2>&1; then
         echo "ok    ${label}"
     else
@@ -209,6 +209,19 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
         --replug 380 --frames 640
     printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
         > "${OUT}/link/join/id1/autoexec.cfg"
+    # Three consoles on the cable, two of them joining the first; and the
+    # first one's end of the cable pulled, which ends the game for all.
+    mkdir -p "${OUT}/link/third/id1"
+    ln -s "${PAK}" "${OUT}/link/third/id1/pak0.pak"
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 4\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    printf '%b' "${W10}name third\nw10;w10;w10;w10;w10;w10;w10;w10;w10\nconnect link\n" \
+        > "${OUT}/link/third/id1/autoexec.cfg"
+    LINK_MORE="${OUT}/link/third/id1/pak0.pak"
+    link_case "link cable, three consoles" --frames 500
+    link_case "link cable, three consoles, the host's end pulled" --unplug 350 \
+        --replug 420 --frames 600 --expect-quiet
+    LINK_MORE=""
     # The same over a core built for a platform without sockets
     # (make HAVE_NETWORKING=0), where the cable is the only way out.
     if [ -n "${CORE_NOSOCK:-}" ]; then

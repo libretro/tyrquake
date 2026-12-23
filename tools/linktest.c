@@ -1,19 +1,21 @@
-/* linktest - two instances of the core on one link cable.
+/* linktest - two to four instances of the core on one link cable.
  *
  * The frontend's side of RETRO_ENVIRONMENT_GET_LINK_INTERFACE is
- * libretro-common's link bus, the one RetroArch hosts.  Console 0 and
- * console 1 are the same core loaded twice, each from its own content
- * directory (so each has an autoexec.cfg of its own), joined by a cable
- * and run frame about.
+ * libretro-common's link bus, the one RetroArch hosts.  The consoles are
+ * the same core loaded once each, each from its own content directory
+ * (so each has an autoexec.cfg of its own), all on one cable and run
+ * frame about.  Console 0 is the first content file named, and so on.
  *
  *   linktest tyrquake_libretro.so host/id1/pak0.pak join/id1/pak0.pak \
+ *            [third/id1/pak0.pak [fourth/id1/pak0.pak]] \
  *            [--frames N] [--expect-game] [--dump PREFIX] [--pad C:FRAME:ID]...
  *            [--unplug FRAME] [--replug FRAME] [--expect-quiet]
  *            [--verbose] [--trace]
  *
- * --expect-game fails the run unless, over its last second, both consoles
- * sent unreliable game datagrams to each other: the host sends those only
- * to a client it has spawned, and a client only once it is in the game.
+ * --expect-game fails the run unless, over its last second, every console
+ * sent unreliable game datagrams: the host sends those only to a client
+ * it has spawned (and must have sent each of them its share), and a
+ * client only once it is in the game.
  * Every run fails if an advance after the first frame's has to wait for
  * the peer (the core would stand still in retro_run), and on any breach
  * the bus counts.
@@ -26,7 +28,8 @@
  * --dump writes each console's last frame as PREFIX0.ppm and PREFIX1.ppm.
  * --pad presses joypad button ID on console C for two frames from FRAME,
  * to walk the built-in menu.  --rate C:FPS sets console C's frame rate
- * option; the consoles are kept level in emulated time.
+ * option; the consoles are kept level in emulated time.  --unplug and
+ * --replug move console 0's end of the cable.
  *
  * Build:
  *   cc -O1 -o linktest tools/linktest.c libretro-common/link/link_bus.c \
@@ -43,7 +46,8 @@
 #include <libretro.h>
 #include <link/link_bus.h>
 
-#define CONSOLES 2
+#define CONSOLES 4   /* at most */
+static unsigned nc = 2;
 #define MAX_PADS 64
 
 struct core
@@ -77,7 +81,7 @@ static int num_pads;
 static unsigned parked;
 /* Each console's frame rate and where it stands in emulated time, in
  * 1/14400 s */
-static unsigned fps[CONSOLES] = { 60, 60 };
+static unsigned fps[CONSOLES] = { 60, 60, 60, 60 };
 static char rate_text[CONSOLES][16];
 static unsigned long long now[CONSOLES];
 static unsigned long frames_run[CONSOLES];
@@ -121,34 +125,41 @@ static void park(unsigned c, struct retro_link_wait *const *w, unsigned n)
    state[c] = AT_EDGE;
 }
 
-/* Runs the consoles until console 0 has made one more frame and console
- * 1 is level with it in emulated time.  False if neither can move. */
+/* Runs the consoles until console 0 has made one more frame and the
+ * others are level with it in emulated time.  False if none can move. */
 static bool step(void)
 {
    unsigned long target = frames_run[0] + 1;
    for (;;)
    {
-      int c, pick = -1;
-      bool done = frames_run[0] >= target && now[1] >= now[0]
-         && state[0] == AT_EDGE && state[1] == AT_EDGE;
+      unsigned c;
+      int pick = -1, behind = -1;
+      bool done = frames_run[0] >= target, stuck = false;
+      for (c = 0; c < nc; c++)
+      {
+         if (state[c] != AT_EDGE || now[c] < now[0])
+            done = false;
+         if (state[c] == BLOCKED)
+         {
+            if (pick < 0 && link_bus_grantable(bus, c, blocked_w[c], blocked_n[c]))
+               pick = (int)c;
+            else
+               stuck = true;
+         }
+         else if (behind < 0 || now[c] < now[behind])
+            behind = (int)c;
+      }
       if (done)
          return true;
-      for (c = 0; c < CONSOLES && pick < 0; c++)
-         if (state[c] == BLOCKED
-               && link_bus_grantable(bus, (unsigned)c, blocked_w[c], blocked_n[c]))
-            pick = c;
-      if (pick < 0)
-      {
-         /* a console at its edge starts a frame: the one behind, or the
-          * one the other is waiting for */
-         if (state[0] == AT_EDGE && (frames_run[0] < target || state[1] == BLOCKED)
-               && (state[1] == BLOCKED || now[0] <= now[1]))
-            pick = 0;
-         else if (state[1] == AT_EDGE)
-            pick = 1;
-         else if (state[0] == AT_EDGE)
-            pick = 0;
-      }
+      /* Otherwise the console at its edge that is furthest behind starts
+       * a frame: because it is behind, or it is console 0 with a frame
+       * still to make, or another waits for somebody to move. */
+      if (pick < 0 && behind >= 0
+            && (stuck || now[behind] < now[0]
+               || (behind == 0 && frames_run[0] < target)))
+         pick = behind;
+      if (pick < 0 && state[0] == AT_EDGE && frames_run[0] < target)
+         pick = 0;
       if (pick < 0)
          return false;
       swapcontext(&sched_ctx, &console_ctx[pick]);
@@ -218,6 +229,10 @@ static void link_fill##C(struct retro_link_interface *i) \
 }
 LINK_ENTRIES(0)
 LINK_ENTRIES(1)
+LINK_ENTRIES(2)
+LINK_ENTRIES(3)
+static void (*const link_fill[CONSOLES])(struct retro_link_interface *) =
+   { link_fill0, link_fill1, link_fill2, link_fill3 };
 
 static bool env_common(unsigned c, unsigned cmd, void *data)
 {
@@ -251,10 +266,7 @@ static bool env_common(unsigned c, unsigned cmd, void *data)
          struct retro_link_interface *i = (struct retro_link_interface *)data;
          if (!i || !i->interface_version)
             return false;
-         if (c == 0)
-            link_fill0(i);
-         else
-            link_fill1(i);
+         link_fill[c](i);
          return true;
       }
    }
@@ -301,6 +313,11 @@ static void RETRO_CALLCONV video##C(const void *d, unsigned w, unsigned h, size_
 static int16_t RETRO_CALLCONV input##C(unsigned p, unsigned d, unsigned i, unsigned id) { return input_common(C, p, d, i, id); }
 CORE_ENTRIES(0)
 CORE_ENTRIES(1)
+CORE_ENTRIES(2)
+CORE_ENTRIES(3)
+static const retro_environment_t envs[CONSOLES]     = { env0, env1, env2, env3 };
+static const retro_video_refresh_t videos[CONSOLES] = { video0, video1, video2, video3 };
+static const retro_input_state_t inputs[CONSOLES]   = { input0, input1, input2, input3 };
 
 static void *sym(struct core *k, const char *name)
 {
@@ -313,8 +330,8 @@ static void *sym(struct core *k, const char *name)
    return p;
 }
 
-/* The same file opened twice is one instance: the second console loads
- * a copy. */
+/* The same file opened twice is one instance: every console after the
+ * first loads a copy. */
 static int core_open(struct core *k, const char *path, int copy)
 {
    char tmp[1024];
@@ -323,7 +340,8 @@ static int core_open(struct core *k, const char *path, int copy)
       FILE *in, *out;
       char buf[65536];
       size_t n;
-      snprintf(tmp, sizeof(tmp), "/tmp/linktest_%ld.so", (long)getpid());
+      /* (a name of its own: the loader knows a library by its path) */
+      snprintf(tmp, sizeof(tmp), "/tmp/linktest_%ld_%d.so", (long)getpid(), copy);
       in  = fopen(path, "rb");
       out = fopen(tmp, "wb");
       if (!in || !out)
@@ -394,13 +412,15 @@ int main(int argc, char **argv)
 
    if (argc < 4)
    {
-      fprintf(stderr, "usage: linktest core.so host/id1/pak0.pak join/id1/pak0.pak "
+      fprintf(stderr, "usage: linktest core.so host/id1/pak0.pak join/id1/pak0.pak [third [fourth]] "
             "[--frames N] [--expect-game] [--unplug FRAME] [--replug FRAME] [--expect-quiet] [--dump PREFIX] [--pad C:FRAME:ID] [--rate C:FPS] [--verbose] [--trace]\n");
       return 2;
    }
    paks[0] = argv[2];
    paks[1] = argv[3];
-   for (i = 4; i < argc; i++)
+   for (i = 4; i < argc && nc < CONSOLES && strncmp(argv[i], "--", 2); i++)
+      paks[nc++] = argv[i];
+   for (; i < argc; i++)
    {
       if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--expect-game")) expect_game = 1;
@@ -428,29 +448,32 @@ int main(int argc, char **argv)
       }
    }
 
-   rates_differ = fps[0] != fps[1];
-   bus = link_bus_new(CONSOLES);
+   rates_differ = 0;
+   for (c = 1; c < nc; c++)
+      if (fps[c] != fps[0])
+         rates_differ = 1;
+   bus = link_bus_new(nc);
    if (!bus)
       return 2;
    link_bus_set_journal(bus, true);
 
-   for (c = 0; c < CONSOLES; c++)
+   for (c = 0; c < nc; c++)
    {
       struct core *k = &cores[c];
       struct retro_game_info gi;
       char *slash;
-      if (!core_open(k, argv[1], c != 0))
+      if (!core_open(k, argv[1], (int)c))
          return 2;
       snprintf(k->dir, sizeof(k->dir), "%s", paks[c]);
       slash = strrchr(k->dir, '/');
       if (slash)
          *slash = 0;
-      k->set_environment(c ? env1 : env0);
-      k->set_video_refresh(c ? video1 : video0);
+      k->set_environment(envs[c]);
+      k->set_video_refresh(videos[c]);
       k->set_audio_sample(audio_sample);
       k->set_audio_sample_batch(audio_batch);
       k->set_input_poll(input_poll);
-      k->set_input_state(c ? input1 : input0);
+      k->set_input_state(inputs[c]);
       k->init();
       memset(&gi, 0, sizeof(gi));
       gi.path = paks[c];
@@ -461,13 +484,14 @@ int main(int argc, char **argv)
       }
       k->get_system_av_info(&av);
    }
-   if (!link_bus_cable(bus, 0, 0, 1, 0))
-   {
-      fprintf(stderr, "the consoles' ports do not join: no link port attached?\n");
-      return 3;
-   }
+   for (c = 1; c < nc; c++)
+      if (!link_bus_cable(bus, 0, 0, c, 0))
+      {
+         fprintf(stderr, "the consoles' ports do not join: no link port attached?\n");
+         return 3;
+      }
 
-   for (c = 0; c < CONSOLES; c++)
+   for (c = 0; c < nc; c++)
    {
       getcontext(&console_ctx[c]);
       console_ctx[c].uc_stack.ss_sp   = malloc(STACK_SIZE);
@@ -500,7 +524,9 @@ int main(int argc, char **argv)
       e = link_bus_journal_view(bus, &n);
       for (j = 0; e && j < n; j++)
       {
-         sent[e[j].from_console & 1]++;
+         if (e[j].from_console >= nc)
+            continue;
+         sent[e[j].from_console]++;
          if (trace)
             printf("frame %d: %u -> %u, %u bytes, stamp %llu: %02x%02x %02x%02x %02x%02x%02x%02x\n",
                   frame_no, e[j].from_console, e[j].to_console, (unsigned)e[j].len,
@@ -511,7 +537,7 @@ int main(int argc, char **argv)
           * 0x0010 in the flags is an unreliable datagram */
          if (frame_no >= frames - 60 && e[j].len >= 8
                && e[j].head[4] == 0x00 && e[j].head[5] == 0x10)
-            game[e[j].from_console & 1]++;
+            game[e[j].from_console]++;
       }
       link_bus_journal_reset(bus);
       if (frame_no == unplug && !link_bus_uncable(bus, 0, 0))
@@ -527,15 +553,16 @@ int main(int argc, char **argv)
    }
 
    link_bus_get_counts(bus, &counts);
-   printf("frames %d, messages host %lu join %lu, game datagrams in the last second host %lu join %lu, "
-         "advances that waited for the peer %u\n",
-         frames, sent[0], sent[1], game[0], game[1], parked);
+   printf("frames %d, advances that waited for a peer %u;", frames, parked);
+   for (c = 0; c < nc; c++)
+      printf(" console %u sent %lu, %lu of the game in the last second%s", c, sent[c],
+            game[c], c + 1 < nc ? ";" : "\n");
    if (would_block)
       rc = 4;
    /* The first frame waits for the peer to say where it stands; after
     * that this core's promise is a frame ahead and, between consoles of
     * one frame rate, none does. */
-   if (parked > 1 && !rates_differ)
+   if (parked > nc - 1 && !rates_differ)
    {
       fprintf(stderr, "%u advances had to wait for the peer\n", parked);
       rc = 4;
@@ -553,23 +580,28 @@ int main(int argc, char **argv)
             (unsigned long long)counts.request_past_frame_end);
       rc = 5;
    }
-   if (expect_game && (game[0] < 30 || game[1] < 30))
-   {
-      fprintf(stderr, "no game between the consoles\n");
-      if (!rc)
-         rc = 6;
-   }
-   if (expect_quiet && (game[0] || game[1]))
+   for (c = 0; expect_game && c < nc; c++)
+      /* (the host sends every client its share) */
+      if (game[c] < 30 * (c ? 1 : nc - 1))
+      {
+         fprintf(stderr, "console %u is not in a game with the others\n", c);
+         if (!rc)
+            rc = 6;
+         break;
+      }
+   for (c = 0, i = 0; c < nc; c++)
+      i |= game[c] != 0;
+   if (expect_quiet && i)
    {
       fprintf(stderr, "a game went on over the cable\n");
       if (!rc)
          rc = 6;
    }
    if (dump_prefix)
-      for (c = 0; c < CONSOLES; c++)
+      for (c = 0; c < nc; c++)
          dump(&cores[c], dump_prefix, c);
 
-   for (c = 0; c < CONSOLES; c++)
+   for (c = 0; c < nc; c++)
    {
       cores[c].unload_game();
       link_bus_console_gone(bus, c);
