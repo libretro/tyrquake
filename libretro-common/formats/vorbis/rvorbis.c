@@ -1352,7 +1352,7 @@ static int codebook_decode_scalar_raw(vorb *f, Codebook *c)
       len = c->codeword_lengths[x];
       if (f->valid_bits >= len)
       {
-         f->acc >>= len;
+         f->acc = (f->acc >> (len - 1)) >> 1;   /* len can be 32 */
          f->valid_bits -= len;
          return x;
       }
@@ -1367,11 +1367,12 @@ static int codebook_decode_scalar_raw(vorb *f, Codebook *c)
    {
       if (c->codeword_lengths[i] == NO_CODE)
          continue;
-      if (c->codewords[i] == (f->acc & ((1 << c->codeword_lengths[i])-1)))
+      if (c->codewords[i] == (f->acc & (0xFFFFFFFFu >> (32 - c->codeword_lengths[i]))))
       {
          if (f->valid_bits >= c->codeword_lengths[i])
          {
-            f->acc >>= c->codeword_lengths[i];
+            /* in two steps: a code can be all 32 bits */
+            f->acc = (f->acc >> (c->codeword_lengths[i] - 1)) >> 1;
             f->valid_bits -= c->codeword_lengths[i];
             return i;
          }
@@ -4794,6 +4795,11 @@ static int start_decoder_setup(vorb *f)
          c->minimum_value = float32_unpack(get_bits(f, 32));
          c->minimum_q = 0;
          c->delta_value = float32_unpack(get_bits(f, 32));
+         /* No encoder comes near this. Past it the sums over a book's
+          * dimensions, the residue's passes and the transform could
+          * leave float's range, and infinities that meet make NaNs. */
+         if (!(fabs(c->minimum_value) <= 1e15 && fabs(c->delta_value) <= 1e15))
+            return error(f, RVORBIS_invalid_setup);
          c->minimum_q = rvq_coef_q20(c->minimum_value);
          c->value_bits = get_bits(f, 4)+1;
          c->sequence_p = get_bits(f,1);
@@ -5919,13 +5925,54 @@ static int rvorbis_drain_float(rvorbis *f, int channels, float **pbuffer,
       k = frames;
    if (k <= 0)
       return 0;
-   for (j=0; j < k; ++j)
+   if (z == 2 && channels == 2)
    {
-      for (i=0; i < z; ++i)
-         *buffer++ = f->channel_buffers[i][f->channel_buffer_start+j];
-      for (   ; i < channels; ++i)
-         *buffer++ = 0;
+      /* Two channels into two, which is nearly every stream: the pair
+       * loop, four frames a step where there are vectors. */
+      const float *l = f->channel_buffers[0] + f->channel_buffer_start;
+      const float *r = f->channel_buffers[1] + f->channel_buffer_start;
+      j = 0;
+#if RVORBIS_HAVE_SSE
+      for (; j + 4 <= k; j += 4)
+      {
+         const __m128 a = _mm_loadu_ps(l + j);
+         const __m128 b = _mm_loadu_ps(r + j);
+         _mm_storeu_ps(buffer + j * 2,     _mm_unpacklo_ps(a, b));
+         _mm_storeu_ps(buffer + j * 2 + 4, _mm_unpackhi_ps(a, b));
+      }
+#elif RVORBIS_HAVE_NEON
+      for (; j + 4 <= k; j += 4)
+      {
+         float32x4x2_t o;
+         o.val[0] = vld1q_f32(l + j);
+         o.val[1] = vld1q_f32(r + j);
+         vst2q_f32(buffer + j * 2, o);
+      }
+#endif
+      for (; j < k; ++j)
+      {
+         buffer[j * 2]     = l[j];
+         buffer[j * 2 + 1] = r[j];
+      }
    }
+   else
+   {
+      /* A channel at a time, each from its own buffer in order */
+      for (i = 0; i < z; ++i)
+      {
+         const float *src = f->channel_buffers[i] + f->channel_buffer_start;
+         float       *dst = buffer + i;
+         for (j = 0; j < k; ++j, dst += channels)
+            *dst = src[j];
+      }
+      for (; i < channels; ++i)
+      {
+         float *dst = buffer + i;
+         for (j = 0; j < k; ++j, dst += channels)
+            *dst = 0;
+      }
+   }
+   buffer                  += (size_t)k * channels;
    f->channel_buffer_start += k;
    *pbuffer = buffer;
    return k;
