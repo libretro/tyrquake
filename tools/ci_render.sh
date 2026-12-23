@@ -143,6 +143,30 @@ if [ -n "${CORE_SMALLHEAP:-}" ]; then
             fail=1
         fi
     done
+    # With less than the level needs (the test build takes its heap's
+    # size from TYRQUAKE_HUNK_MB) the game in progress ends and the core
+    # runs on; with less than the game needs it is refused, not crashed.
+    rm -rf "${OUT}/save"
+    printf '%b' 'map e1m3\n' > "${DATA}/id1/autoexec.cfg"
+    if env TYRQUAKE_HUNK_MB=6 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
+           --quiet --save "${OUT}/save" --frames 300 > "${OUT}/log" 2>&1 \
+       && grep -q "Hunk_Alloc: failed on" "${OUT}/log"; then
+        echo "ok    small heap, a level that does not fit ends the game only"
+    else
+        echo "FAIL  small heap, a level that does not fit ends the game only"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+    rm -rf "${OUT}/save"
+    env TYRQUAKE_HUNK_MB=4 "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" \
+        --quiet --save "${OUT}/save" --frames 30 > "${OUT}/log" 2>&1
+    if [ $? -eq 1 ] && grep -q "load_game failed" "${OUT}/log"; then
+        echo "ok    small heap, a game that does not fit is refused"
+    else
+        echo "FAIL  small heap, a game that does not fit is refused"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
     for mode in "" "--float-audio"; do
         rm -f "${OUT}/a.wav" "${OUT}/b.wav"
         run "sound, small heap ${mode:-16 bit}, the reference" "" --frames 900 ${mode} \

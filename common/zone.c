@@ -225,6 +225,11 @@ static void *Z_TagMalloc(int size, int tag)
     * Scan through the block list looking for the first free block of
     * sufficient size
     */
+   /* (asked of before Memory_Init, when a game that could not start is
+    * shut down again) */
+   if (!mainzone)
+      return NULL;
+
    size += sizeof(memblock_t);	/* account for size of block header */
    size += 4;			/* space for memory trash tester */
    size = (size + 7) & ~7;	/* align to 8-byte boundary */
@@ -288,7 +293,10 @@ void * Z_Malloc(int size)
 {
    void *buf = Z_TagMalloc(size, 1);
    if (!buf)
+   {
       Sys_Error("%s: failed on allocation of %i bytes", __func__, size);
+      return NULL;
+   }
    memset(buf, 0, size);
 
    return buf;
@@ -423,6 +431,13 @@ int Hunk_PointerInHunk(const void *p)
    return 1;
 }
 
+static void (*hunk_fail_cb)(int size);
+
+void Hunk_SetFailHandler(void (*fn)(int size))
+{
+   hunk_fail_cb = fn;
+}
+
 /*
  * ===================
  * Hunk_Alloc
@@ -446,10 +461,13 @@ void *Hunk_Alloc(int size)
 
    size = sizeof(hunk_t) + ((size + 15) & ~15);
 
-   /* (said and refused: what follows would write past the heap) */
+   /* (said and refused: what follows would write past the heap.  The
+    * handler may not come back: see Host_OutOfMemory.) */
    if (hunk_size - hunk_low_used - hunk_high_used < size)
    {
       Sys_Error ("%s: failed on %i bytes", __func__, size);
+      if (hunk_fail_cb)
+         hunk_fail_cb(size);
       return NULL;
    }
 

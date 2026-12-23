@@ -32,6 +32,8 @@ const char *Cmd_Argv(int arg) { (void)arg; return ""; }
 #define GUARD 4096
 
 static int failures;
+static int fail_calls, fail_size;
+static void on_fail(int size) { fail_calls++; fail_size = size; }
 #define CHECK(c) do { if (!(c)) { \
    fprintf(stderr, "FAIL %d: %s\n", __LINE__, #c); failures++; } } while (0)
 
@@ -54,6 +56,9 @@ int main(void)
    static cache_user_t item[64], big;
    int i, kept = 0, mark;
    void *p;
+
+   /* Before there is a heap, the zone has nothing to give */
+   CHECK(Z_Malloc(64) == NULL);
 
    mem = (unsigned char *)malloc(HEAP + GUARD * 2);
    if (!mem)
@@ -102,9 +107,13 @@ int main(void)
    Cache_Free(&big);
 
    /* The heap itself: more than it has is NULL and moves nothing */
+   Hunk_SetFailHandler(on_fail);
    p = Hunk_Alloc(HEAP * 2);
    CHECK(p == NULL);
    CHECK(Hunk_LowMark() == mark);
+   /* (and whoever asked to be told was, once) */
+   CHECK(fail_calls == 1 && fail_size >= HEAP * 2);
+   Hunk_SetFailHandler(NULL);
    p = Hunk_Alloc(HEAP);
    CHECK(p == NULL);
    CHECK(Hunk_LowMark() == mark);

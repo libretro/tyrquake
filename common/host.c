@@ -76,6 +76,13 @@ int minimum_memory;
 client_t *host_client;		/* current client */
 
 static jmp_buf host_abort;
+/* Whether the function that set it is still running: only then is
+ * there anywhere to go back to. */
+static int host_abort_live;
+static qboolean host_in_error;
+/* Set once there is a heap: a game refused before that (too little
+ * memory) has nothing to shut down. */
+static qboolean host_memory_up;
 
 byte *host_basepal;
 byte *host_colormap;
@@ -143,11 +150,10 @@ Host_Error(const char *error, ...)
 {
     va_list argptr;
     char string[MAX_PRINTMSG];
-    static qboolean inerror = false;
 
-    if (inerror)
+    if (host_in_error)
 	Sys_Error("%s: recursively entered", __func__);
-    inerror = true;
+    host_in_error = true;
 
     SCR_EndLoadingPlaque();	/* reenable screen updates */
 
@@ -165,9 +171,26 @@ Host_Error(const char *error, ...)
     CL_Disconnect();
     cls.demonum = -1;
 
-    inerror = false;
+    host_in_error = false;
 
     longjmp(host_abort, 1);
+}
+
+/*
+================
+Host_OutOfMemory
+
+The heap's answer to a request it cannot meet (Hunk_SetFailHandler).
+With a frame or a command running, that ends the game in progress and
+the console says why; whoever asked never sees the NULL.  With none,
+the NULL goes back to them.
+================
+*/
+static void
+Host_OutOfMemory(int size)
+{
+    if (host_abort_live && !host_in_error)
+	Host_Error("Not enough memory: %i bytes more were asked for", size);
 }
 
 /*
@@ -597,7 +620,11 @@ void Host_Frame(float time)
 {
    /* something bad happened, or the server disconnected */
    if (setjmp(host_abort))
+   {
+      host_abort_live = 0;
       return;
+   }
+   host_abort_live = 1;
 
    /* keep the random time dependent */
    rand();
@@ -665,6 +692,7 @@ void Host_Frame(float time)
    CL_RunParticles();
 
    host_framecount++;
+   host_abort_live = 0;
 }
 
 
@@ -699,6 +727,8 @@ Host_Init(quakeparms_t *parms)
     com_argv = parms->argv;
 
     Memory_Init(parms->membase, parms->memsize);
+    Hunk_SetFailHandler(Host_OutOfMemory);
+    host_memory_up = true;
     Cbuf_Init();
     Cmd_Init();
     V_Init();
@@ -790,9 +820,11 @@ Host_Init(quakeparms_t *parms)
 
     /* In case exec of quake.rc fails */
     if (!setjmp(host_abort)) {
+	host_abort_live = 1;
 	Cbuf_InsertText("exec quake.rc\n");
 	Cbuf_Execute();
     }
+    host_abort_live = 0;
 
     return true;
 }
@@ -816,7 +848,7 @@ Host_Shutdown(void)
      * network resources from the previous session. */
     static qboolean isdown = false;
 
-    if (isdown)
+    if (isdown || !host_memory_up)
 	return;
     isdown = true;
 
@@ -839,5 +871,6 @@ Host_Shutdown(void)
     Cvar_Shutdown();
     COM_ShutdownFilesystem();
 
+    host_memory_up = false;
     isdown = false;
 }

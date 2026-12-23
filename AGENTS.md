@@ -155,7 +155,9 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **`Sys_Error` comes back.** It logs and returns, so the line after it
   runs: follow it with a `return` of something the caller can check.
   `Hunk_Alloc` and `Cache_Alloc` return NULL when there is not enough;
-  a caller goes without (`tools/zone_test.c`).
+  a caller goes without (`tools/zone_test.c`). With a frame or command
+  running, `Hunk_Alloc` running out ends the game in progress through
+  `Host_Error` (`Host_OutOfMemory`) and the core runs on.
 - **Small heaps are built and run.** GameCube has 8 MB. CI builds the
   core with `-DHW_DOL -DHUNK_TEST_MB=8` and starts a new game in it
   (`ci_render.sh`, `CORE_SMALLHEAP`); what is sized by a compile-time

@@ -70,9 +70,13 @@ void *Draw_PicFromWad(const char *name)
     return (qpic_t*)W_GetLumpName(name);
 }
 
-/* What stands in for a picture that could not be had: nothing of it
- * is drawn. */
-static qpic_t draw_nopic;
+/* What stands in for a picture that could not be had: a small one of
+ * the palette's first colour (with a size, which its users divide by). */
+static struct {
+    int width, height;
+    byte data[8 * 8];
+} draw_nopic_mem = { 8, 8, { 0 } };
+#define draw_nopic (*(qpic_t *)&draw_nopic_mem)
 
 /*
 ================

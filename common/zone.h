@@ -91,6 +91,8 @@ void *Z_Malloc(int size);	/* returns 0 filled memory */
 void *Z_Realloc(void *ptr, int size);
 
 void *Hunk_Alloc(int size);	/* returns 0 filled memory */
+/* Called when Hunk_Alloc has not enough, before it returns NULL */
+void Hunk_SetFailHandler(void (*fn)(int size));
 
 void *Hunk_HighAlloc(int size);
 
