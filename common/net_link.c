@@ -24,9 +24,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  * datagram driver above it, with its sequencing and its connection
  * handshake, is the one every other transport uses.
  *
- * Protocol id "quake-dgram".  A tick is one frame of the console that
- * owns the port, so the clock rate is its frame rate, which this core
- * takes at start and keeps.  A message is
+ * Protocol id "quake-dgram" (RETRO_LINK_PROTOCOL_QUAKE_DGRAM; RetroArch's
+ * libretro-common/link/PROTOCOLS.md gives the format too).  A tick is one
+ * frame of the console that owns the port, so the clock rate is its frame
+ * rate, which this core takes at start and keeps.  A message is
  *
  *   bytes 0-1  the receiving socket's port, big-endian
  *   bytes 2-3  the sending socket's port, big-endian
@@ -53,7 +54,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "libretro.h"
 
-#define LINK_PROTOCOL   "quake-dgram"
+#define LINK_PROTOCOL   RETRO_LINK_PROTOCOL_QUAKE_DGRAM
 #define LINK_MAX_PORTS  8      /* consoles on one cable */
 #define LINK_MAX_SOCKS  32
 #define LINK_MAX_INBOX  64     /* datagrams one frame can take */

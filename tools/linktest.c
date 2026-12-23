@@ -8,6 +8,7 @@
  *
  *   linktest tyrquake_libretro.so host/id1/pak0.pak join/id1/pak0.pak \
  *            [--frames N] [--expect-game] [--dump PREFIX] [--pad C:FRAME:ID]...
+ *            [--unplug FRAME] [--replug FRAME] [--expect-quiet]
  *            [--verbose] [--trace]
  *
  * --expect-game fails the run unless, over its last second, both consoles
@@ -16,6 +17,11 @@
  * Every run fails if an advance after the first frame's has to wait for
  * the peer (the core would stand still in retro_run), and on any breach
  * the bus counts.
+ *
+ * --unplug pulls the cable after frame FRAME and --replug puts it back.
+ * --expect-quiet fails the run if a game datagram went over the cable in
+ * its last second (and takes --expect-game back): a game that was cut
+ * off must not carry on by itself when the cable is back.
  *
  * --dump writes each console's last frame as PREFIX0.ppm and PREFIX1.ppm.
  * --pad presses joypad button ID on console C for two frames from FRAME,
@@ -379,7 +385,7 @@ int main(int argc, char **argv)
 {
    const char *paks[CONSOLES];
    const char *dump_prefix = NULL;
-   int frames = 600, expect_game = 0, i, rc = 0, rates_differ;
+   int frames = 600, expect_game = 0, expect_quiet = 0, unplug = -1, replug = -1, i, rc = 0, rates_differ;
    unsigned c;
    /* unreliable game datagrams from each console, counted over the tail */
    unsigned long game[CONSOLES], sent[CONSOLES];
@@ -389,7 +395,7 @@ int main(int argc, char **argv)
    if (argc < 4)
    {
       fprintf(stderr, "usage: linktest core.so host/id1/pak0.pak join/id1/pak0.pak "
-            "[--frames N] [--expect-game] [--dump PREFIX] [--pad C:FRAME:ID] [--rate C:FPS] [--verbose] [--trace]\n");
+            "[--frames N] [--expect-game] [--unplug FRAME] [--replug FRAME] [--expect-quiet] [--dump PREFIX] [--pad C:FRAME:ID] [--rate C:FPS] [--verbose] [--trace]\n");
       return 2;
    }
    paks[0] = argv[2];
@@ -398,6 +404,9 @@ int main(int argc, char **argv)
    {
       if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--expect-game")) expect_game = 1;
+      else if (!strcmp(argv[i], "--expect-quiet")) { expect_quiet = 1; expect_game = 0; }
+      else if (!strcmp(argv[i], "--unplug") && i + 1 < argc) unplug = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--replug") && i + 1 < argc) replug = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--verbose")) quiet = 0;
       else if (!strcmp(argv[i], "--trace")) trace = 1;
       else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_prefix = argv[++i];
@@ -505,6 +514,16 @@ int main(int argc, char **argv)
             game[e[j].from_console & 1]++;
       }
       link_bus_journal_reset(bus);
+      if (frame_no == unplug && !link_bus_uncable(bus, 0, 0))
+      {
+         fprintf(stderr, "frame %d: the cable would not come out\n", frame_no);
+         rc = 3;
+      }
+      if (frame_no == replug && !link_bus_cable(bus, 0, 0, 1, 0))
+      {
+         fprintf(stderr, "frame %d: the cable would not go back in\n", frame_no);
+         rc = 3;
+      }
    }
 
    link_bus_get_counts(bus, &counts);
@@ -537,6 +556,12 @@ int main(int argc, char **argv)
    if (expect_game && (game[0] < 30 || game[1] < 30))
    {
       fprintf(stderr, "no game between the consoles\n");
+      if (!rc)
+         rc = 6;
+   }
+   if (expect_quiet && (game[0] || game[1]))
+   {
+      fprintf(stderr, "a game went on over the cable\n");
       if (!rc)
          rc = 6;
    }

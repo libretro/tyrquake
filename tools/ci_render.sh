@@ -197,6 +197,18 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
     link_case "link cable, host and join"
     link_case "link cable, 60 against 120 frames a second" --rate 1:120
     link_case "link cable, 50 against 72 frames a second" --rate 0:50 --rate 1:72
+    # The cable pulled in the middle of a game and put back: the game is
+    # over, nothing stands still, and nothing carries on by itself; and
+    # the console that joined can join again.
+    link_case "link cable, pulled and put back" --unplug 300 --replug 380 \
+        --frames 600 --expect-quiet
+    W360=$(i=0; while [ $i -lt 36 ]; do printf 'w10;'; i=$((i+1)); done)
+    printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n${W360%;}\nconnect link\n" \
+        > "${OUT}/link/join/id1/autoexec.cfg"
+    link_case "link cable, joined again after the cable is back" --unplug 300 \
+        --replug 380 --frames 640
+    printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
+        > "${OUT}/link/join/id1/autoexec.cfg"
     # The same over a core built for a platform without sockets
     # (make HAVE_NETWORKING=0), where the cable is the only way out.
     if [ -n "${CORE_NOSOCK:-}" ]; then

@@ -152,6 +152,6 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   driver. CI builds that way too and plays a game over it.
 - **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
   instances of the core on libretro-common's link bus, host and join,
-  failing on any breach the bus counts. `libretro-common/link/link_bus.c`
+  the cable pulled and put back, failing on any breach the bus counts. `libretro-common/link/link_bus.c`
   is there for that tool alone and is not built into the core.
 
