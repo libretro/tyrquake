@@ -57,7 +57,9 @@ static sndk_v4 sndk_setr(float a, float b, float c, float d)
 #define SNDK_S8(p, i)  ((int)(p)[i] - 128)
 #define SNDK_S16(p, i) ((int)(short)((p)[(size_t)(i) * 2] | ((p)[(size_t)(i) * 2 + 1] << 8)))
 /* The top 24 bits of a fraction: all a float holds. */
-#define SNDK_FRAC(f) ((float)(int)((f) >> 8) * (1.0f / 16777216.0f))
+/* (the parameter is not called f: MSVC 2005 and 2010 would replace the f
+ * of 1.0f with it as well) */
+#define SNDK_FRAC(frac32) ((float)(int)((frac32) >> 8) * (1.0f / 16777216.0f))
 
 /* Every loop below has this shape.  n output frames are read starting
  * at sample *pidx, fraction *pfrac; the caller sees to it that each of

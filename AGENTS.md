@@ -11,6 +11,9 @@ section that covers the code you touch before touching it.
   `-std=c89 -ansi -pedantic -Werror=pedantic
   -Werror=declaration-after-statement -Wno-long-long -Wno-variadic-macros`
   (the vendored Vulkan headers go in with `-isystem`).
+  A macro parameter is never spelled like a number's suffix (`f`, `u`,
+  `l`, `e`): MSVC 2005 and 2010 replace it inside `1.0f` too.
+  `tools/msvc_macro_check.py` looks for it and CI runs it.
 - **Frames stay small.** A function's stack frame is 4 KiB at most; big
   scratch is file-static.
 - **No `abort()`, `exit()`, `fprintf` or `stderr`.** Report through

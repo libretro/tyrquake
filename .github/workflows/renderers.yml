@@ -24,6 +24,8 @@ jobs:
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
 
+      - name: Macros old MSVC would break
+        run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
       - name: Build
         run: make -j"$(nproc)"
 
