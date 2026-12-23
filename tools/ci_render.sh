@@ -271,6 +271,33 @@ for kind in "no pack at all" "half a pack"; do
 done
 rm -rf "${OUT}/badpak"
 
+# The game's own files, damaged (tools/damaged_files.py): a level, a
+# model, a sprite, the game's program and the pictures' archive, some
+# forty ways each.  What a loader finds wrong ends that load, or the
+# game, or the start; none of it ends the core.  (Each loader's checks
+# were there, and each was gone on past: Sys_Error returns.)
+for name in maps/e1m1.bsp progs/player.mdl progs/s_explod.spr progs.dat gfx.wad; do
+    rm -rf "${OUT}/damaged"
+    bad=""
+    python3 tools/damaged_files.py "${DATA}/id1/pak0.pak" "${name}" 40 \
+        "${OUT}/damaged" > "${OUT}/log" 2>&1 || bad="(none made)"
+    for d in "${OUT}"/damaged/*; do
+        [ -d "${d}" ] || continue
+        printf '%b' 'map e1m1\n' > "${d}/id1/autoexec.cfg"
+        rm -rf "${OUT}/save"
+        timeout 60 "${HL}" "${CORE}" "${d}/id1/pak0.pak" --quiet \
+            --save "${OUT}/save" --frames 40 > "${OUT}/log" 2>&1
+        [ $? -le 1 ] || bad="${bad} ${d##*/}"
+    done
+    if [ -z "${bad}" ]; then
+        echo "ok    damaged ${name} is survived"
+    else
+        echo "FAIL  damaged ${name} is survived:${bad}"
+        fail=1
+    fi
+done
+rm -rf "${OUT}/damaged"
+
 # The heap and the cache with too little of them (see the test).
 if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \
        -Icommon -Ilibretro-common/include -DNQ_HACK -DINLINE=inline \

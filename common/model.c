@@ -24,18 +24,24 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "compat/strl.h"
 #include <float.h>
+#include <setjmp.h>
+#include <stdarg.h>
 #include <stdint.h>
+#include <stdio.h>
 
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
+#include "host.h"
 #include "model.h"
 
 #include "quakedef.h"
 #include "render.h"
 #include "sys.h"
 /* FIXME - quick hack to enable merging of NQ/QWSV shared code */
-#define SV_Error Sys_Error
+/* What a loader finds wrong with a file ends that file's load (see
+ * Mod_Error): none of the checks below is written to be come back from. */
+#define SV_Error Mod_Error
 
 static model_t *loadmodel;
 
@@ -540,8 +546,35 @@ Loads a model into the cache
  * runs: what a loader would copy out unchanged can be pointed at. */
 static qboolean mod_borrowed;
 
+static jmp_buf mod_abort;
+static int mod_abort_live;
+
+/*
+==================
+Mod_Error
+
+Says what is wrong with the file being loaded and, with a load running,
+does not come back: the load ends in Mod_LoadModel, which gives back
+what it had taken.  (Sys_Error returns, and a loader that went on past
+its own check would use the numbers it had just refused.)
+==================
+*/
+void
+Mod_Error(const char *fmt, ...)
+{
+    char msg[256];
+    va_list ap;
+
+    va_start(ap, fmt);
+    vsnprintf(msg, sizeof(msg), fmt, ap);
+    va_end(ap);
+    Sys_Error("%s", msg);
+    if (mod_abort_live)
+	longjmp(mod_abort, 1);
+}
+
 static model_t *
-Mod_LoadModel(model_t *mod, qboolean crash)
+Mod_LoadModelFile(model_t *mod, qboolean crash)
 {
     unsigned *buf;
     byte stackbuf[1024];	/* avoid dirtying the cache heap */
@@ -592,6 +625,41 @@ Mod_LoadModel(model_t *mod, qboolean crash)
     }
 
     return mod;
+}
+
+static model_t *
+Mod_LoadModel(model_t *mod, qboolean crash)
+{
+    model_t *ret;
+    int i, mark;
+
+    /* (a load within a load: what goes wrong ends the outer one) */
+    if (mod_abort_live)
+	return Mod_LoadModelFile(mod, crash);
+
+    mark = Hunk_LowMark();
+    if (setjmp(mod_abort)) {
+	mod_abort_live = 0;
+	mod_borrowed = false;
+	if (Hunk_LowMark() > mark)
+	    Hunk_FreeToLowMark(mark);
+	if (mod->type == mod_alias && mod->cache.data)
+	    Cache_Free(&mod->cache);
+	mod->needload = true;
+	/* (a level's inline models point into what was just given back) */
+	for (i = 0; i < mod_numknown; i++)
+	    if (mod_known[i].name[0] == '*')
+		mod_known[i].needload = true;
+	ret = NULL;
+    } else {
+	mod_abort_live = 1;
+	ret = Mod_LoadModelFile(mod, crash);
+	mod_abort_live = 0;
+    }
+    /* The caller that cannot go without is not gone back to. */
+    if (!ret && crash)
+	Host_Error("%s: %s could not be loaded", __func__, mod->name);
+    return ret;
 }
 
 /*
@@ -1710,6 +1778,13 @@ Mod_SetParent
 static void
 Mod_SetParent(mnode_t *node, mnode_t *parent)
 {
+    /* A node has one parent.  One reached again closes a loop, which
+     * this and everything that walks the tree would go round until the
+     * stack ran out.  (Leafs are shared: the solid one by many nodes.) */
+    if (node->contents >= 0
+	&& (node->parent || (parent && node == loadmodel->nodes)))
+	SV_Error("%s: node %d of %s is reached twice", __func__,
+		 (int)(node - loadmodel->nodes), loadmodel->name);
     node->parent = parent;
     if (node->contents < 0)
 	return;

@@ -135,6 +135,9 @@ Host_EndGame(const char *message, ...)
     else
 	CL_Disconnect();
 
+    if (!host_abort_live)
+	return;
+
     longjmp(host_abort, 1);
 }
 
@@ -172,6 +175,11 @@ Host_Error(const char *error, ...)
     cls.demonum = -1;
 
     host_in_error = false;
+
+    /* (with no frame or command running there is nowhere to go back to,
+     * and the caller is returned to) */
+    if (!host_abort_live)
+	return;
 
     longjmp(host_abort, 1);
 }

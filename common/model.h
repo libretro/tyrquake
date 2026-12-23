@@ -455,6 +455,8 @@ typedef struct model_loader {
 
 /* ============================================================================ */
 
+/* A loader's complaint about the file it is loading: ends the load */
+void Mod_Error(const char *fmt, ...);
 void Mod_Init(const model_loader_t *loader);
 void Mod_Shutdown(void);
 void Mod_ClearAll(void);

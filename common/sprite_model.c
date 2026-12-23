@@ -49,7 +49,7 @@ static void * Mod_LoadSpriteFrame(void *pin, mspriteframe_t **ppframe,
    /* dspriteframe_t header itself must fit before we read
     * width/height. */
    if ((const byte *)pinframe + sizeof(dspriteframe_t) > bufend)
-      Sys_Error("%s: %s: frame header past EOF", __func__, modname);
+      Mod_Error("%s: %s: frame header past EOF", __func__, modname);
 
    width = LittleLong(pinframe->width);
    height = LittleLong(pinframe->height);
@@ -61,7 +61,7 @@ static void * Mod_LoadSpriteFrame(void *pin, mspriteframe_t **ppframe,
     * source.  Cap each dimension to a value well above any
     * legitimate Quake sprite (hellknight nail trail is 32x32). */
    if (width <= 0 || height <= 0 || width > 4096 || height > 4096)
-      Sys_Error("%s: bad sprite dimensions %dx%d", __func__, width, height);
+      Mod_Error("%s: bad sprite dimensions %dx%d", __func__, width, height);
 
    numpixels = width * height;
    /* dspriteframe_t header + numpixels bytes of pixel data
@@ -70,7 +70,7 @@ static void * Mod_LoadSpriteFrame(void *pin, mspriteframe_t **ppframe,
     * with the source past EOF it walks adjacent host memory
     * into the persistent sprite cache. */
    if ((const byte *)(pinframe + 1) + numpixels > bufend)
-      Sys_Error("%s: %s: pixel data past EOF (%dx%d)",
+      Mod_Error("%s: %s: pixel data past EOF (%dx%d)",
                 __func__, modname, width, height);
 
    size = sizeof(mspriteframe_t) + R_SpriteDataSize(numpixels);
@@ -114,7 +114,7 @@ static void * Mod_LoadSpriteGroup(void *pin, mspriteframe_t **ppframe,
 
    /* dspritegroup_t header must fit before we read numframes */
    if ((const byte *)pingroup + sizeof(dspritegroup_t) > bufend)
-      Sys_Error("%s: %s: group header past EOF", __func__, modname);
+      Mod_Error("%s: %s: group header past EOF", __func__, modname);
 
    numframes = LittleLong(pingroup->numframes);
 
@@ -122,7 +122,7 @@ static void * Mod_LoadSpriteGroup(void *pin, mspriteframe_t **ppframe,
     * huge values either underflow Hunk_Alloc or produce a
     * runaway loop that walks far past the .spr buffer. */
    if (numframes < 1 || numframes > 1024)
-      Sys_Error("%s: bad numframes %d", __func__, numframes);
+      Mod_Error("%s: bad numframes %d", __func__, numframes);
 
    pspritegroup = (mspritegroup_t*)Hunk_Alloc(sizeof(*pspritegroup) +
          numframes * sizeof(pspritegroup->frames[0]));
@@ -132,7 +132,7 @@ static void * Mod_LoadSpriteGroup(void *pin, mspriteframe_t **ppframe,
    pin_intervals = (dspriteinterval_t *)(pingroup + 1);
    /* numframes * dspriteinterval_t must fit. */
    if ((const byte *)&pin_intervals[numframes] > bufend)
-      Sys_Error("%s: %s: group intervals past EOF (numframes %d)",
+      Mod_Error("%s: %s: group intervals past EOF (numframes %d)",
                 __func__, modname, numframes);
    poutintervals = (float*)Hunk_Alloc(numframes * sizeof(float));
    pspritegroup->intervals = poutintervals;
@@ -147,7 +147,7 @@ static void * Mod_LoadSpriteGroup(void *pin, mspriteframe_t **ppframe,
        * comparison and the frame walk falls off the loop with
        * undefined selection. Reject. */
       if (IS_NAN(*poutintervals) || *poutintervals <= 0.0)
-         Sys_Error("%s: interval <= 0", __func__);
+         Mod_Error("%s: interval <= 0", __func__);
 
       poutintervals++;
       pin_intervals++;
@@ -190,13 +190,13 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
     * width*height bytes from past-EOF heap memory into the
     * persistent sprite cache (game-renderable disclosure). */
    if (com_filesize < (int)sizeof(dsprite_t))
-      Sys_Error("%s: %s truncated (filesize %d < %d)",
+      Mod_Error("%s: %s truncated (filesize %d < %d)",
                 __func__, mod->name, com_filesize, (int)sizeof(dsprite_t));
    bufend = (const byte *)buffer + com_filesize;
 
    version = LittleLong(pin->version);
    if (version != SPRITE_VERSION)
-      Sys_Error("%s: %s has wrong version number (%i should be %i)",
+      Mod_Error("%s: %s has wrong version number (%i should be %i)",
             __func__, mod->name, version, SPRITE_VERSION);
 
    numframes = LittleLong(pin->numframes);
@@ -206,7 +206,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
     * arithmetic can't overflow.  The original numframes < 1
     * check was after the alloc had already used the bad size. */
    if (numframes < 1 || numframes > 1024)
-      Sys_Error("%s: %s has bad numframes %d",
+      Mod_Error("%s: %s has bad numframes %d",
                 __func__, mod->name, numframes);
 
    size = sizeof(*psprite) + numframes * sizeof(psprite->frames[0]);
@@ -227,7 +227,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
     * lands non-finite, then propagates through the per-vertex
     * world->screen transform. Reject at the loader. */
    if (IS_NAN(psprite->beamlength))
-      Sys_Error("%s: non-finite beamlength", __func__);
+      Mod_Error("%s: non-finite beamlength", __func__);
    mod->synctype = (synctype_t)LittleLong(pin->synctype);
    psprite->numframes = numframes;
 
@@ -250,7 +250,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
       /* dspriteframetype_t (just an int) must fit before
        * we read pframetype->type. */
       if ((const byte *)pframetype + sizeof(dspriteframetype_t) > bufend)
-         Sys_Error("%s: %s: frame %d type past EOF",
+         Mod_Error("%s: %s: frame %d type past EOF",
                    __func__, mod->name, i);
 
       frametype = (spriteframetype_t)LittleLong(pframetype->type);
@@ -267,7 +267,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
       }
       /* check returned cursor stays within the buffer */
       if ((const byte *)pframetype > bufend)
-         Sys_Error("%s: %s: frame %d walked past EOF",
+         Mod_Error("%s: %s: frame %d walked past EOF",
                    __func__, mod->name, i);
    }
 

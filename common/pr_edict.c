@@ -36,7 +36,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sys.h"
 
 /* FIXME - quick hack to enable merging of NQ/QWSV shared code */
-#define SV_Error Sys_Error
+/* What is wrong here ends the server: nothing below is written to be
+ * come back from (Sys_Error returns; Host_Error, with a frame or a
+ * command running, does not). */
+#define SV_Error Host_Error
 
 #include <streams/file_stream.h>
 

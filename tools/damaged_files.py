@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""damaged_files.py: a game's own files, damaged, for the core to refuse.
+
+  damaged_files.py <pak0.pak> <name in the pack> <count> <out dir> [seed]
+
+Writes <out dir>/NNN/id1/pak1.pak for each variant, holding the one
+damaged file (a later pack overrides an earlier one), and links pak0.pak
+beside it.  The damage: the file cut short three ways, then in turn a
+few bytes changed in its header, a header number set to an extreme,
+bytes changed anywhere, and a run of 0xff.  The same seed gives the same
+files.
+"""
+import os
+import random
+import struct
+import sys
+
+
+def read_pack(path):
+    src = open(path, "rb").read()
+    dirofs, dirlen = struct.unpack("<ii", src[4:12])
+    files = {}
+    for i in range(dirlen // 64):
+        e = src[dirofs + i * 64:dirofs + (i + 1) * 64]
+        name = e[:56].split(b"\0")[0].decode()
+        pos, length = struct.unpack("<ii", e[56:64])
+        files[name] = src[pos:pos + length]
+    return files
+
+
+def write_pack(path, name, data):
+    entry = name.encode().ljust(56, b"\0") + struct.pack("<ii", 12, len(data))
+    with open(path, "wb") as f:
+        f.write(b"PACK" + struct.pack("<ii", 12 + len(data), 64) + data + entry)
+
+
+def variants(data, rnd, count):
+    out = [data[:len(data) // 2], data[:64], data[:8]]
+    for k in range(count):
+        b = bytearray(data)
+        kind = k % 4
+        if kind == 0:
+            for _ in range(rnd.randint(1, 6)):
+                b[rnd.randrange(min(256, len(b)))] = rnd.randrange(256)
+        elif kind == 1:
+            o = rnd.randrange(0, min(200, len(b) - 4)) & ~3
+            b[o:o + 4] = struct.pack("<i", rnd.choice(
+                [-1, 0x7fffffff, -0x80000000, 0x40000000, 65536, len(b) + 1]))
+        elif kind == 2:
+            for _ in range(rnd.randint(1, 40)):
+                b[rnd.randrange(len(b))] = rnd.randrange(256)
+        else:
+            o = rnd.randrange(len(b))
+            b[o:o + 4] = b"\xff" * 4
+        out.append(bytes(b))
+    return out
+
+
+def main():
+    if len(sys.argv) < 5:
+        print(__doc__)
+        return 2
+    pak, name, count, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
+    rnd = random.Random(int(sys.argv[5]) if len(sys.argv) > 5 else 1234)
+    files = read_pack(pak)
+    if name not in files:
+        print("%s is not in %s" % (name, pak))
+        return 1
+    for i, v in enumerate(variants(files[name], rnd, count)):
+        d = os.path.join(outdir, "%03d" % i, "id1")
+        os.makedirs(d, exist_ok=True)
+        base = os.path.join(d, "pak0.pak")
+        if not os.path.exists(base):
+            try:
+                os.link(pak, base)
+            except OSError:
+                os.symlink(os.path.abspath(pak), base)
+        write_pack(os.path.join(d, "pak1.pak"), name, v)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

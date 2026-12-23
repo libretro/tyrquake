@@ -206,9 +206,19 @@ lumpinfo_t * W_GetLumpinfo(const char *name)
    return NULL;
 }
 
+/* What a lump that is not there is given as: a picture of 8 by 8 with
+ * room behind it for the largest thing asked for by name (the console's
+ * characters, 128 by 128). */
+static union {
+   int  dims[2];
+   byte bytes[128 * 128 + 8];
+} wad_nolump = { { 8, 8 } };
+
 void * W_GetLumpName(const char *name)
 {
     lumpinfo_t *lump = W_GetLumpinfo(name);
+    if (!lump)
+       return wad_nolump.bytes;
     return (void *)(wad_base + lump->filepos);
 }
 
@@ -219,7 +229,10 @@ void *W_GetLumpNum(int num)
    /* Off-by-one: num == wad_numlumps would read one past the
     * end of the wad_lumps array. */
    if (num < 0 || num >= wad_numlumps)
+   {
       Sys_Error("%s: bad number: %i", __func__, num);
+      return wad_nolump.bytes;
+   }
 
    lump = wad_lumps + num;
 

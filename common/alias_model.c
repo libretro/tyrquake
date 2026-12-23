@@ -61,7 +61,7 @@ Mod_LoadAliasFrame(const daliasframe_t *in, maliasframedesc_t *frame)
     /* Defensive: ensure we have room in the per-load poseverts
      * pool before writing. */
     if (posenum >= MAXALIASFRAMES)
-	Sys_Error("%s: posenum (%d) >= MAXALIASFRAMES",
+	Mod_Error("%s: posenum (%d) >= MAXALIASFRAMES",
                   __func__, posenum);
 
     frame->firstpose = posenum;
@@ -102,13 +102,13 @@ Mod_LoadAliasGroup(const daliasgroup_t *in, maliasframedesc_t *frame,
     * (causing OOB reads on subsequent loads) or overflows the
     * static poseverts[MAXALIASFRAMES] array. */
    if (numframes < 1 || numframes > MAXALIASFRAMES - posenum)
-      Sys_Error("%s: bad numframes %d (posenum %d, max %d)",
+      Mod_Error("%s: bad numframes %d (posenum %d, max %d)",
                 __func__, numframes, posenum, MAXALIASFRAMES);
 
    /* in->intervals[numframes] is the start of the per-subframe
     * data.  Bound the array within the file. */
    if ((const byte *)&in->intervals[numframes] > bufend)
-      Sys_Error("model %s: group intervals past EOF (numframes %d)",
+      Mod_Error("model %s: group intervals past EOF (numframes %d)",
                 modname, numframes);
 
    frame->firstpose = posenum;
@@ -126,7 +126,7 @@ Mod_LoadAliasGroup(const daliasgroup_t *in, maliasframedesc_t *frame,
        * numverts was bounded against MAXALIASVERTS in
        * Mod_LoadAliasModel. */
       if ((const byte *)&dframe->verts[pheader->numverts] > bufend)
-         Sys_Error("model %s: group subframe %d data past EOF",
+         Mod_Error("model %s: group subframe %d data past EOF",
                    modname, i);
       poseverts[posenum] = dframe->verts;
       poseintervals[posenum] = LittleFloat(in->intervals[i].interval);
@@ -142,7 +142,7 @@ Mod_LoadAliasGroup(const daliasgroup_t *in, maliasframedesc_t *frame,
        * around in the alias lerp time pairs we drive off the same
        * intervals. Reject early. */
       if (IS_NAN(poseintervals[posenum]) || poseintervals[posenum] <= 0)
-         Sys_Error("%s: interval <= 0", __func__);
+         Mod_Error("%s: interval <= 0", __func__);
       posenum++;
       dframe = (daliasframe_t *)&dframe->verts[pheader->numverts];
    }
@@ -170,7 +170,7 @@ Mod_LoadAliasSkinGroup(void *pin, maliasskindesc_t *pskindesc, int skinsize,
    /* daliasskingroup_t header (just the numskins int) must
     * fit before we read it. */
    if ((const byte *)pinskingroup + sizeof(daliasskingroup_t) > bufend)
-      Sys_Error("%s: %s: skin group header past EOF",
+      Mod_Error("%s: %s: skin group header past EOF",
                 __func__, modname);
 
    numframes = LittleLong(pinskingroup->numskins);
@@ -180,7 +180,7 @@ Mod_LoadAliasSkinGroup(void *pin, maliasskindesc_t *pskindesc, int skinsize,
     * loops below entirely (latent bug) or overflows the
     * static skinintervals[]/skindata[] arrays. */
    if (numframes < 1 || numframes > MAXALIASSKINS - skinnum)
-      Sys_Error("%s: bad numframes %d (skinnum %d, max %d)",
+      Mod_Error("%s: bad numframes %d (skinnum %d, max %d)",
                 __func__, numframes, skinnum, MAXALIASSKINS);
 
    pskindesc->firstframe = skinnum;
@@ -189,7 +189,7 @@ Mod_LoadAliasSkinGroup(void *pin, maliasskindesc_t *pskindesc, int skinsize,
 
    /* numframes daliasskininterval_t entries must fit. */
    if ((const byte *)&pinskinintervals[numframes] > bufend)
-      Sys_Error("%s: %s: skin group intervals past EOF (numframes %d)",
+      Mod_Error("%s: %s: skin group intervals past EOF (numframes %d)",
                 __func__, modname, numframes);
 
    for (i = 0; i < numframes; i++) {
@@ -198,7 +198,7 @@ Mod_LoadAliasSkinGroup(void *pin, maliasskindesc_t *pskindesc, int skinsize,
        * the MDL skin-cycle timing is loaded raw and the '<= 0'
        * test misses non-finite values. Reject the file. */
       if (IS_NAN(skinintervals[skinnum]) || skinintervals[skinnum] <= 0)
-         Sys_Error("%s: interval <= 0", __func__);
+         Mod_Error("%s: interval <= 0", __func__);
       skinnum++;
       pinskinintervals++;
    }
@@ -216,7 +216,7 @@ Mod_LoadAliasSkinGroup(void *pin, maliasskindesc_t *pskindesc, int skinsize,
       size_t total = (size_t)numframes * (size_t)skinsize;
       if ((const byte *)pdata > bufend
           || total > (size_t)(bufend - (const byte *)pdata))
-         Sys_Error("%s: %s: skin group pixel data past EOF",
+         Mod_Error("%s: %s: skin group pixel data past EOF",
                    __func__, modname);
    }
    for (i = 0; i < numframes; i++)
@@ -244,9 +244,9 @@ Mod_LoadAllSkins(const model_loader_t *loader, const model_t *loadmodel,
    byte *pskindata;
 
    if (numskins < 1)
-      Sys_Error("%s: Invalid # of skins: %d", __func__, numskins);
+      Mod_Error("%s: Invalid # of skins: %d", __func__, numskins);
    if (pheader->skinwidth & 0x03)
-      Sys_Error("%s: skinwidth not multiple of 4", __func__);
+      Mod_Error("%s: skinwidth not multiple of 4", __func__);
 
    skinsize = pheader->skinwidth * pheader->skinheight;
    pskindesc = (maliasskindesc_t*)Hunk_Alloc(numskins * sizeof(maliasskindesc_t));
@@ -260,7 +260,7 @@ Mod_LoadAllSkins(const model_loader_t *loader, const model_t *loadmodel,
       /* daliasskintype_t (just the type int) must fit
        * before we read pskintype->type. */
       if ((const byte *)pskintype + sizeof(daliasskintype_t) > bufend)
-         Sys_Error("%s: %s: skin %d type past EOF",
+         Mod_Error("%s: %s: skin %d type past EOF",
                    __func__, loadmodel->name, i);
 
       skintype = (aliasskintype_t)LittleLong(pskintype->type);
@@ -269,7 +269,7 @@ Mod_LoadAllSkins(const model_loader_t *loader, const model_t *loadmodel,
          /* (pskintype + 1) + skinsize must fit. */
          if ((const byte *)(pskintype + 1) > bufend
              || (size_t)skinsize > (size_t)(bufend - (const byte *)(pskintype + 1)))
-            Sys_Error("%s: %s: skin %d pixel data past EOF",
+            Mod_Error("%s: %s: skin %d pixel data past EOF",
                       __func__, loadmodel->name, i);
          pskindesc[i].firstframe = skinnum;
          pskindesc[i].numframes = 1;
@@ -337,13 +337,13 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * / Mod_LoadModel before this is called.  We require
     * the header itself to fit before we even read it. */
    if (com_filesize < (int)sizeof(mdl_t))
-      Sys_Error("model %s truncated (filesize %d < %d)",
+      Mod_Error("model %s truncated (filesize %d < %d)",
                 mod->name, com_filesize, (int)sizeof(mdl_t));
    bufend = (const byte *)buffer + com_filesize;
 
    version = LittleLong(pinmodel->version);
    if (version != ALIAS_VERSION)
-      Sys_Error("%s has wrong version number (%i should be %i)",
+      Mod_Error("%s has wrong version number (%i should be %i)",
             mod->name, version, ALIAS_VERSION);
 
    /* allocate space for a working header, plus all the data except the frames, */
@@ -362,7 +362,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * bounds, but we want to fail with a useful message that
     * names the model). */
    if (numframes < 1 || numframes > MAXALIASFRAMES)
-      Sys_Error("model %s has invalid numframes %d (max %d)",
+      Mod_Error("model %s has invalid numframes %d (max %d)",
                 mod->name, numframes, MAXALIASFRAMES);
 
    size = pad + sizeof(aliashdr_t) +
@@ -380,7 +380,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
 
 
    if (pheader->skinheight <= 0 || pheader->skinheight > MAX_LBM_HEIGHT)
-      Sys_Error("model %s has invalid skinheight %d", mod->name,
+      Mod_Error("model %s has invalid skinheight %d", mod->name,
             pheader->skinheight);
 
    /* Defensive: skinwidth was previously unchecked, leaving
@@ -389,7 +389,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * MAX_LBM_HEIGHT is also a sane width cap (textures don't
     * need to be wider than they're tall in this engine). */
    if (pheader->skinwidth <= 0 || pheader->skinwidth > MAX_LBM_HEIGHT)
-      Sys_Error("model %s has invalid skinwidth %d", mod->name,
+      Mod_Error("model %s has invalid skinwidth %d", mod->name,
             pheader->skinwidth);
 
    /* numskins is later passed unbounded to Mod_LoadAllSkins,
@@ -397,26 +397,26 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * file-controlled values.  Cap here to prevent OOB writes
     * into adjacent globals from a malicious model. */
    if (pheader->numskins <= 0)
-      Sys_Error("model %s has no skins", mod->name);
+      Mod_Error("model %s has no skins", mod->name);
    if (pheader->numskins > MAXALIASSKINS)
-      Sys_Error("model %s has too many skins (%d > %d)",
+      Mod_Error("model %s has too many skins (%d > %d)",
             mod->name, pheader->numskins, MAXALIASSKINS);
 
    pheader->numverts = LittleLong(pinmodel->numverts);
 
    if (pheader->numverts <= 0)
-      Sys_Error("model %s has no vertices", mod->name);
+      Mod_Error("model %s has no vertices", mod->name);
 
    if (pheader->numverts > MAXALIASVERTS)
-      Sys_Error("model %s has too many vertices", mod->name);
+      Mod_Error("model %s has too many vertices", mod->name);
 
    pheader->numtris = LittleLong(pinmodel->numtris);
 
    if (pheader->numtris <= 0)
-      Sys_Error("model %s has no triangles", mod->name);
+      Mod_Error("model %s has no triangles", mod->name);
 
    if (pheader->numtris > MAXALIASTRIS)
-      Sys_Error("model %s has too many triangles (%d > %d)",
+      Mod_Error("model %s has too many triangles (%d > %d)",
             mod->name, pheader->numtris, MAXALIASTRIS);
 
    pheader->size = LittleFloat(pinmodel->size) * ALIAS_BASE_SIZE_RATIO;
@@ -444,20 +444,20 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * -- or makes the LOD test mis-fire, producing wrong-mesh
     * selection. Reject at the loader. */
    if (IS_NAN(pheader->size))
-      Sys_Error("model %s: non-finite size", mod->name);
+      Mod_Error("model %s: non-finite size", mod->name);
    for (i = 0; i < 3; i++) {
       if (IS_NAN(pheader->scale[i]) || IS_NAN(pheader->scale_origin[i]))
-         Sys_Error("model %s: non-finite scale/origin", mod->name);
+         Mod_Error("model %s: non-finite scale/origin", mod->name);
    }
 
    /* load the skins */
    pskintype = (daliasskintype_t *)&pinmodel[1];
    if ((const byte *)pskintype > bufend)
-      Sys_Error("model %s: skintype past EOF", mod->name);
+      Mod_Error("model %s: skintype past EOF", mod->name);
    pskintype = (daliasskintype_t *)Mod_LoadAllSkins(loader, loadmodel, pheader->numskins,
          pskintype, bufend);
    if ((const byte *)pskintype > bufend)
-      Sys_Error("model %s: skin data past EOF", mod->name);
+      Mod_Error("model %s: skin data past EOF", mod->name);
 
    /* set base s and t vertices */
    pinstverts = (stvert_t *)pskintype;
@@ -465,7 +465,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
     * numverts * sizeof(stvert_t) cannot overflow; compare
     * the resulting one-past-end pointer against bufend. */
    if ((const byte *)&pinstverts[pheader->numverts] > bufend)
-      Sys_Error("model %s: stverts past EOF (numverts %d)",
+      Mod_Error("model %s: stverts past EOF (numverts %d)",
                 mod->name, pheader->numverts);
    for (i = 0; i < pheader->numverts; i++) {
       stverts[i].onseam = LittleLong(pinstverts[i].onseam);
@@ -476,7 +476,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
    /* set up the triangles */
    pintriangles = (dtriangle_t *)&pinstverts[pheader->numverts];
    if ((const byte *)&pintriangles[pheader->numtris] > bufend)
-      Sys_Error("model %s: triangles past EOF (numtris %d)",
+      Mod_Error("model %s: triangles past EOF (numtris %d)",
                 mod->name, pheader->numtris);
    for (i = 0; i < pheader->numtris; i++)
    {
@@ -486,7 +486,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
          triangles[i].vertindex[j] = LittleLong(pintriangles[i].vertindex[j]);
          if (triangles[i].vertindex[j] < 0 ||
                triangles[i].vertindex[j] >= pheader->numverts)
-            Sys_Error("%s: invalid vertex index (%d of %d) in %s\n",
+            Mod_Error("%s: invalid vertex index (%d of %d) in %s\n",
                   __func__, triangles[i].vertindex[j],
                   pheader->numverts, mod->name);
       }
@@ -495,14 +495,14 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
    /* load the frames */
    numframes = pheader->numframes;
    if (numframes < 1)
-      Sys_Error("%s: Invalid # of frames: %d", __func__, numframes);
+      Mod_Error("%s: Invalid # of frames: %d", __func__, numframes);
 
    posenum = 0;
    pframetype = (daliasframetype_t *)&pintriangles[pheader->numtris];
    /* bound the initial frame pointer; the loop body checks
     * each subsequent step before dereferencing */
    if ((const byte *)pframetype + sizeof(daliasframetype_t) > bufend)
-      Sys_Error("model %s: frametype past EOF", mod->name);
+      Mod_Error("model %s: frametype past EOF", mod->name);
 
    for (i = 0; i < numframes; i++)
    {
@@ -511,7 +511,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
        * the larger sub-headers (daliasframe_t /
        * daliasgroup_t) before walking past them. */
       if ((const byte *)pframetype + sizeof(daliasframetype_t) > bufend)
-         Sys_Error("model %s: frame %d header past EOF", mod->name, i);
+         Mod_Error("model %s: frame %d header past EOF", mod->name, i);
       if (LittleLong(pframetype->type) == ALIAS_SINGLE)
          {
             frame = (daliasframe_t *)(pframetype + 1);
@@ -519,7 +519,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
              * must all fit.  numverts was bounded against
              * MAXALIASVERTS so the multiplication is safe. */
             if ((const byte *)&frame->verts[pheader->numverts] > bufend)
-               Sys_Error("model %s: frame %d data past EOF",
+               Mod_Error("model %s: frame %d data past EOF",
                          mod->name, i);
             Mod_LoadAliasFrame(frame, &pheader->frames[i]);
             pframetype = (daliasframetype_t *)&frame->verts[pheader->numverts];
@@ -534,11 +534,11 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
              * numframes, so we re-check inside the helper
              * before each step. */
             if ((const byte *)group + sizeof(daliasgroup_t) > bufend)
-               Sys_Error("model %s: frame %d group header past EOF",
+               Mod_Error("model %s: frame %d group header past EOF",
                          mod->name, i);
             pframetype = Mod_LoadAliasGroup(group, &pheader->frames[i], bufend, mod->name);
             if ((const byte *)pframetype > bufend)
-               Sys_Error("model %s: frame %d group walk past EOF",
+               Mod_Error("model %s: frame %d group walk past EOF",
                          mod->name, i);
          }
    }
