@@ -11,8 +11,9 @@
  * what the core hands it; --expect NAME fails the run unless that
  * renderer came up and drew.  --wav FILE records the audio, --float-audio
  * offers the core the float callback, --expect-audio fails the run on
- * silence or on samples at full scale, and --expect-smooth on a step
- * from one sample to the next as well.  tools/ci_render.sh runs the
+ * silence or on samples at full scale, --expect-smooth on a step from
+ * one sample to the next as well, and --expect-quiet-audio DB on a level
+ * over DB.  tools/ci_render.sh runs the
  * set.
  *
  *   cc -o headless tools/headless.c -Ilibretro-common/include \
@@ -755,6 +756,10 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 static FILE *wav_file;
 static int   want_float_audio, expect_audio;
 static unsigned long wav_frames, audio_frames, audio_heard, audio_full;
+/* --expect-quiet-audio DB also fails the run when the audio's level over
+ * the whole of it (RMS, in dB of full scale) is above DB: a scene whose
+ * sounds are all far off has to sound it. */
+static double audio_power, audio_level_max = 1.0;
 /* --expect-smooth also fails the run on a step: a jump from one sample
  * to the next of more than 4% of full scale that is over six times the
  * change before it and after it, which a wave does not do and a voice
@@ -792,6 +797,7 @@ static size_t audio_batch(const int16_t *d, size_t f)
          audio_heard++;
       if (d[i] >= 32767 || d[i] <= -32767)
          audio_full++;
+      audio_power += (double)d[i] * (double)d[i] * (1.0 / (32768.0 * 32768.0));
       if (!(i & 1))
          audio_step_check(d[i]);
    }
@@ -815,6 +821,7 @@ static size_t audio_batch_float(const float *d, size_t f)
          audio_heard++;
       if (!(d[i] < 0.99997f && d[i] > -0.99997f))
          audio_full++;
+      audio_power += (double)d[i] * (double)d[i];
       if (!(i & 1))
          audio_step_check(o);
       if (wav_file)
@@ -953,6 +960,11 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--validate")) validation = 1;
       else if (!strcmp(argv[i], "--float-audio")) want_float_audio = 1;
       else if (!strcmp(argv[i], "--expect-audio")) expect_audio = 1;
+      else if (!strcmp(argv[i], "--expect-quiet-audio") && i + 1 < argc)
+      {
+         expect_audio    = 1;
+         audio_level_max = atof(argv[++i]);
+      }
       else if (!strcmp(argv[i], "--expect-smooth")) expect_audio = expect_smooth = 1;
       else if (!strcmp(argv[i], "--wav") && i + 1 < argc)
       {
@@ -1079,6 +1091,16 @@ int main(int argc, char **argv)
       {
          fprintf(stderr, "audio: steps\n");
          return 7;
+      }
+      if (audio_level_max < 1.0 && audio_frames)
+      {
+         double db = 10.0 * log10(audio_power / (2.0 * (double)audio_frames) + 1e-30);
+         printf("audio level %.1f dB\n", db);
+         if (db > audio_level_max)
+         {
+            fprintf(stderr, "audio: level %.1f dB, over %.1f\n", db, audio_level_max);
+            return 7;
+         }
       }
       if (!audio_heard || audio_full)
       {

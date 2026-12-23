@@ -160,7 +160,7 @@ static int audio_samplerate = AUDIO_SAMPLERATE_DEFAULT;
 
 /* Written only for a frontend that takes nothing but int16; one that
  * takes float samples is handed the engine's mix itself. */
-static int16_t audio_out16[AUDIO_MAX_FRAMES * 2];
+static int16_t audio_out16[(AUDIO_MAX_FRAMES + AUDIO_OUT_SLACK) * 2];
 /* Sample frames owed from earlier video frames, in 1/1000 of a frame:
  * rate / fps is rarely whole, and what is cut off one frame is made up
  * in a later one instead of being lost. */

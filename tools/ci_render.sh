@@ -101,6 +101,19 @@ CFG='playdemo demo1\n'
 # agree with its plain one.
 run "sound, 16 bit"                     "" --frames 1800 --expect-audio
 run "sound, float"                      "" --frames 1800 --float-audio --expect-audio
+# A peak among the frames the mixer keeps back for its limiter to see
+# ahead has to be seen while the way down to it can still be made: this
+# demo has them, and no sample of it may reach full scale.
+CFG='playdemo demo3\n'
+run "sound, peaks in the frames kept back" "" --frames 1800 --expect-audio
+CFG='playdemo demo1\n'
+# Static sounds of one kind are mixed as one voice, the first of them,
+# and that one may itself be out of range: what the others add to it
+# must not be left to add up from frame to frame.  Where this map
+# starts the only sound is a torch far off, and it has to stay far off.
+CFG='volume 0.7\nbgmvolume 0\nmap e1m3\n'
+run "sound, a far torch stays far"      "" --frames 240 --float-audio --expect-quiet-audio -45
+CFG='playdemo demo1\n'
 
 # Clicks.  Turned down so that nothing reaches the limiter, a demo's
 # effects must start, end and replace one another without a step from

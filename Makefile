@@ -729,8 +729,11 @@ CORE_DIR := .
 # narrow and avoids the inlining/peeling changes -O3 would impose on the
 # rest of the codebase.
 #
-# snd_main.c:
-#   - the per-voice mixing loops, the music add and the output pass.
+# bgmusic.c:
+#   - the music add.  (The mixer's own loops, common/snd_kernel.h, are
+#     written out for each instruction set and want no more than -O2:
+#     at -O3 the code around them grows, and it is run once a frame
+#     with nothing of it in the cache.)
 #
 # r_alias.c:
 #   - R_AliasBlendPoseVerts pose-interpolation lerp inner loop
@@ -743,7 +746,6 @@ CORE_DIR := .
 # platforms whose CFLAGS already pin -O3 (e.g. libnx) -- last -O wins,
 # and -O3 -O3 == -O3.
 ifneq ($(DEBUG), 1)
-$(CORE_DIR)/common/snd_main.o: CFLAGS += -O3
 $(CORE_DIR)/common/bgmusic.o: CFLAGS += -O3
 $(CORE_DIR)/common/r_alias.o: CFLAGS += -O3
 endif

@@ -1,253 +1,737 @@
-/* snd_kernel.h -- the sound mixer's inner loops
+/*
+ * snd_kernel.h -- the mixer's inner loops, apart from the rest of the
+ * engine so that tools/snd_kernel_test.c can run and time them alone.
  *
- * Reads a sound's samples where its file has them (unsigned 8 bit, or
- * signed 16 bit with the low byte first), resamples them by linear
- * interpolation at a 32.32 fixed point step and adds them to a stereo
- * float buffer with gains that move by a fixed amount each frame.
+ * A sound is resampled once, when it is loaded, to 16 bit samples at the
+ * output rate.  Mixing a voice is then a multiply and an add: every
+ * sample times the voice's two gains into the two halves of the bus,
+ * which is 32 bit integers, left and right apart.  Each loop is written
+ * three times: for SSE2, for NEON, and plainly.  The integer loops give
+ * the same numbers in all three, and the plain one is the reference: the
+ * test tool holds the vector ones to it.
  *
- * Included by snd_main.c, and by tools/snd_kernel_test.c, which checks
- * the vector loops against the plain one.  Nothing here knows about
- * the engine.
+ * Define SNDK_LOADER, SNDK_MIXER or both before including, for the half
+ * that is wanted.
+ *
+ * A gain is 0 to SNDK_UNITY (2048), so a full scale sample at full gain
+ * is 2^26 on the bus and thirty-two of those fit in it.
  */
-
 #ifndef SND_KERNEL_H
 #define SND_KERNEL_H
 
 #include <stddef.h>
 #include <math.h>
 
+#define SNDK_UNITY_BITS 11
+#define SNDK_UNITY      (1 << SNDK_UNITY_BITS)
+/* The bus value of a sample at full scale and full gain, as a float */
+#define SNDK_BUS_FULL   (32768.0f * (float)SNDK_UNITY)
+
 #if !defined(SND_KERNEL_NO_SIMD)
 #if defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2)
 #include <emmintrin.h>
-#define SNDK_SIMD 1
-typedef __m128 sndk_v4;
-#define SNDK_SET1(x)          _mm_set1_ps(x)
-#define SNDK_SETR(a, b, c, d) _mm_setr_ps(a, b, c, d)
-#define SNDK_ADD(a, b)        _mm_add_ps(a, b)
-#define SNDK_SUB(a, b)        _mm_sub_ps(a, b)
-#define SNDK_MUL(a, b)        _mm_mul_ps(a, b)
-#define SNDK_LOAD(p)          _mm_loadu_ps(p)
-#define SNDK_STORE(p, v)      _mm_storeu_ps(p, v)
-#define SNDK_ZIPLO(a, b)      _mm_unpacklo_ps(a, b)
-#define SNDK_ZIPHI(a, b)      _mm_unpackhi_ps(a, b)
 #define SNDK_SSE2 1
 #elif defined(__ARM_NEON) || defined(__ARM_NEON__) || defined(_M_ARM64)
 #include <arm_neon.h>
-#define SNDK_SIMD 1
-typedef float32x4_t sndk_v4;
-static sndk_v4 sndk_setr(float a, float b, float c, float d)
-{
-    float t[4];
-    t[0] = a; t[1] = b; t[2] = c; t[3] = d;
-    return vld1q_f32(t);
-}
-#define SNDK_SET1(x)          vdupq_n_f32(x)
-#define SNDK_SETR(a, b, c, d) sndk_setr(a, b, c, d)
-#define SNDK_ADD(a, b)        vaddq_f32(a, b)
-#define SNDK_SUB(a, b)        vsubq_f32(a, b)
-#define SNDK_MUL(a, b)        vmulq_f32(a, b)
-#define SNDK_LOAD(p)          vld1q_f32(p)
-#define SNDK_STORE(p, v)      vst1q_f32(p, v)
-#define SNDK_ZIPLO(a, b)      (vzipq_f32(a, b).val[0])
-#define SNDK_ZIPHI(a, b)      (vzipq_f32(a, b).val[1])
 #define SNDK_NEON 1
 #endif
-#endif /* !SND_KERNEL_NO_SIMD */
+#endif
 
-#define SNDK_S8(p, i)  ((int)(p)[i] - 128)
-#define SNDK_S16(p, i) ((int)(short)((p)[(size_t)(i) * 2] | ((p)[(size_t)(i) * 2 + 1] << 8)))
-/* The top 24 bits of a fraction: all a float holds. */
-/* (the parameter is not called f: MSVC 2005 and 2010 would replace the f
- * of 1.0f with it as well) */
-#define SNDK_FRAC(frac32) ((float)(int)((frac32) >> 8) * (1.0f / 16777216.0f))
+#define SNDK_SRC8(p, i)  (((int)(p)[i] - 128) * 256)
+#define SNDK_SRC16(p, i) ((int)(short)((p)[(size_t)(i) * 2] | ((p)[(size_t)(i) * 2 + 1] << 8)))
 
-/* Every loop below has this shape.  n output frames are read starting
- * at sample *pidx, fraction *pfrac; the caller sees to it that each of
- * them starts before the last sample, so that the sample to its right
- * exists.  The gains start at *pl, *pr and move by dl, dr a frame.
- * Position and gains are left where the next frame would take them, and
- * the value of the last sample mixed is returned. */
+#if defined(SNDK_LOADER)
+/* ------------------------------------------------------------------ */
+/* Loading: a sound's file samples to the cache                        */
+/* ------------------------------------------------------------------ */
 
-#define SNDK_PLAIN_LOOP(SAMPLE)						\
-    uint32_t idx = *pidx, frac = *pfrac;				\
-    float l = *pl, r = *pr, s = last;					\
-    int i;								\
-    for (i = 0; i < n; i++) {						\
-	float a = (float)SAMPLE(pcm, idx);				\
-	float b = (float)SAMPLE(pcm, idx + 1);				\
-	uint32_t f = frac;						\
-	s = a + (b - a) * SNDK_FRAC(f);					\
-	out[i * 2]     += s * l;					\
-	out[i * 2 + 1] += s * r;					\
-	l += dl;							\
-	r += dr;							\
-	frac += step_f;							\
-	idx  += step_i + (frac < f);					\
-    }									\
-    *pidx = idx; *pfrac = frac; *pl = l; *pr = r;			\
-    return s
-
-static float
-sndk_plain8(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	    uint32_t step_i, uint32_t step_f, float *out, int n,
-	    float *pl, float *pr, float dl, float dr, float last)
+/* n output samples from `count` file samples (8 bit unsigned, or 16 bit
+ * signed with the low byte first), `step` file samples apart in 32.32,
+ * each drawn between its two neighbours.  The neighbour past the last
+ * sample is `after`.  Returns the largest magnitude among the file's
+ * samples, which none of the output's can pass. */
+static int
+sndk_resample(const unsigned char *src, int width, int count, int after,
+	      short *out, int n, uint64_t step)
 {
-    SNDK_PLAIN_LOOP(SNDK_S8);
+    uint64_t pos = 0;
+    int i = 0, peak = after < 0 ? -after : after, main;
+
+    if (count <= 0 || n <= 0)
+	return 0;
+    main = 0;
+#if defined(SNDK_SSE2)
+    if (width == 1 && count >= 16) {
+	/* (the lowest and the highest octet say it) */
+	__m128i lo = _mm_set1_epi8((char)128), hi = lo;
+	unsigned char t[16];
+	int k;
+	for (; main + 16 <= count; main += 16) {
+	    const __m128i x = _mm_loadu_si128((const __m128i *)(src + main));
+	    lo = _mm_min_epu8(lo, x);
+	    hi = _mm_max_epu8(hi, x);
+	}
+	_mm_storeu_si128((__m128i *)t, lo);
+	for (k = 0; k < 16; k++)
+	    if ((128 - (int)t[k]) * 256 > peak)
+		peak = (128 - (int)t[k]) * 256;
+	_mm_storeu_si128((__m128i *)t, hi);
+	for (k = 0; k < 16; k++)
+	    if (((int)t[k] - 128) * 256 > peak)
+		peak = ((int)t[k] - 128) * 256;
+    }
+#endif
+    for (; main < count; main++) {
+	int v = width == 2 ? SNDK_SRC16(src, main) : SNDK_SRC8(src, main);
+	if (v < 0)
+	    v = -v;
+	if (v > peak)
+	    peak = v;
+    }
+    if (step == ((uint64_t)1 << 32)) {
+	/* The file is at the output rate already */
+	const int m = n < count ? n : count;
+	if (width == 2)
+	    for (; i < m; i++)
+		out[i] = (short)SNDK_SRC16(src, i);
+	else
+	    for (; i < m; i++)
+		out[i] = (short)SNDK_SRC8(src, i);
+    } else if (width == 1 && step == ((uint64_t)1 << 30)) {
+	/* A quarter of the rate, as 11025 in 44100: four out to one in */
+	const int whole = (n >> 2) < count ? (n >> 2) : count;
+	int a = SNDK_SRC8(src, 0), k;
+	for (k = 0; k < whole; k++) {
+	    const int b = k + 1 < count ? SNDK_SRC8(src, k + 1) : after;
+	    const int d = b - a;
+	    out[k * 4]     = (short)a;
+	    out[k * 4 + 1] = (short)(a + (d >> 2));
+	    out[k * 4 + 2] = (short)(a + (d >> 1));
+	    out[k * 4 + 3] = (short)(a + ((d * 3) >> 2));
+	    a = b;
+	}
+	i   = whole << 2;
+	pos = (uint64_t)whole << 32;
+    } else if (width == 1 && step == ((uint64_t)1 << 31)) {
+	/* Half the rate: two out to one in */
+	const int whole = (n >> 1) < count ? (n >> 1) : count;
+	int a = SNDK_SRC8(src, 0), k;
+	for (k = 0; k < whole; k++) {
+	    const int b = k + 1 < count ? SNDK_SRC8(src, k + 1) : after;
+	    out[k * 2]     = (short)a;
+	    out[k * 2 + 1] = (short)(a + ((b - a) >> 1));
+	    a = b;
+	}
+	i   = whole << 1;
+	pos = (uint64_t)whole << 32;
+    } else {
+	/* Any other: as many as have both neighbours in the file first,
+	 * with nothing to ask about them */
+	main = 0;
+	if (count >= 2) {
+	    const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
+	    main = fit < (uint64_t)n ? (int)fit : n;
+	}
+	if (width == 2) {
+	    for (; i < main; i++, pos += step) {
+		const size_t k = (size_t)(pos >> 32);
+		const int f = (int)(((uint32_t)pos) >> 17);	/* 15 bits */
+		const int a = SNDK_SRC16(src, k), b = SNDK_SRC16(src, k + 1);
+		out[i] = (short)(a + (((b - a) * f) >> 15));
+	    }
+	} else {
+	    for (; i < main; i++, pos += step) {
+		const size_t k = (size_t)(pos >> 32);
+		const int f = (int)(((uint32_t)pos) >> 17);
+		const int a = src[k], b = src[k + 1];
+		/* (as SNDK_SRC8 would have them, with the 256 taken
+		 * out of the product) */
+		out[i] = (short)((a - 128) * 256 + (((b - a) * f) >> 7));
+	    }
+	}
+    }
+    /* The last sample, whose neighbour is `after`, and what may be asked
+     * for past it */
+    for (; i < n; i++, pos += step) {
+	const uint32_t k = (uint32_t)(pos >> 32);
+	const int f = (int)(((uint32_t)pos) >> 17);
+	int a;
+	if (k >= (uint32_t)count)
+	    break;
+	a = width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
+	out[i] = (short)(a + (((after - a) * f) >> 15));
+    }
+    for (; i < n; i++)
+	out[i] = (short)after;
+    return peak;
 }
 
-static float
-sndk_plain16(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	     uint32_t step_i, uint32_t step_f, float *out, int n,
-	     float *pl, float *pr, float dl, float dr, float last)
+#endif /* SNDK_LOADER */
+
+#if defined(SNDK_MIXER)
+/* ------------------------------------------------------------------ */
+/* Mixing: a voice into the bus                                         */
+/* ------------------------------------------------------------------ */
+
+/* What the vector loops work in.  A caller whose buffers have that much
+ * room past their end can round a length up to it, and the loop is then
+ * whole steps with nothing left over to do one at a time. */
+#if defined(SNDK_SSE2) || defined(SNDK_NEON)
+#define SNDK_PAD 16
+#else
+#define SNDK_PAD 1
+#endif
+#define SNDK_ROUND(n) (((n) + SNDK_PAD - 1) & ~(SNDK_PAD - 1))
+
+/* Asks for the memory at p to be on its way.  A frame's sound is mixed
+ * with nothing of it in the cache, and what takes the time is fetching
+ * a voice's samples a line at a time as the loop gets to them; asked for
+ * together and ahead, the lines come in side by side. */
+#if defined(__GNUC__) || defined(__clang__)
+#define SNDK_FETCH(p) __builtin_prefetch((p), 0, 3)
+#elif defined(SNDK_SSE2)
+#define SNDK_FETCH(p) _mm_prefetch((const char *)(p), _MM_HINT_T0)
+#else
+#define SNDK_FETCH(p) ((void)0)
+#endif
+
+/* Where the vector loops want the bus: l and r as far into a 16 byte
+ * line as each other.  How many values then stand before the next line
+ * (-1 where they are not, or are not whole ints: no vector loop). */
+#define SNDK_HEAD(l, r) \
+    ((((size_t)(l) ^ (size_t)(r)) & 15) || ((size_t)(l) & 3) ? -1 \
+     : (int)(((16 - ((size_t)(l) & 15)) & 15) >> 2))
+
+/* l[i] += s[i] * vl and r[i] += s[i] * vr for n samples; the gains fit
+ * 16 bits with their sign. */
+static void
+sndk_mac_plain(const short *s, int n, int *l, int *r, int vl, int vr)
 {
-    SNDK_PLAIN_LOOP(SNDK_S16);
+    int i;
+    for (i = 0; i < n; i++) {
+	l[i] += s[i] * vl;
+	r[i] += s[i] * vr;
+    }
 }
 
-#ifdef SNDK_SIMD
+#if defined(SNDK_SSE2)
+/* A sample beside a zero, times a gain beside a zero, is one 32 bit
+ * product from PMADDWD: four of them an instruction, and added to the
+ * bus where it lies. */
+#define SNDK_MAC8(o) do { \
+    const __m128i x_ = _mm_loadu_si128((const __m128i *)(s + (o))); \
+    const __m128i a_ = _mm_unpacklo_epi16(x_, zero); \
+    const __m128i b_ = _mm_unpackhi_epi16(x_, zero); \
+    _mm_store_si128((__m128i *)(l + (o)), _mm_add_epi32(_mm_madd_epi16(a_, gl), \
+		_mm_load_si128((const __m128i *)(l + (o))))); \
+    _mm_store_si128((__m128i *)(r + (o)), _mm_add_epi32(_mm_madd_epi16(a_, gr), \
+		_mm_load_si128((const __m128i *)(r + (o))))); \
+    _mm_store_si128((__m128i *)(l + (o) + 4), _mm_add_epi32(_mm_madd_epi16(b_, gl), \
+		_mm_load_si128((const __m128i *)(l + (o) + 4)))); \
+    _mm_store_si128((__m128i *)(r + (o) + 4), _mm_add_epi32(_mm_madd_epi16(b_, gr), \
+		_mm_load_si128((const __m128i *)(r + (o) + 4)))); \
+} while (0)
+#endif
 
-/* Four frames at a time.  How the four sample pairs and their fractions
- * are put together depends on the step:
- *  - a quarter (11025 Hz in a 44100 Hz mix, what nearly every Quake
- *    sound is): the four frames lie in one sample, at fractions a
- *    quarter apart, and nothing is gathered at all;
- *  - a half: two frames to a sample;
- *  - anything else: each frame's pair is looked up by itself. */
-#define SNDK_EMIT4(a, d, t)						\
-    do {								\
-	sndk_v4 o0, o1, vl_, vr_;					\
-	vs  = SNDK_ADD(a, SNDK_MUL(d, t));				\
-	vl_ = SNDK_MUL(vs, vl);						\
-	vr_ = SNDK_MUL(vs, vr);						\
-	o0  = SNDK_ADD(SNDK_LOAD(out + i * 2), SNDK_ZIPLO(vl_, vr_));	\
-	o1  = SNDK_ADD(SNDK_LOAD(out + i * 2 + 4), SNDK_ZIPHI(vl_, vr_)); \
-	SNDK_STORE(out + i * 2, o0);					\
-	SNDK_STORE(out + i * 2 + 4, o1);				\
-	vl = SNDK_ADD(vl, vdl);						\
-	vr = SNDK_ADD(vr, vdr);						\
-    } while (0)
-
-#define SNDK_VECTOR_LOOP(SAMPLE, PLAIN)					\
-    uint32_t idx = *pidx, frac = *pfrac;				\
-    float l0 = *pl, r0 = *pr, tail[4];					\
-    sndk_v4 vl, vr, vdl, vdr, vs;					\
-    int i = 0, lead = 0;						\
-									\
-    /* Up to the first frame that starts a sample, for the two steps	\
-     * that divide one evenly. */					\
-    if (!step_i && (step_f == 0x40000000u || step_f == 0x80000000u))	\
-	while (lead < n && frac >= step_f) {				\
-	    last = PLAIN(pcm, &idx, &frac, step_i, step_f,		\
-			 out + lead * 2, 1, &l0, &r0, dl, dr, last);	\
-	    lead++;							\
-	}								\
-    out += lead * 2;							\
-    n   -= lead;							\
-    if (n >= 4) {							\
-	vl  = SNDK_ADD(SNDK_SET1(l0), SNDK_MUL(SNDK_SET1(dl),		\
-				SNDK_SETR(0.0f, 1.0f, 2.0f, 3.0f)));	\
-	vr  = SNDK_ADD(SNDK_SET1(r0), SNDK_MUL(SNDK_SET1(dr),		\
-				SNDK_SETR(0.0f, 1.0f, 2.0f, 3.0f)));	\
-	vdl = SNDK_SET1(dl * 4.0f);					\
-	vdr = SNDK_SET1(dr * 4.0f);					\
-	vs  = SNDK_SET1(last);						\
-	if (!step_i && step_f == 0x40000000u) {				\
-	    float   p  = SNDK_FRAC(frac);				\
-	    sndk_v4 vt = SNDK_SETR(p, p + 0.25f, p + 0.5f, p + 0.75f);	\
-	    float   b  = (float)SAMPLE(pcm, idx);			\
-	    for (; i + 4 <= n; i += 4) {				\
-		float a = b;						\
-		idx++;							\
-		b = (float)SAMPLE(pcm, idx);				\
-		SNDK_EMIT4(SNDK_SET1(a), SNDK_SET1(b - a), vt);		\
-	    }								\
-	} else if (!step_i && step_f == 0x80000000u) {			\
-	    float   p  = SNDK_FRAC(frac);				\
-	    sndk_v4 vt = SNDK_SETR(p, p + 0.5f, p, p + 0.5f);		\
-	    float   c  = (float)SAMPLE(pcm, idx);			\
-	    for (; i + 4 <= n; i += 4) {				\
-		float a = c;						\
-		float b = (float)SAMPLE(pcm, idx + 1);			\
-		idx += 2;						\
-		c = (float)SAMPLE(pcm, idx);				\
-		SNDK_EMIT4(SNDK_SETR(a, a, b, b),			\
-			   SNDK_SETR(b - a, b - a, c - b, c - b), vt);	\
-	    }								\
-	} else {							\
-	    for (; i + 4 <= n; i += 4) {				\
-		uint32_t i0 = idx, f0 = frac, i1, f1, i2, f2, i3, f3;	\
-		float a0, a1, a2, a3;					\
-		f1 = f0 + step_f; i1 = i0 + step_i + (f1 < f0);		\
-		f2 = f1 + step_f; i2 = i1 + step_i + (f2 < f1);		\
-		f3 = f2 + step_f; i3 = i2 + step_i + (f3 < f2);		\
-		frac = f3 + step_f; idx = i3 + step_i + (frac < f3);	\
-		a0 = (float)SAMPLE(pcm, i0); a1 = (float)SAMPLE(pcm, i1); \
-		a2 = (float)SAMPLE(pcm, i2); a3 = (float)SAMPLE(pcm, i3); \
-		SNDK_EMIT4(SNDK_SETR(a0, a1, a2, a3),			\
-			   SNDK_SETR((float)SAMPLE(pcm, i0 + 1) - a0,	\
-				     (float)SAMPLE(pcm, i1 + 1) - a1,	\
-				     (float)SAMPLE(pcm, i2 + 1) - a2,	\
-				     (float)SAMPLE(pcm, i3 + 1) - a3),	\
-			   SNDK_SETR(SNDK_FRAC(f0), SNDK_FRAC(f1),	\
-				     SNDK_FRAC(f2), SNDK_FRAC(f3)));	\
-	    }								\
-	}								\
-	SNDK_STORE(tail, vs);						\
-	last = tail[3];							\
-	l0  += dl * (float)i;						\
-	r0  += dr * (float)i;						\
-    }									\
-    if (i < n)								\
-	last = PLAIN(pcm, &idx, &frac, step_i, step_f, out + i * 2,	\
-		     n - i, &l0, &r0, dl, dr, last);			\
-    *pidx = idx; *pfrac = frac; *pl = l0; *pr = r0;			\
-    return last
-
-static float
-sndk_mix8(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	  uint32_t step_i, uint32_t step_f, float *out, int n,
-	  float *pl, float *pr, float dl, float dr)
+static void
+sndk_mac(const short *s, int n, int *l, int *r, int vl, int vr)
 {
-    float last = 0.0f;
-    SNDK_VECTOR_LOOP(SNDK_S8, sndk_plain8);
+#if defined(SNDK_SSE2)
+    const int head = SNDK_HEAD(l, r);
+    if (head >= 0 && n >= head + 8) {
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i gl   = _mm_set1_epi32(vl);
+	const __m128i gr   = _mm_set1_epi32(vr);
+	if (head) {
+	    sndk_mac_plain(s, head, l, r, vl, vr);
+	    s += head; l += head; r += head; n -= head;
+	}
+	for (; n >= 16; n -= 16, s += 16, l += 16, r += 16) {
+	    SNDK_MAC8(0);
+	    SNDK_MAC8(8);
+	}
+	if (n >= 8) {
+	    SNDK_MAC8(0);
+	    n -= 8; s += 8; l += 8; r += 8;
+	}
+	if (n >= 4) {
+	    const __m128i a = _mm_unpacklo_epi16(
+		    _mm_loadl_epi64((const __m128i *)s), zero);
+	    _mm_store_si128((__m128i *)l, _mm_add_epi32(_mm_madd_epi16(a, gl),
+			_mm_load_si128((const __m128i *)l)));
+	    _mm_store_si128((__m128i *)r, _mm_add_epi32(_mm_madd_epi16(a, gr),
+			_mm_load_si128((const __m128i *)r)));
+	    n -= 4; s += 4; l += 4; r += 4;
+	}
+    }
+#elif defined(SNDK_NEON)
+    const int16x4_t gl = vdup_n_s16((short)vl);
+    const int16x4_t gr = vdup_n_s16((short)vr);
+    for (; n >= 8; n -= 8, s += 8, l += 8, r += 8) {
+	const int16x8_t x = vld1q_s16(s);
+	const int16x4_t a = vget_low_s16(x), b = vget_high_s16(x);
+	vst1q_s32(l,     vmlal_s16(vld1q_s32(l),     a, gl));
+	vst1q_s32(l + 4, vmlal_s16(vld1q_s32(l + 4), b, gl));
+	vst1q_s32(r,     vmlal_s16(vld1q_s32(r),     a, gr));
+	vst1q_s32(r + 4, vmlal_s16(vld1q_s32(r + 4), b, gr));
+    }
+#endif
+    sndk_mac_plain(s, n, l, r, vl, vr);
 }
 
-static float
-sndk_mix16(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	   uint32_t step_i, uint32_t step_f, float *out, int n,
-	   float *pl, float *pr, float dl, float dr)
+/* The same with the gains moving, a step every SNDK_RAMP samples: the
+ * samples from i * SNDK_RAMP on are taken at gain (al + i * dl) >> 16 and
+ * (ar + i * dr) >> 16.  (A gain is a whole number, so one that moves
+ * across a frame moves in steps however often it is worked out; sixteen
+ * samples are a third of a millisecond.)  The gains stay within 0 and
+ * 32767 all the way. */
+#define SNDK_RAMP 16
+
+static void
+sndk_mac_ramp_plain(const short *s, int n, int *l, int *r,
+		    int al, int ar, int dl, int dr)
 {
-    float last = 0.0f;
-    SNDK_VECTOR_LOOP(SNDK_S16, sndk_plain16);
+    int i;
+    for (i = 0; i < n; i++) {
+	if (i && !(i & (SNDK_RAMP - 1))) {
+	    al += dl;
+	    ar += dr;
+	}
+	l[i] += s[i] * (al >> 16);
+	r[i] += s[i] * (ar >> 16);
+    }
 }
 
-#else /* !SNDK_SIMD */
-
-static float
-sndk_mix8(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	  uint32_t step_i, uint32_t step_f, float *out, int n,
-	  float *pl, float *pr, float dl, float dr)
+static void
+sndk_mac_ramp(const short *s, int n, int *l, int *r,
+	      int al, int ar, int dl, int dr)
 {
-    return sndk_plain8(pcm, pidx, pfrac, step_i, step_f, out, n, pl, pr,
-		       dl, dr, 0.0f);
+#if defined(SNDK_SSE2)
+    if (SNDK_HEAD(l, r) == 0) {
+	const __m128i zero = _mm_setzero_si128();
+	const __m128i sl = _mm_set1_epi32(dl), sr = _mm_set1_epi32(dr);
+	__m128i xl = _mm_set1_epi32(al), xr = _mm_set1_epi32(ar);
+	for (; n >= 16; n -= 16, s += 16, l += 16, r += 16) {
+	    const __m128i gl = _mm_srli_epi32(xl, 16);
+	    const __m128i gr = _mm_srli_epi32(xr, 16);
+	    SNDK_MAC8(0);
+	    SNDK_MAC8(8);
+	    xl = _mm_add_epi32(xl, sl);
+	    xr = _mm_add_epi32(xr, sr);
+	    al += dl;
+	    ar += dr;
+	}
+    }
+#elif defined(SNDK_NEON)
+    for (; n >= 16; n -= 16, s += 16, l += 16, r += 16) {
+	const int16x4_t gl = vdup_n_s16((short)(al >> 16));
+	const int16x4_t gr = vdup_n_s16((short)(ar >> 16));
+	const int16x8_t x = vld1q_s16(s), y = vld1q_s16(s + 8);
+	vst1q_s32(l,      vmlal_s16(vld1q_s32(l),      vget_low_s16(x),  gl));
+	vst1q_s32(l + 4,  vmlal_s16(vld1q_s32(l + 4),  vget_high_s16(x), gl));
+	vst1q_s32(l + 8,  vmlal_s16(vld1q_s32(l + 8),  vget_low_s16(y),  gl));
+	vst1q_s32(l + 12, vmlal_s16(vld1q_s32(l + 12), vget_high_s16(y), gl));
+	vst1q_s32(r,      vmlal_s16(vld1q_s32(r),      vget_low_s16(x),  gr));
+	vst1q_s32(r + 4,  vmlal_s16(vld1q_s32(r + 4),  vget_high_s16(x), gr));
+	vst1q_s32(r + 8,  vmlal_s16(vld1q_s32(r + 8),  vget_low_s16(y),  gr));
+	vst1q_s32(r + 12, vmlal_s16(vld1q_s32(r + 12), vget_high_s16(y), gr));
+	al += dl;
+	ar += dr;
+    }
+#endif
+    sndk_mac_ramp_plain(s, n, l, r, al, ar, dl, dr);
 }
 
-static float
-sndk_mix16(const unsigned char *pcm, uint32_t *pidx, uint32_t *pfrac,
-	   uint32_t step_i, uint32_t step_f, float *out, int n,
-	   float *pl, float *pr, float dl, float dr)
+/* n values of the bus to nothing */
+static void
+sndk_zero(int *p, int n)
 {
-    return sndk_plain16(pcm, pidx, pfrac, step_i, step_f, out, n, pl, pr,
-			dl, dr, 0.0f);
+    int i = 0;
+#if defined(SNDK_SSE2)
+    const __m128i zero = _mm_setzero_si128();
+    for (; i + 8 <= n; i += 8) {
+	_mm_storeu_si128((__m128i *)(p + i), zero);
+	_mm_storeu_si128((__m128i *)(p + i + 4), zero);
+    }
+#elif defined(SNDK_NEON)
+    const int32x4_t zero = vdupq_n_s32(0);
+    for (; i + 8 <= n; i += 8) {
+	vst1q_s32(p + i, zero);
+	vst1q_s32(p + i + 4, zero);
+    }
+#endif
+    for (; i < n; i++)
+	p[i] = 0;
 }
-
-#endif /* SNDK_SIMD */
 
 /* ------------------------------------------------------------------ */
 /* The output pass                                                      */
 /* ------------------------------------------------------------------ */
 
-/* The largest magnitude among n samples; a NaN among them comes back
- * as a NaN (the vector maximum alone would lose it). */
+/* Noise to round with: SNDK_DITHER values, each the difference of two
+ * uniform numbers under SNDK_UNITY (so between -1 and 1 output steps,
+ * triangular) plus the half step that makes the shift round.  Read in
+ * short runs from places of the caller's choosing, so what repeats is not
+ * heard; small, so that it is at hand in the cache. */
+#define SNDK_DITHER 512
+
+static void
+sndk_dither_fill(int *table, float *ftable)
+{
+    unsigned x = 0x9E3779B9u;
+    int i;
+    for (i = 0; i < SNDK_DITHER; i++) {
+	int a, b;
+	x ^= x << 13; x ^= x >> 17; x ^= x << 5;
+	a  = (int)(x & (SNDK_UNITY - 1));
+	b  = (int)((x >> 16) & (SNDK_UNITY - 1));
+	table[i]  = a - b + SNDK_UNITY / 2;
+	/* (for sndk_f_to_s16: in output steps, and 32768 up) */
+	ftable[i] = (float)table[i] * (1.0f / (float)SNDK_UNITY) + 32768.0f;
+    }
+}
+
+/* The bus as 16 bit output, left and right in turn: each value plus its
+ * noise, shifted down, and held at full scale.  dither has n values to
+ * read for each side, the right side's starting SNDK_DITHER / 2 on.
+ * Returns the largest magnitude written (32768 at most). */
+static int
+sndk_out16_plain(const int *l, const int *r, int n, short *out,
+		 const int *dither)
+{
+    int i, lo = 0, hi = 0;
+    for (i = 0; i < n; i++) {
+	int a = (l[i] + dither[i]) >> SNDK_UNITY_BITS;
+	int b = (r[i] + dither[i + SNDK_DITHER / 2]) >> SNDK_UNITY_BITS;
+	a = a > 32767 ? 32767 : a < -32768 ? -32768 : a;
+	b = b > 32767 ? 32767 : b < -32768 ? -32768 : b;
+	out[i * 2]     = (short)a;
+	out[i * 2 + 1] = (short)b;
+	if (a > hi) hi = a;
+	if (a < lo) lo = a;
+	if (b > hi) hi = b;
+	if (b < lo) lo = b;
+    }
+    return hi > -lo ? hi : -lo;
+}
+
+static int
+sndk_out16(const int *l, const int *r, int n, short *out, const int *dither)
+{
+    int peak = 0, p;
+#if defined(SNDK_SSE2)
+    const int head = SNDK_HEAD(l, r);
+    if (head >= 0 && n >= head + 8) {
+	__m128i mx = _mm_setzero_si128(), mn = _mm_setzero_si128();
+	short t[8];
+	int k;
+	if (head) {
+	    peak = sndk_out16_plain(l, r, head, out, dither);
+	    l += head; r += head; out += head * 2; dither += head; n -= head;
+	}
+	for (; n >= 8; n -= 8, l += 8, r += 8, out += 16, dither += 8) {
+	    __m128i a0 = _mm_add_epi32(_mm_loadu_si128((const __m128i *)dither),
+				       _mm_load_si128((const __m128i *)l));
+	    __m128i a1 = _mm_add_epi32(_mm_loadu_si128((const __m128i *)(dither + 4)),
+				       _mm_load_si128((const __m128i *)(l + 4)));
+	    __m128i b0 = _mm_add_epi32(_mm_loadu_si128((const __m128i *)(dither + SNDK_DITHER / 2)),
+				       _mm_load_si128((const __m128i *)r));
+	    __m128i b1 = _mm_add_epi32(_mm_loadu_si128((const __m128i *)(dither + SNDK_DITHER / 2 + 4)),
+				       _mm_load_si128((const __m128i *)(r + 4)));
+	    a0 = _mm_packs_epi32(_mm_srai_epi32(a0, SNDK_UNITY_BITS),
+				 _mm_srai_epi32(a1, SNDK_UNITY_BITS));
+	    b0 = _mm_packs_epi32(_mm_srai_epi32(b0, SNDK_UNITY_BITS),
+				 _mm_srai_epi32(b1, SNDK_UNITY_BITS));
+	    mx = _mm_max_epi16(mx, _mm_max_epi16(a0, b0));
+	    mn = _mm_min_epi16(mn, _mm_min_epi16(a0, b0));
+	    _mm_storeu_si128((__m128i *)out,       _mm_unpacklo_epi16(a0, b0));
+	    _mm_storeu_si128((__m128i *)(out + 8), _mm_unpackhi_epi16(a0, b0));
+	}
+	_mm_storeu_si128((__m128i *)t, mx);
+	for (k = 0; k < 8; k++)
+	    if (t[k] > peak)
+		peak = t[k];
+	_mm_storeu_si128((__m128i *)t, mn);
+	for (k = 0; k < 8; k++)
+	    if (-t[k] > peak)
+		peak = -t[k];
+    }
+#elif defined(SNDK_NEON)
+    int16x8_t mx = vdupq_n_s16(0), mn = vdupq_n_s16(0);
+    short t[8];
+    int k;
+    for (; n >= 8; n -= 8, l += 8, r += 8, out += 16, dither += 8) {
+	int16x8x2_t o;
+	o.val[0] = vcombine_s16(
+		vqshrn_n_s32(vaddq_s32(vld1q_s32(l), vld1q_s32(dither)), SNDK_UNITY_BITS),
+		vqshrn_n_s32(vaddq_s32(vld1q_s32(l + 4), vld1q_s32(dither + 4)), SNDK_UNITY_BITS));
+	o.val[1] = vcombine_s16(
+		vqshrn_n_s32(vaddq_s32(vld1q_s32(r), vld1q_s32(dither + SNDK_DITHER / 2)), SNDK_UNITY_BITS),
+		vqshrn_n_s32(vaddq_s32(vld1q_s32(r + 4), vld1q_s32(dither + SNDK_DITHER / 2 + 4)), SNDK_UNITY_BITS));
+	mx = vmaxq_s16(mx, vmaxq_s16(o.val[0], o.val[1]));
+	mn = vminq_s16(mn, vminq_s16(o.val[0], o.val[1]));
+	vst2q_s16(out, o);
+    }
+    vst1q_s16(t, mx);
+    for (k = 0; k < 8; k++)
+	if (t[k] > peak)
+	    peak = t[k];
+    vst1q_s16(t, mn);
+    for (k = 0; k < 8; k++)
+	if (-t[k] > peak)
+	    peak = -t[k];
+#endif
+    p = sndk_out16_plain(l, r, n, out, dither);
+    return p > peak ? p : peak;
+}
+
+/* The bus as 16 bit output under a gain that moves: k is the gain times
+ * 32768 (the gain is 1 or under), and dk is added to it every four
+ * frames.  The noise is from the float table, as sndk_f_to_s16 takes it.
+ * Returns the largest magnitude there was before the gain, full scale
+ * being 1. */
+static float
+sndk_out16_gain_plain(const int *l, const int *r, int n, short *out,
+		      const float *dither, float k, float dk)
+{
+    const float full = 1.0f / SNDK_BUS_FULL;
+    float peak = 0.0f;
+    int i;
+    for (i = 0; i < n; i++) {
+	const float a = (float)l[i] * full, b = (float)r[i] * full;
+	float x, y;
+	if (i && !(i & 3))
+	    k += dk;
+	x = a * k + dither[i * 2];
+	y = b * k + dither[i * 2 + 1];
+	if (a > peak) peak = a; else if (-a > peak) peak = -a;
+	if (b > peak) peak = b; else if (-b > peak) peak = -b;
+	if (!(x > 0.0f)) x = 0.0f; else if (x > 65535.0f) x = 65535.0f;
+	if (!(y > 0.0f)) y = 0.0f; else if (y > 65535.0f) y = 65535.0f;
+	out[i * 2]     = (short)((int)x - 32768);
+	out[i * 2 + 1] = (short)((int)y - 32768);
+    }
+    return peak;
+}
+
+static float
+sndk_out16_gain(const int *l, const int *r, int n, short *out,
+		const float *dither, float k, float dk)
+{
+    float peak = 0.0f, t;
+    int i = 0;
+#if defined(SNDK_SSE2)
+    if (n >= 4) {
+	const __m128  sign = _mm_set1_ps(-0.0f), full = _mm_set1_ps(1.0f / SNDK_BUS_FULL);
+	const __m128  top  = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
+	const __m128i back = _mm_set1_epi32(32768);
+	const __m128  step = _mm_set1_ps(dk);
+	__m128 m = _mm_setzero_ps(), kv = _mm_set1_ps(k);
+	float q[4];
+	for (; i + 4 <= n; i += 4, kv = _mm_add_ps(kv, step)) {
+	    const __m128 a = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_loadu_si128((const __m128i *)(l + i))), full);
+	    const __m128 b = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_loadu_si128((const __m128i *)(r + i))), full);
+	    const __m128 ak = _mm_mul_ps(a, kv), bk = _mm_mul_ps(b, kv);
+	    __m128 x = _mm_add_ps(_mm_unpacklo_ps(ak, bk), _mm_loadu_ps(dither + i * 2));
+	    __m128 y = _mm_add_ps(_mm_unpackhi_ps(ak, bk), _mm_loadu_ps(dither + i * 2 + 4));
+	    m = _mm_max_ps(m, _mm_max_ps(_mm_andnot_ps(sign, a), _mm_andnot_ps(sign, b)));
+	    x = _mm_min_ps(_mm_max_ps(x, zero), top);
+	    y = _mm_min_ps(_mm_max_ps(y, zero), top);
+	    _mm_storeu_si128((__m128i *)(out + i * 2), _mm_packs_epi32(
+			_mm_sub_epi32(_mm_cvttps_epi32(x), back),
+			_mm_sub_epi32(_mm_cvttps_epi32(y), back)));
+	}
+	_mm_storeu_ps(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+	_mm_store_ss(&k, kv);
+    }
+#elif defined(SNDK_NEON)
+    if (n >= 4) {
+	const float32x4_t full = vdupq_n_f32(1.0f / SNDK_BUS_FULL);
+	const float32x4_t top  = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
+	const int32x4_t   back = vdupq_n_s32(32768);
+	float32x4_t m = vdupq_n_f32(0.0f);
+	float q[4];
+	for (; i + 4 <= n; i += 4, k += dk) {
+	    const float32x4_t kv = vdupq_n_f32(k);
+	    const float32x4_t a = vmulq_f32(vcvtq_f32_s32(vld1q_s32(l + i)), full);
+	    const float32x4_t b = vmulq_f32(vcvtq_f32_s32(vld1q_s32(r + i)), full);
+	    const float32x4x2_t z = vzipq_f32(vmulq_f32(a, kv), vmulq_f32(b, kv));
+	    float32x4_t x = vaddq_f32(z.val[0], vld1q_f32(dither + i * 2));
+	    float32x4_t y = vaddq_f32(z.val[1], vld1q_f32(dither + i * 2 + 4));
+	    m = vmaxq_f32(m, vmaxq_f32(vabsq_f32(a), vabsq_f32(b)));
+	    x = vminq_f32(vbslq_f32(vcgtq_f32(x, zero), x, zero), top);
+	    y = vminq_f32(vbslq_f32(vcgtq_f32(y, zero), y, zero), top);
+	    vst1q_s16(out + i * 2, vcombine_s16(
+			vmovn_s32(vsubq_s32(vcvtq_s32_f32(x), back)),
+			vmovn_s32(vsubq_s32(vcvtq_s32_f32(y), back))));
+	}
+	vst1q_f32(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+    }
+#endif
+    t = sndk_out16_gain_plain(l + i, r + i, n - i, out + i * 2, dither + i * 2,
+			      k, dk);
+    return t > peak ? t : peak;
+}
+
+/* The bus as floats, left and right in turn, each value times g (the
+ * bus's full scale is SNDK_BUS_FULL).  Returns the largest magnitude
+ * written. */
+static float
+sndk_outf_plain(const int *l, const int *r, int n, float *out, float g)
+{
+    float peak = 0.0f;
+    int i;
+    for (i = 0; i < n; i++) {
+	const float a = (float)l[i] * g, b = (float)r[i] * g;
+	out[i * 2]     = a;
+	out[i * 2 + 1] = b;
+	if (a > peak) peak = a; else if (-a > peak) peak = -a;
+	if (b > peak) peak = b; else if (-b > peak) peak = -b;
+    }
+    return peak;
+}
+
+static float
+sndk_outf(const int *l, const int *r, int n, float *out, float g)
+{
+    float peak = 0.0f, t;
+#if defined(SNDK_SSE2)
+    const int head = SNDK_HEAD(l, r);
+    if (head >= 0 && n >= head + 4) {
+	const __m128 sign = _mm_set1_ps(-0.0f), k = _mm_set1_ps(g);
+	__m128 m;
+	float q[4];
+	if (head) {
+	    peak = sndk_outf_plain(l, r, head, out, g);
+	    l += head; r += head; out += head * 2; n -= head;
+	}
+	m = _mm_set1_ps(peak);
+	for (; n >= 4; n -= 4, l += 4, r += 4, out += 8) {
+	    const __m128 a = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_load_si128((const __m128i *)l)), k);
+	    const __m128 b = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_load_si128((const __m128i *)r)), k);
+	    m = _mm_max_ps(m, _mm_max_ps(_mm_andnot_ps(sign, a), _mm_andnot_ps(sign, b)));
+	    _mm_storeu_ps(out,     _mm_unpacklo_ps(a, b));
+	    _mm_storeu_ps(out + 4, _mm_unpackhi_ps(a, b));
+	}
+	_mm_storeu_ps(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+    }
+#elif defined(SNDK_NEON)
+    if (n >= 4) {
+	const float32x4_t k = vdupq_n_f32(g);
+	float32x4_t m = vdupq_n_f32(0.0f);
+	float q[4];
+	for (; n >= 4; n -= 4, l += 4, r += 4, out += 8) {
+	    float32x4x2_t o;
+	    o.val[0] = vmulq_f32(vcvtq_f32_s32(vld1q_s32(l)), k);
+	    o.val[1] = vmulq_f32(vcvtq_f32_s32(vld1q_s32(r)), k);
+	    m = vmaxq_f32(m, vmaxq_f32(vabsq_f32(o.val[0]), vabsq_f32(o.val[1])));
+	    vst2q_f32(out, o);
+	}
+	vst1q_f32(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+    }
+#endif
+    t = sndk_outf_plain(l, r, n, out, g);
+    return t > peak ? t : peak;
+}
+
+/* The bus as floats under a gain that moves: k, and dk added to it every
+ * four frames.  Returns the largest magnitude there was before the gain,
+ * full scale being 1. */
+static float
+sndk_outf_gain_plain(const int *l, const int *r, int n, float *out,
+		     float k, float dk)
+{
+    const float full = 1.0f / SNDK_BUS_FULL;
+    float peak = 0.0f;
+    int i;
+    for (i = 0; i < n; i++) {
+	const float a = (float)l[i] * full, b = (float)r[i] * full;
+	if (i && !(i & 3))
+	    k += dk;
+	out[i * 2]     = a * k;
+	out[i * 2 + 1] = b * k;
+	if (a > peak) peak = a; else if (-a > peak) peak = -a;
+	if (b > peak) peak = b; else if (-b > peak) peak = -b;
+    }
+    return peak;
+}
+
+static float
+sndk_outf_gain(const int *l, const int *r, int n, float *out, float k, float dk)
+{
+    float peak = 0.0f, t;
+    int i = 0;
+#if defined(SNDK_SSE2)
+    if (n >= 4) {
+	const __m128 sign = _mm_set1_ps(-0.0f), full = _mm_set1_ps(1.0f / SNDK_BUS_FULL);
+	const __m128 step = _mm_set1_ps(dk);
+	__m128 m = _mm_setzero_ps(), kv = _mm_set1_ps(k);
+	float q[4];
+	for (; i + 4 <= n; i += 4, kv = _mm_add_ps(kv, step)) {
+	    const __m128 a = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_loadu_si128((const __m128i *)(l + i))), full);
+	    const __m128 b = _mm_mul_ps(_mm_cvtepi32_ps(
+			_mm_loadu_si128((const __m128i *)(r + i))), full);
+	    const __m128 ak = _mm_mul_ps(a, kv), bk = _mm_mul_ps(b, kv);
+	    m = _mm_max_ps(m, _mm_max_ps(_mm_andnot_ps(sign, a), _mm_andnot_ps(sign, b)));
+	    _mm_storeu_ps(out + i * 2,     _mm_unpacklo_ps(ak, bk));
+	    _mm_storeu_ps(out + i * 2 + 4, _mm_unpackhi_ps(ak, bk));
+	}
+	_mm_storeu_ps(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+	_mm_store_ss(&k, kv);
+    }
+#elif defined(SNDK_NEON)
+    if (n >= 4) {
+	const float32x4_t full = vdupq_n_f32(1.0f / SNDK_BUS_FULL);
+	float32x4_t m = vdupq_n_f32(0.0f);
+	float q[4];
+	for (; i + 4 <= n; i += 4, k += dk) {
+	    const float32x4_t kv = vdupq_n_f32(k);
+	    const float32x4_t a = vmulq_f32(vcvtq_f32_s32(vld1q_s32(l + i)), full);
+	    const float32x4_t b = vmulq_f32(vcvtq_f32_s32(vld1q_s32(r + i)), full);
+	    float32x4x2_t o;
+	    o.val[0] = vmulq_f32(a, kv);
+	    o.val[1] = vmulq_f32(b, kv);
+	    m = vmaxq_f32(m, vmaxq_f32(vabsq_f32(a), vabsq_f32(b)));
+	    vst2q_f32(out + i * 2, o);
+	}
+	vst1q_f32(q, m);
+	peak = q[0];
+	if (q[1] > peak) peak = q[1];
+	if (q[2] > peak) peak = q[2];
+	if (q[3] > peak) peak = q[3];
+    }
+#endif
+    t = sndk_outf_gain_plain(l + i, r + i, n - i, out + i * 2, k, dk);
+    return t > peak ? t : peak;
+}
+
+/* The largest magnitude among n floats; a NaN among them comes back as
+ * a NaN (the vector maximum alone would lose it). */
 static float
 sndk_peak(const float *p, int n)
 {
@@ -302,106 +786,133 @@ sndk_peak(const float *p, int n)
     return peak;
 }
 
-/* n samples times g, in place. */
+/* The largest magnitude in each block of four frames (eight floats) of
+ * `blocks` whole blocks. */
 static void
-sndk_scale(float *p, int n, float g)
+sndk_block_peaks(const float *p, int blocks, float *peaks)
 {
-    int i = 0;
-#ifdef SNDK_SIMD
-    const sndk_v4 vg = SNDK_SET1(g);
-    for (; i + 4 <= n; i += 4)
-	SNDK_STORE(p + i, SNDK_MUL(SNDK_LOAD(p + i), vg));
+    int b = 0;
+#if defined(SNDK_SSE2)
+    const __m128 sign = _mm_set1_ps(-0.0f);
+    for (; b < blocks; b++) {
+	__m128 m = _mm_max_ps(_mm_andnot_ps(sign, _mm_loadu_ps(p + b * 8)),
+			      _mm_andnot_ps(sign, _mm_loadu_ps(p + b * 8 + 4)));
+	m = _mm_max_ps(m, _mm_movehl_ps(m, m));
+	m = _mm_max_ss(m, _mm_shuffle_ps(m, m, 1));
+	_mm_store_ss(peaks + b, m);
+    }
+#else
+    for (; b < blocks; b++) {
+	float m = 0.0f;
+	int i;
+	for (i = 0; i < 8; i++) {
+	    float a = p[b * 8 + i] < 0.0f ? -p[b * 8 + i] : p[b * 8 + i];
+	    if (a > m)
+		m = a;
+	}
+	peaks[b] = m;
+    }
 #endif
-    for (; i < n; i++)
-	p[i] *= g;
 }
 
-/* n float samples in [-1, 1] to signed 16 bit, rounded to the nearest
- * step, with triangular dither of one step either way: what is lost in
- * the narrowing then comes out as a faint steady hiss and not as
- * distortion that follows the signal.  state is four words of the
- * dither's generator, none of them zero.  A word is stepped once for
- * two samples (2k and 2k + 1 take word k & 3, its low and its high
- * half, each half's two bytes being the two uniform numbers), so the
- * plain loop and the vector ones give the same numbers. */
+/* Block b of four frames times a gain that goes from g[b] to e[b]
+ * across it (reaching e[b] with the frame after its last), for `blocks`
+ * whole blocks. */
 static void
-sndk_to_s16(const float *in, short *out, int n, uint32_t *state)
+sndk_gain_blocks(float *p, int blocks, const float *g, const float *e)
+{
+    int b = 0;
+#if defined(SNDK_SSE2)
+    const __m128 w0 = _mm_setr_ps(0.0f, 0.0f, 0.25f, 0.25f);
+    const __m128 w1 = _mm_setr_ps(0.5f, 0.5f, 0.75f, 0.75f);
+    for (; b < blocks; b++) {
+	const __m128 a = _mm_set1_ps(g[b]);
+	const __m128 d = _mm_set1_ps(e[b] - g[b]);
+	_mm_storeu_ps(p + b * 8, _mm_mul_ps(_mm_loadu_ps(p + b * 8),
+		    _mm_add_ps(a, _mm_mul_ps(d, w0))));
+	_mm_storeu_ps(p + b * 8 + 4, _mm_mul_ps(_mm_loadu_ps(p + b * 8 + 4),
+		    _mm_add_ps(a, _mm_mul_ps(d, w1))));
+    }
+#else
+    for (; b < blocks; b++) {
+	const float a = g[b], d = e[b] - g[b];
+	int k;
+	for (k = 0; k < 4; k++) {
+	    const float gk = a + d * (0.25f * (float)k);
+	    p[b * 8 + k * 2]     *= gk;
+	    p[b * 8 + k * 2 + 1] *= gk;
+	}
+    }
+#endif
+}
+
+/* n floats, the pair i times (g + i * dg) */
+static void
+sndk_ramp(float *p, int frames, float g, float dg)
+{
+    int i;
+    for (i = 0; i < frames; i++) {
+	const float k = g + (float)i * dg;
+	p[i * 2]     *= k;
+	p[i * 2 + 1] *= k;
+    }
+}
+
+/* Floats (full scale at 1) as 16 bit output: each times 32768 plus its
+ * noise, rounded down and held at full scale.  dither has n values, from
+ * sndk_dither_fill's float table. */
+static void
+sndk_f_to_s16_plain(const float *in, short *out, int n, const float *dither)
+{
+    int i;
+    for (i = 0; i < n; i++) {
+	float v = in[i] * 32768.0f + dither[i];
+	if (!(v > 0.0f))
+	    v = 0.0f;		/* (a NaN too) */
+	else if (v > 65535.0f)
+	    v = 65535.0f;
+	out[i] = (short)((int)v - 32768);
+    }
+}
+
+static void
+sndk_f_to_s16(const float *in, short *out, int n, const float *dither)
 {
     int i = 0;
 #if defined(SNDK_SSE2)
-    if (n >= 8) {
-	const __m128  scale = _mm_set1_ps(32767.0f);
-	const __m128  bias  = _mm_set1_ps(32768.5f), unit = _mm_set1_ps(1.0f / 256.0f);
-	const __m128i low   = _mm_set1_epi16(0x00FF), back = _mm_set1_epi32(32768);
-	__m128i x = _mm_loadu_si128((const __m128i *)state);
-	for (; i + 8 <= n; i += 8) {
-	    __m128i t, q0, q1;
-	    __m128 v0, v1;
-	    x  = _mm_xor_si128(x, _mm_slli_epi32(x, 13));
-	    x  = _mm_xor_si128(x, _mm_srli_epi32(x, 17));
-	    x  = _mm_xor_si128(x, _mm_slli_epi32(x, 5));
-	    t  = _mm_sub_epi16(_mm_and_si128(x, low), _mm_srli_epi16(x, 8));
-	    v0 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(t, t), 16)), unit);
-	    v1 = _mm_mul_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpackhi_epi16(t, t), 16)), unit);
-	    v0 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i), scale), v0), bias);
-	    v1 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i + 4), scale), v1), bias);
-	    q0 = _mm_sub_epi32(_mm_cvttps_epi32(v0), back);
-	    q1 = _mm_sub_epi32(_mm_cvttps_epi32(v1), back);
-	    _mm_storeu_si128((__m128i *)(out + i), _mm_packs_epi32(q0, q1));
-	}
-	_mm_storeu_si128((__m128i *)state, x);
+    const __m128  scale = _mm_set1_ps(32768.0f);
+    const __m128  top   = _mm_set1_ps(65535.0f), zero = _mm_setzero_ps();
+    const __m128i back  = _mm_set1_epi32(32768);
+    for (; i + 8 <= n; i += 8) {
+	__m128 v0 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i), scale),
+			       _mm_loadu_ps(dither + i));
+	__m128 v1 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(in + i + 4), scale),
+			       _mm_loadu_ps(dither + i + 4));
+	/* (max first: it gives its second operand for a NaN) */
+	v0 = _mm_min_ps(_mm_max_ps(v0, zero), top);
+	v1 = _mm_min_ps(_mm_max_ps(v1, zero), top);
+	_mm_storeu_si128((__m128i *)(out + i), _mm_packs_epi32(
+		    _mm_sub_epi32(_mm_cvttps_epi32(v0), back),
+		    _mm_sub_epi32(_mm_cvttps_epi32(v1), back)));
     }
 #elif defined(SNDK_NEON)
-    if (n >= 8) {
-	const float32x4_t scale = vdupq_n_f32(32767.0f);
-	const float32x4_t bias  = vdupq_n_f32(32768.5f), unit = vdupq_n_f32(1.0f / 256.0f);
-	const uint16x8_t  low   = vdupq_n_u16(0x00FF);
-	const int32x4_t   back  = vdupq_n_s32(32768);
-	uint32x4_t x = vld1q_u32(state);
-	for (; i + 8 <= n; i += 8) {
-	    uint16x8_t h;
-	    int16x8_t t;
-	    float32x4_t v0, v1;
-	    int32x4_t q0, q1;
-	    x  = veorq_u32(x, vshlq_n_u32(x, 13));
-	    x  = veorq_u32(x, vshrq_n_u32(x, 17));
-	    x  = veorq_u32(x, vshlq_n_u32(x, 5));
-	    h  = vreinterpretq_u16_u32(x);
-	    t  = vsubq_s16(vreinterpretq_s16_u16(vandq_u16(h, low)),
-			   vreinterpretq_s16_u16(vshrq_n_u16(h, 8)));
-	    v0 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_low_s16(t))), unit);
-	    v1 = vmulq_f32(vcvtq_f32_s32(vmovl_s16(vget_high_s16(t))), unit);
-	    v0 = vaddq_f32(vaddq_f32(vmulq_f32(vld1q_f32(in + i), scale), v0), bias);
-	    v1 = vaddq_f32(vaddq_f32(vmulq_f32(vld1q_f32(in + i + 4), scale), v1), bias);
-	    q0 = vsubq_s32(vcvtq_s32_f32(v0), back);
-	    q1 = vsubq_s32(vcvtq_s32_f32(v1), back);
-	    vst1q_s16(out + i, vcombine_s16(vqmovn_s32(q0), vqmovn_s32(q1)));
-	}
-	vst1q_u32(state, x);
+    const float32x4_t scale = vdupq_n_f32(32768.0f);
+    const float32x4_t top   = vdupq_n_f32(65535.0f), zero = vdupq_n_f32(0.0f);
+    const int32x4_t   back  = vdupq_n_s32(32768);
+    for (; i + 8 <= n; i += 8) {
+	float32x4_t v0 = vaddq_f32(vmulq_f32(vld1q_f32(in + i), scale), vld1q_f32(dither + i));
+	float32x4_t v1 = vaddq_f32(vmulq_f32(vld1q_f32(in + i + 4), scale), vld1q_f32(dither + i + 4));
+	/* (a NaN compares false and takes zero) */
+	v0 = vminq_f32(vbslq_f32(vcgtq_f32(v0, zero), v0, zero), top);
+	v1 = vminq_f32(vbslq_f32(vcgtq_f32(v1, zero), v1, zero), top);
+	vst1q_s16(out + i, vcombine_s16(
+		    vmovn_s32(vsubq_s32(vcvtq_s32_f32(v0), back)),
+		    vmovn_s32(vsubq_s32(vcvtq_s32_f32(v1), back))));
     }
 #endif
-    for (; i < n; i++) {
-	uint32_t x = state[(i >> 1) & 3], half;
-	float v;
-	int q;
-	if (!(i & 1)) {
-	    x ^= x << 13;
-	    x ^= x >> 17;
-	    x ^= x << 5;
-	    state[(i >> 1) & 3] = x;
-	}
-	half = (i & 1) ? x >> 16 : x & 0xFFFF;
-	v = (in[i] * 32767.0f
-	     + (float)((int)(half & 0xFF) - (int)(half >> 8)) * (1.0f / 256.0f))
-	  + 32768.5f;
-	/* (kept inside what the cast can hold; the vector loops saturate) */
-	if (v < -65536.0f)
-	    v = -65536.0f;
-	else if (v > 131072.0f)
-	    v = 131072.0f;
-	q = (int)v - 32768;
-	out[i] = (short)(q < -32768 ? -32768 : q > 32767 ? 32767 : q);
-    }
+    sndk_f_to_s16_plain(in + i, out + i, n - i, dither + i);
 }
+
+#endif /* SNDK_MIXER */
 
 #endif /* SND_KERNEL_H */

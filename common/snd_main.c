@@ -20,15 +20,23 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* snd_main.c -- the sound system
  *
  * Each video frame the platform layer asks for that frame's samples and
- * hands the buffer it gets back to the frontend.  There is no output
- * ring, no play cursor and no paint buffer in between: every voice is
- * mixed straight into the buffer that leaves the core.
+ * hands what it gets to the frontend.  There is no output ring and no
+ * play cursor.
  *
- * A voice reads its sound's samples where the file has them (8 or 16 bit,
- * at the file's own rate, usually inside the mapped pack) and resamples
- * them as it mixes, with a 32.32 fixed point position and linear
- * interpolation that runs across the loop point.  Loading a sound
- * therefore converts and allocates nothing.
+ * It is run once a frame with nothing of it in the cache, so what it
+ * costs is mostly what it touches, and it is laid out for that:
+ *
+ *  - A sound is resampled once, when it is loaded, to 16 bit samples at
+ *    the output rate (snd_mem.c).  A voice is then added to the mix with
+ *    a multiply and an add, sixteen samples a step
+ *    (common/snd_kernel.h), and its samples are asked for ahead of the
+ *    loop that reads them.
+ *  - S_Update leaves a list of the voices that have something to add,
+ *    and S_Render goes through that and nothing else.  A voice that is
+ *    not heard is not visited at all: it is moved on when it next is.
+ *    A static sound out of range is passed by on sixteen bytes.
+ *  - The mix is a bus of 32 bit integers.  While nothing in it passes
+ *    full scale, which is nearly always, it leaves in one pass.
  *
  * Three things keep the output free of clicks:
  *  - a voice's gains move to their new values over the frame instead of
@@ -36,9 +44,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  *  - where a voice starts, stops, is cut off or is replaced, the step it
  *    would leave in the output is taken up by an offset that dies away
  *    over a couple of milliseconds;
- *  - the sum is not clamped at full scale: a limiter turns a passage
- *    that would pass it down as a whole, and sees a millisecond ahead
- *    so that it is down before the peak arrives.
+ *  - the sum is not clamped at full scale: its level follows how loud
+ *    things have been, and a limiter that sees a millisecond ahead is
+ *    down before a peak arrives (S_Level, S_Finish).
  */
 
 #include <math.h>
@@ -58,6 +66,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "bgmusic.h"
 #include "sys.h"
 #include "host.h"
+#define SNDK_MIXER
 #include "snd_kernel.h"
 
 typedef struct {
@@ -70,12 +79,13 @@ typedef struct {
     float leftvol, rightvol;	/* what the gains are heading for, 0-255;
 				 * not rounded to whole steps */
 
-    uint32_t pos;		/* sample the next output sample starts in */
-    uint32_t frac;		/* and how far into it, in 2^-32 */
-    uint32_t idle;		/* output frames a looping voice has not
-				 * been moved on by yet, while unheard */
-    float gain_l, gain_r;	/* gains in effect, sample units to output */
-    float out_l, out_r;		/* what it last added to the output */
+    int pos;			/* next sample of the sound, at the output rate */
+    int gain_l, gain_r;		/* gains in effect, 0 to SNDK_UNITY */
+    int out_l, out_r;		/* what it last added to the bus */
+    unsigned seen;		/* snd_clock when pos was where the voice was:
+				 * a voice that is not heard is not visited,
+				 * and is moved on when it next is */
+    unsigned listed;		/* the S_Update that put it on snd_heard */
     qboolean fresh;		/* started since the last frame was mixed */
 } channel_t;
 
@@ -86,6 +96,24 @@ typedef struct {
  */
 static channel_t channels[MAX_CHANNELS];
 static int total_channels;
+
+/* The voices S_Update found to have something to add, for S_Render to
+ * go through in place of every channel there is.  Good for the one
+ * S_Render after it, and only while no voice was started since. */
+static unsigned short snd_heard[MAX_CHANNELS];
+static int      snd_heard_count;
+static qboolean snd_heard_valid;
+static unsigned snd_update = 1;		/* S_Update calls so far */
+/* What S_Update needs of a static sound to pass it by while it is out of
+ * range, as most of a level's are at any moment: where it is and the
+ * square of how far it carries, and whether it has anything left to
+ * fade out.  Kept apart from the channels so that passing them by
+ * touches little memory. */
+static float    snd_cull[MAX_CHANNELS][4];
+static unsigned char snd_live[MAX_CHANNELS];
+static unsigned short snd_near[MAX_CHANNELS];	/* S_Update's own: those to go through */
+static int      snd_dyn_top = NUM_AMBIENTS;	/* no dynamic voice at or past it */
+static unsigned snd_clock;		/* output frames rendered so far */
 
 int snd_speed = 44100;
 
@@ -104,20 +132,54 @@ static int num_sfx;
 
 static sfx_t *ambient_sfx[NUM_AMBIENTS];
 
-/* The offset that takes up the steps voices leave: added to every output
- * sample and multiplied by snd_decay after each. */
-static float snd_step_l, snd_step_r;
-static float snd_limit;			/* the limiter's gain (see S_Finish) */
-static float snd_limit_rise;		/* share of the way back to 1, a frame */
-/* The mix.  What S_Render returns points here: the frames kept back for
- * the limiter to see ahead, then the newest. */
+/* The bus voices are added into: 32 bit, left and right apart, the
+ * frames kept back for the limiter to see ahead and then the newest. */
 #define SND_LOOK_SECONDS 0.001f
 #define SND_LOOK_MAX     128
-static float snd_mix[(AUDIO_MAX_FRAMES + SND_LOOK_MAX) * 2];
+#define SND_BUS_FRAMES (AUDIO_MAX_FRAMES + SND_LOOK_MAX)
+#define SND_BUS_SLACK  32		/* room past each side's end (SNDK_ROUND) */
+static int   snd_bus_mem[(SND_BUS_FRAMES + SND_BUS_SLACK) * 2 + 8];
+static int  *snd_bus_l, *snd_bus_r;	/* in snd_bus_mem, on 16 byte lines:
+					 * the mixer's loops add into them
+					 * where they lie */
+/* The same frames as floats, for the frames that need levelling or
+ * limiting or have music in them (see S_Finish).  What S_Render returns
+ * points here. */
+static float snd_mix[(AUDIO_MAX_FRAMES + SND_LOOK_MAX + SND_BUS_SLACK) * 2];
 static float snd_env[(AUDIO_MAX_FRAMES + SND_LOOK_MAX) / 4 + 2];
+static float snd_g0[AUDIO_MAX_FRAMES / 4 + 2];
+static float snd_g1[AUDIO_MAX_FRAMES / 4 + 2];
 static int   snd_look = 44;		/* frames kept back, a multiple of 4 */
-static int   snd_kept_at;		/* where in snd_mix they are, in frames */
-static float snd_carry_peak;		/* their largest magnitude */
+static int   snd_kept_at;		/* where on the bus they are, in frames */
+static qboolean snd_kept_float;		/* snd_mix has them too */
+static qboolean snd_kept_plain;		/* and they are the bus's, untouched */
+static float snd_carry_peak;		/* their largest magnitude, or a bound on it */
+static float snd_last_peak;		/* the last frame's, as it was before levelling */
+
+/* A voice that starts or stops in the middle of its wave makes a step.
+ * The step is taken up by an offset that dies away: snd_decay holds the
+ * curve, SNDK_UNITY at first, and a step of v output units adds
+ * v * snd_decay[i] to the bus.  snd_step_* is what frames to come still
+ * owe, in bus units. */
+#define SND_DECAY_MAX 4096
+static short snd_decay[SND_DECAY_MAX + 8];
+static int   snd_decay_len[12];		/* samples worth adding, by bits in v */
+static int   snd_step_l, snd_step_r;
+#define SND_STEP_LIMIT (1 << 29)
+/* The same for what the music leaves, in floats */
+static float snd_fstep_l, snd_fstep_r;
+static float snd_fdecay = 0.99f;
+#define SND_STEP_SECONDS 0.0015f	/* time for it to fall to 1/e */
+#define SND_STEP_FLOOR   (1.0f / 131072.0f)
+
+static int      snd_dither[SNDK_DITHER];
+static float    snd_ditherf[SNDK_DITHER];
+static unsigned snd_frame;		/* S_Render calls so far */
+#define SND_CEILING_16 32112		/* SND_CEILING in 16 bit output */
+static unsigned snd_dither_at = 1;
+
+static float snd_limit;			/* the limiter's gain (see S_Finish) */
+static float snd_limit_rise;		/* share of the way back to 1, a frame */
 #define SND_LIMIT_SECONDS 0.05f
 #define SND_CEILING       0.98f
 /* The level under the limiter (see S_Finish): down in a tenth of a second
@@ -125,9 +187,6 @@ static float snd_carry_peak;		/* their largest magnitude */
 static float snd_level = 1.0f;
 #define SND_LEVEL_DOWN_SECONDS 0.15f
 #define SND_LEVEL_UP_SECONDS   4.0f
-static float snd_decay = 0.99f;
-#define SND_STEP_SECONDS 0.0015f	/* time for it to fall to 1/e */
-#define SND_STEP_FLOOR   (1.0f / 131072.0f)
 
 cvar_t bgmvolume = { "bgmvolume", "1", true };
 cvar_t sfxvolume = { "volume", "0.7", true };
@@ -139,6 +198,13 @@ static cvar_t ambient_fade = { "ambient_fade", "100" };
 static void S_Play(void);
 static void S_PlayVol(void);
 static void S_StopAllSoundsC(void);
+
+static void
+S_BusInit(void)
+{
+    snd_bus_l = snd_bus_mem + ((16 - ((size_t)snd_bus_mem & 15)) & 15) / sizeof(int);
+    snd_bus_r = snd_bus_l + SND_BUS_FRAMES + SND_BUS_SLACK;
+}
 
 int
 S_ValidSfx(const sfx_t *sfx)
@@ -164,7 +230,31 @@ S_Startup(void)
 	return;
     if (snd_speed <= 0)
 	snd_speed = 44100;
-    snd_decay      = (float)exp(-1.0 / (SND_STEP_SECONDS * (double)snd_speed));
+    snd_fdecay     = (float)exp(-1.0 / (SND_STEP_SECONDS * (double)snd_speed));
+    {
+	/* The curve, to where it rounds to nothing, and how much of it a
+	 * step of so many bits is still half an output unit on */
+	double v = (double)SNDK_UNITY, k = exp(-1.0 / (SND_STEP_SECONDS * (double)snd_speed));
+	int i, n = 0, bits;
+	for (i = 0; i < SND_DECAY_MAX + 8; i++, v *= k) {
+	    snd_decay[i] = i < SND_DECAY_MAX ? (short)(v + 0.5) : 0;
+	    if (snd_decay[i])
+		n = i + 1;
+	}
+	for (bits = 0; bits < 12; bits++) {
+	    int floor_at = (SNDK_UNITY / 2) >> bits, len = 0;
+	    for (i = 0; i < n; i++)
+		if (snd_decay[i] > floor_at)
+		    len = i + 1;
+	    snd_decay_len[bits] = len;
+	}
+    }
+    sndk_dither_fill(snd_dither, snd_ditherf);
+    snd_kept_at    = 0;
+    snd_kept_float = snd_kept_plain = false;
+    snd_carry_peak = snd_last_peak = 0.0f;
+    S_BusInit();
+    memset(snd_bus_mem, 0, sizeof(snd_bus_mem));
     snd_limit_rise = 1.0f - (float)exp(-1.0 / (SND_LIMIT_SECONDS * (double)snd_speed));
     snd_limit      = 1.0f;
     snd_level      = 1.0f;
@@ -244,7 +334,7 @@ S_TouchSound(const char *name)
     if (!sound_started)
 	return;
     sfx = S_FindName(name);
-    if (sfx && !sfx->pcm)
+    if (sfx)
 	Cache_Check(&sfx->cache);
 }
 
@@ -273,9 +363,13 @@ S_Release(channel_t *ch)
     if (ch->sfx) {
 	snd_step_l += ch->out_l;
 	snd_step_r += ch->out_r;
+	if (snd_step_l > SND_STEP_LIMIT) snd_step_l = SND_STEP_LIMIT;
+	else if (snd_step_l < -SND_STEP_LIMIT) snd_step_l = -SND_STEP_LIMIT;
+	if (snd_step_r > SND_STEP_LIMIT) snd_step_r = SND_STEP_LIMIT;
+	else if (snd_step_r < -SND_STEP_LIMIT) snd_step_r = -SND_STEP_LIMIT;
     }
     ch->sfx   = NULL;
-    ch->out_l = ch->out_r = 0.0f;
+    ch->out_l = ch->out_r = 0;
 }
 
 /* Seconds of the sound a voice still has to play. */
@@ -283,9 +377,13 @@ static float
 S_LifeLeft(const channel_t *ch)
 {
     const sfx_t *s = ch->sfx;
-    if (!s || s->state <= 0 || s->rate <= 0 || ch->pos >= (uint32_t)s->length)
+    unsigned at;
+    if (!s || s->state <= 0)
 	return 0.0f;
-    return (float)((uint32_t)s->length - ch->pos) / (float)s->rate;
+    at = (unsigned)ch->pos + (snd_clock - ch->seen);
+    if (at >= (unsigned)s->length)
+	return 0.0f;
+    return (float)((unsigned)s->length - at) / (float)snd_speed;
 }
 
 static channel_t *
@@ -399,6 +497,10 @@ S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
 
     target_chan->sfx   = sfx;
     target_chan->fresh = true;
+    target_chan->seen  = snd_clock;
+    snd_heard_valid    = false;
+    if ((int)(target_chan - channels) >= snd_dyn_top)
+	snd_dyn_top = (int)(target_chan - channels) + 1;
 
     /* if an identical sound has also been started this frame, offset the
      * pos a bit to keep it from just making the first one louder */
@@ -410,13 +512,13 @@ S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
 	if (check->sfx == sfx && check->fresh && !check->pos) {
 	    /* (its own sequence: the game's rand() is left alone) */
 	    static uint32_t seed = 0x2545F491u;
-	    int span = sfx->rate / 10;
+	    int span = snd_speed / 10;
 	    int skip;
 	    seed = seed * 1664525u + 1013904223u;
 	    skip = span > 0 ? (int)((seed >> 8) % (uint32_t)span) : 0;
 	    if (skip >= sfx->length)
 		skip = sfx->length - 1;
-	    target_chan->pos = (uint32_t)skip;
+	    target_chan->pos = skip;
 	    break;
 	}
     }
@@ -448,6 +550,8 @@ S_StopAllSounds(qboolean clear)
 	S_Release(&channels[i]);
     total_channels = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS;	/* no statics */
     memset(channels, 0, sizeof(channels));
+    snd_heard_valid = false;
+    snd_dyn_top     = NUM_AMBIENTS;
 
     /* There is no buffer of old samples to clear: what the voices were
      * putting out dies away through the offset, without a click. */
@@ -490,6 +594,14 @@ S_StaticSound(sfx_t *sfx, vec3_t origin, float vol, float attenuation)
     ss->master_vol = vol;
     ss->dist_mult = (attenuation / 64) / sound_nominal_clip_dist;
     ss->fresh = true;
+    ss->seen  = snd_clock;
+    snd_heard_valid = false;
+    {
+	float *c = snd_cull[ss - channels];
+	VectorCopy(origin, c);
+	c[3] = ss->dist_mult > 0.0f ? 1.0f / (ss->dist_mult * ss->dist_mult) : 3.0e38f;
+	snd_live[ss - channels] = 1;
+    }
 
     SND_Spatialize(ss);
 }
@@ -527,6 +639,7 @@ S_UpdateAmbientSounds(void)
 	    memset(chan, 0, sizeof(*chan));
 	    chan->sfx   = ambient_sfx[ambient_channel];
 	    chan->fresh = true;
+	    chan->seen  = snd_clock;
 	}
 
 	target = ambient_level.value * leaf->ambient_sound_level[ambient_channel];
@@ -556,6 +669,15 @@ S_UpdateAmbientSounds(void)
     }
 }
 
+static void
+S_Heard(channel_t *ch)
+{
+    if (ch->listed != snd_update) {
+	ch->listed = snd_update;
+	snd_heard[snd_heard_count++] = (unsigned short)(ch - channels);
+    }
+}
+
 /*
 ============
 S_Update
@@ -566,7 +688,7 @@ Places the listener and works out what every voice's gains should be.
 void
 S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 {
-    int i, j;
+    int i, j, k, top, near;
     channel_t *ch;
     channel_t *combine;
 
@@ -581,58 +703,121 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
     /* update general area ambient sound sources */
     S_UpdateAmbientSounds();
 
-    combine = NULL;
+    snd_update++;
+    snd_heard_count = 0;
+    for (i = 0, ch = channels; i < NUM_AMBIENTS; i++, ch++)
+	if (ch->sfx && (ch->leftvol != 0.0f || (ch->gain_l | ch->gain_r)))
+	    S_Heard(ch);
 
-    /* update spatialization for static and dynamic sounds */
-    ch = channels + NUM_AMBIENTS;
-    for (i = NUM_AMBIENTS; i < total_channels; i++, ch++) {
+    /* update spatialization for dynamic sounds, as far as there are any */
+    top = NUM_AMBIENTS;
+    ch  = channels + NUM_AMBIENTS;
+    for (i = NUM_AMBIENTS; i < snd_dyn_top; i++, ch++) {
+	const sfx_t *s = ch->sfx;
+	if (!s)
+	    continue;
+	top = i + 1;
+	SND_Spatialize(ch);
+	if (ch->leftvol != 0.0f || ch->rightvol != 0.0f || (ch->gain_l | ch->gain_r))
+	    S_Heard(ch);
+	else if (s < known_sfx || s >= known_sfx + MAX_SFX
+		 || (s->loopstart < 0 && (unsigned)ch->pos
+		     + (snd_clock - ch->seen) >= (unsigned)s->length))
+	    /* Not heard, and not visited by S_Render: one that plays
+	     * once is over when it would have been. */
+	    ch->sfx = NULL;
+    }
+    snd_dyn_top = top;
+
+    /* and for static sounds.  Most of a level's are out of range at any
+     * moment, and which are is not to be guessed: they are told apart
+     * first, with no branch taken on it, and only those in range (or
+     * with something left to fade out) are gone through. */
+    near = 0;
+    if (cl.viewentity) {
+	const float lx = listener_origin[0], ly = listener_origin[1], lz = listener_origin[2];
+	for (i = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; i < total_channels; i++) {
+	    const float *c = snd_cull[i];
+	    const float dx = c[0] - lx, dy = c[1] - ly, dz = c[2] - lz;
+	    snd_near[near] = (unsigned short)i;
+	    near += (dx * dx + dy * dy + dz * dz < c[3]) | snd_live[i];
+	}
+    } else {
+	/* (no view entity yet: SND_Spatialize has every one at full
+	 * volume, so every one is gone through) */
+	for (i = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; i < total_channels; i++) {
+	    snd_near[near++] = (unsigned short)i;
+	    snd_live[i]      = 1;
+	}
+    }
+    combine = NULL;
+    for (k = 0; k < near; k++) {
+	i  = snd_near[k];
+	ch = channels + i;
+	if (cl.viewentity) {
+	    const float *c = snd_cull[i];
+	    const float dx = c[0] - listener_origin[0];
+	    const float dy = c[1] - listener_origin[1];
+	    const float dz = c[2] - listener_origin[2];
+	    if (dx * dx + dy * dy + dz * dz >= c[3]) {
+		/* Out of range, and was heard a moment ago */
+		ch->leftvol = ch->rightvol = 0.0f;
+		if (ch->gain_l | ch->gain_r)
+		    S_Heard(ch);
+		else
+		    snd_live[i] = 0;
+		continue;
+	    }
+	    snd_live[i] = 1;
+	}
 	if (!ch->sfx)
 	    continue;
 	SND_Spatialize(ch);
-	if (!ch->leftvol && !ch->rightvol)
+	if (!ch->leftvol && !ch->rightvol) {
+	    if (ch->gain_l | ch->gain_r)
+		S_Heard(ch);
 	    continue;
+	}
 
 	/* try to combine static sounds with a previous channel of the
 	 * same sound effect so we don't mix five torches every frame */
-	if (i >= MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS) {
-	    /* see if it can just use the last one */
-	    if (combine && combine->sfx == ch->sfx) {
-		combine->leftvol += ch->leftvol;
-		combine->rightvol += ch->rightvol;
-		ch->leftvol = ch->rightvol = 0;
-		continue;
-	    }
-	    /* search for one */
+	/* see if it can just use the last one */
+	if (!combine || combine->sfx != ch->sfx) {
+	    /* search for one (the search ends on this one itself) */
 	    combine = channels + MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS;
 	    for (j = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; j < i;
 		 j++, combine++)
 		if (combine->sfx == ch->sfx)
 		    break;
-
-	    if (j == total_channels) {
-		combine = NULL;
-	    } else {
-		if (combine != ch) {
-		    combine->leftvol += ch->leftvol;
-		    combine->rightvol += ch->rightvol;
-		    ch->leftvol = ch->rightvol = 0;
-		}
-		continue;
-	    }
 	}
+	if (combine != ch) {
+	    combine->leftvol += ch->leftvol;
+	    combine->rightvol += ch->rightvol;
+	    ch->leftvol = ch->rightvol = 0;
+	    /* (the one it is added to may be out of range itself: it is
+	     * gone through next frame all the same, to be started from
+	     * nothing again) */
+	    snd_live[combine - channels] = 1;
+	    S_Heard(combine);
+	    if (!(ch->gain_l | ch->gain_r))
+		continue;
+	}
+	S_Heard(ch);
     }
+    snd_heard_valid = true;
 }
 
 /* ------------------------------------------------------------------ */
 /* Mixing                                                               */
 /* ------------------------------------------------------------------ */
 
-/* A step of (l, r) at out[0], dying away over n frames; what is left of
- * it after them is put back into the offset. */
+/* A step of (l, r) at out[0], dying away over n frames, in the float
+ * mix: the music's.  What is left of it after them is kept for the next
+ * frame. */
 void
 S_AddStep(float *out, int n, float l, float r)
 {
-    const float k = snd_decay;
+    const float k = snd_fdecay;
     int i;
 
     for (i = 0; i < n; i++) {
@@ -644,142 +829,184 @@ S_AddStep(float *out, int n, float l, float r)
 	l *= k;
 	r *= k;
     }
+    snd_fstep_l += l;
+    snd_fstep_r += r;
+}
+
+static void
+S_OweStep(int l, int r)
+{
     snd_step_l += l;
     snd_step_r += r;
+    if (snd_step_l > SND_STEP_LIMIT) snd_step_l = SND_STEP_LIMIT;
+    else if (snd_step_l < -SND_STEP_LIMIT) snd_step_l = -SND_STEP_LIMIT;
+    if (snd_step_r > SND_STEP_LIMIT) snd_step_r = SND_STEP_LIMIT;
+    else if (snd_step_r < -SND_STEP_LIMIT) snd_step_r = -SND_STEP_LIMIT;
 }
 
-/* Takes a position that has run past the end back into the loop.  False
- * when the sound has no loop: it is over. */
-static qboolean
-S_Wrap(const sfx_t *s, uint32_t *pos)
+/* A step of (sl, sr), in bus units, at l[0] and r[0], dying away over
+ * the n frames there are.  Returns its size, for the bound. */
+static int
+S_BusStep(int *l, int *r, int n, int sl, int sr)
 {
-    uint32_t len = (uint32_t)s->length, start, span;
+    int vl = sl / SNDK_UNITY, vr = sr / SNDK_UNITY, m, bits = 0, len;
 
-    if (*pos < len)
-	return true;
-    if (s->loopstart < 0)
-	return false;
-    start = (uint32_t)s->loopstart;
-    span  = len - start;
-    *pos  = start + (*pos - start) % span;
-    return true;
-}
-
-/* Moves a voice on by `frames` output frames without mixing it.  False
- * when its sound ended. */
-static qboolean
-S_Skip(channel_t *ch, const sfx_t *s, uint32_t frames)
-{
-    uint64_t lo  = (uint64_t)s->step_f * frames + ch->frac;
-    uint64_t idx = (uint64_t)s->step_i * frames + (lo >> 32) + ch->pos;
-
-    if (idx >= (uint32_t)s->length) {
-	uint32_t start, span;
-	if (s->loopstart < 0)
-	    return false;
-	start = (uint32_t)s->loopstart;
-	span  = (uint32_t)s->length - start;
-	idx   = start + (idx - start) % span;
+    if (vl > 32767) vl = 32767; else if (vl < -32767) vl = -32767;
+    if (vr > 32767) vr = 32767; else if (vr < -32767) vr = -32767;
+    m = vl < 0 ? -vl : vl;
+    if ((vr < 0 ? -vr : vr) > m)
+	m = vr < 0 ? -vr : vr;
+    if (!m)
+	return 0;
+    while (bits < 11 && (m >> bits))
+	bits++;
+    len = snd_decay_len[bits];
+    if (len > n) {
+	S_OweStep(vl * snd_decay[n], vr * snd_decay[n]);
+	len = n;
     }
-    ch->pos  = (uint32_t)idx;
-    ch->frac = (uint32_t)lo;
-    return true;
+    sndk_mac(snd_decay, len, l, r, vl, vr);
+    return m * SNDK_UNITY;
 }
 
-/* Mixes `frames` frames of a voice into out, its gains going from where
- * they are to (gl, gr).  False when its sound ended on the way. */
+/* Mixes `frames` frames of a voice into the bus, its gains going from
+ * where they are to (gl, gr).  False when its sound ended on the way. */
 static qboolean
-S_MixChannel(channel_t *ch, const sfx_t *s, const byte *pcm, float *out,
-	     int frames, float gl, float gr)
+S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
+	     int frames, int gl, int gr, float *bound)
 {
-    const uint32_t step_i = s->step_i;
-    const uint32_t step_f = s->step_f;
-    const uint64_t step   = ((uint64_t)step_i) << 32 | step_f;
-    const uint32_t last   = (uint32_t)s->length - 1;
-    const float    unit   = s->width == 2 ? 1.0f / 32768.0f : 1.0f / 128.0f;
-    float l, r, dl, dr, v = 0.0f;
+    int al, ar, dl = 0, dr = 0, v, top;
+    qboolean ramp;
 
-    gl *= unit;
-    gr *= unit;
     if (ch->fresh) {
 	/* No ramp up from nothing: an attack stays an attack.  The step
 	 * its first sample makes is taken up instead. */
-	float a, b;
 	ch->gain_l = gl;
 	ch->gain_r = gr;
 	ch->fresh  = false;
-	if (ch->pos < last) {
-	    a = (float)(s->width == 2 ? SNDK_S16(pcm, ch->pos) : SNDK_S8(pcm, ch->pos));
-	    b = (float)(s->width == 2 ? SNDK_S16(pcm, ch->pos + 1) : SNDK_S8(pcm, ch->pos + 1));
-	    a += (b - a) * SNDK_FRAC(ch->frac);
-	    S_AddStep(out, frames, -a * gl, -a * gr);
-	}
+	v = pcm[ch->pos];
+	if (v)
+	    *bound += (float)S_BusStep(l, r, frames, -v * gl, -v * gr);
     }
-    l  = ch->gain_l;
-    r  = ch->gain_r;
-    dl = (gl - l) / (float)frames;
-    dr = (gr - r) / (float)frames;
+    ramp = ch->gain_l != gl || ch->gain_r != gr;
+    al   = ch->gain_l << 16;
+    ar   = ch->gain_r << 16;
+    top  = gl > gr ? gl : gr;
+    if (ramp) {
+	/* (in as many steps as the frame has runs of SNDK_RAMP samples;
+	 * the first run is at the gain it had) */
+	const int steps = (frames + SNDK_RAMP - 1) / SNDK_RAMP;
+	dl = (gl - ch->gain_l) * 65536 / steps;
+	dr = (gr - ch->gain_r) * 65536 / steps;
+	if (ch->gain_l > top) top = ch->gain_l;
+	if (ch->gain_r > top) top = ch->gain_r;
+    }
+    *bound += (float)(s->peak * top);
 
     while (frames > 0) {
-	int n;
-
-	if (ch->pos < last) {
-	    /* As many frames as start before the last sample: each has
-	     * a neighbour to its right. */
-	    uint64_t room = (((uint64_t)last) << 32)
-			  - (((uint64_t)ch->pos) << 32 | ch->frac);
-	    uint64_t fit  = (room + step - 1) / step;
-	    n = fit > (uint64_t)frames ? frames : (int)fit;
-	    if (s->width == 2)
-		v = sndk_mix16(pcm, &ch->pos, &ch->frac, step_i, step_f, out,
-			       n, &l, &r, dl, dr);
-	    else
-		v = sndk_mix8(pcm, &ch->pos, &ch->frac, step_i, step_f, out,
-			      n, &l, &r, dl, dr);
-	} else {
-	    /* The last sample: its neighbour is the loop's first, or
-	     * itself where the sound just ends. */
-	    uint32_t f = ch->frac;
-	    float a, b;
-	    a = (float)(s->width == 2 ? SNDK_S16(pcm, last) : SNDK_S8(pcm, last));
-	    b = a;
-	    if (s->loopstart >= 0)
-		b = (float)(s->width == 2 ? SNDK_S16(pcm, s->loopstart)
-					  : SNDK_S8(pcm, s->loopstart));
-	    v = a + (b - a) * SNDK_FRAC(f);
-	    out[0] += v * l;
-	    out[1] += v * r;
-	    l += dl;
-	    r += dr;
-	    ch->frac += step_f;
-	    ch->pos  += step_i + (ch->frac < f);
-	    n = 1;
-	}
-	out    += n * 2;
-	frames -= n;
-
-	if (!S_Wrap(s, &ch->pos)) {
-	    /* Over: the value it stopped on dies away from here. */
-	    S_AddStep(out, frames, v * (l - dl), v * (r - dr));
-	    ch->out_l = ch->out_r = 0.0f;
-	    return false;
+	int n = s->length - ch->pos, m;
+	if (n > frames)
+	    n = frames;
+	/* (to the frame's end the loop runs in whole steps, past the end
+	 * if need be: the bus has the room, a sound's samples have it
+	 * too, and what is added there is never read) */
+	m = n == frames ? SNDK_ROUND(n) : n;
+	if (ramp) {
+	    sndk_mac_ramp(pcm + ch->pos, m, l, r, al, ar, dl, dr);
+	    al += dl * (n / SNDK_RAMP);
+	    ar += dr * (n / SNDK_RAMP);
+	} else
+	    sndk_mac(pcm + ch->pos, m, l, r, gl, gr);
+	ch->pos += n;
+	l       += n;
+	r       += n;
+	frames  -= n;
+	if (ch->pos >= s->length) {
+	    if (s->loopstart < 0) {
+		/* Over: the value it stopped on dies away from here. */
+		v = pcm[s->length - 1];
+		if (ramp)
+		    S_BusStep(l, r, frames, v * (al >> 16), v * (ar >> 16));
+		else
+		    S_BusStep(l, r, frames, v * gl, v * gr);
+		ch->out_l = ch->out_r = 0;
+		return false;
+	    }
+	    ch->pos = s->loopstart;
+	    if (!frames) {
+		v = pcm[s->length - 1];
+		goto done;
+	    }
 	}
     }
+    v = pcm[ch->pos - 1];
+done:
     ch->gain_l = gl;
     ch->gain_r = gr;
-    ch->out_l  = v * (l - dl);
-    ch->out_r  = v * (r - dr);
+    ch->out_l  = v * gl;
+    ch->out_r  = v * gr;
     return true;
 }
 
-/* The sum of everything can pass full scale, where a clamp would cut
- * the top off every cycle and crackle.  A limiter holds it under
- * instead: its gain drops the moment a sample would pass the ceiling
- * and comes back over SND_LIMIT_SECONDS, so a loud passage is turned
- * down as a whole and keeps its shape.  Left and right share the gain.
- * While nothing passes the ceiling the gain is 1 and the samples are
- * not touched at all. */
-static uint32_t snd_dither[4] = { 0x9E3779B9u, 0x7F4A7C15u, 0xF39CC060u, 0x5CEDC834u };
+/* The first `frames` of the bus as 16 bit output.  Returns the largest
+ * magnitude among them.  (Run to a whole step: see AUDIO_OUT_SLACK.) */
+static int
+S_BusOut16(short *out, int frames)
+{
+    const int *l = snd_bus_l, *r = snd_bus_r;
+    int peak = 0;
+    while (frames > 0) {
+	const int n = frames > 128 ? 128 : frames;
+	int p;
+	snd_dither_at = snd_dither_at * 1664525u + 1013904223u;
+	p = sndk_out16(l, r, SNDK_ROUND(n), out, snd_dither + ((snd_dither_at >> 16) & 104));
+	if (p > peak)
+	    peak = p;
+	l      += n;
+	r      += n;
+	out    += n * 2;
+	frames -= n;
+    }
+    return peak;
+}
+
+/* The same under the limiter's gain on its way back up, from g by dg a
+ * frame.  Returns the largest magnitude before the gain, of full scale. */
+static float
+S_BusOut16Gain(short *out, int frames, float g, float dg)
+{
+    const int *l = snd_bus_l, *r = snd_bus_r;
+    float peak = 0.0f;
+    while (frames > 0) {
+	const int n = frames > 128 ? 128 : frames;
+	float p;
+	snd_dither_at = snd_dither_at * 1664525u + 1013904223u;
+	p = sndk_out16_gain(l, r, SNDK_ROUND(n), out,
+			    snd_ditherf + ((snd_dither_at >> 16) & 232),
+			    g * 32768.0f, dg * (4.0f * 32768.0f));
+	if (p > peak)
+	    peak = p;
+	g      += dg * (float)n;
+	l      += n;
+	r      += n;
+	out    += n * 2;
+	frames -= n;
+    }
+    return peak;
+}
+
+static void
+S_FloatOut16(const float *in, short *out, int n)
+{
+    while (n > 0) {
+	const int c = n > 256 ? 256 : n;
+	snd_dither_at = snd_dither_at * 1664525u + 1013904223u;
+	sndk_f_to_s16(in, out, SNDK_ROUND(c), snd_ditherf + ((snd_dither_at >> 16) & 232));
+	in  += c;
+	out += c;
+	n   -= c;
+    }
+}
 
 /* A battle's worth of effects adds up to several times full scale, and
  * stays there.  A limiter alone would be pulling the gain down and
@@ -789,66 +1016,157 @@ static uint32_t snd_dither[4] = { 0x9E3779B9u, 0x7F4A7C15u, 0xF39CC060u, 0x5CEDC
  * heard as a steady level and not as a movement, and the limiter is left
  * the peaks that still stand out of that.
  *
- * buf holds snd_look frames kept back from the last call and then the
- * `frames` just mixed.  The first `frames` of that are finished here and
- * go out; the last snd_look stay as they are for the next call.  So the
- * limiter knows of a peak snd_look frames before it has to put it out,
- * and has its gain down by the time the peak comes: nothing is flattened
- * on the way there.  Worked in blocks of four frames. */
-static void
-S_Finish(float *buf, short *out16, int frames)
+ * The level costs nothing: it is part of every voice's gain, and of the
+ * music's, which move to a new one over a frame as they move to any
+ * other.  This is where it is set, for the frame about to be mixed, from
+ * how loud the last one was. */
+static float
+S_Level(int frames)
 {
-    const int look   = snd_look;
-    const int total  = frames + look;
-    const int blocks = (total + 3) / 4;
-    float peak = sndk_peak(buf + look * 2, frames * 2), g = snd_limit;
-    float carried = snd_carry_peak;
-    int b;
+    const float l0 = snd_level, last = snd_last_peak;
+    float l1 = l0, x;
 
-    if (!(peak < 1e6f)) {	/* (a NaN or an infinity got in) */
-	memset(buf + look * 2, 0, (size_t)frames * 2 * sizeof(float));
-	peak = 0.0f;
+    if (last * l0 > SND_CEILING) {
+	x  = (float)frames / (SND_LEVEL_DOWN_SECONDS * (float)snd_speed);
+	l1 = l0 + (SND_CEILING / last - l0) * (x / (1.0f + x));
+    } else if (l0 < 1.0f) {
+	x  = (float)frames / (SND_LEVEL_UP_SECONDS * (float)snd_speed);
+	l1 = l0 + (1.0f - l0) * (x / (1.0f + x));
+	if (l1 > 0.9999f)
+	    l1 = 1.0f;
     }
-    if (peak * snd_level > SND_CEILING || snd_level < 1.0f) {
-	/* The level moves across the frames just mixed, never in a step */
-	const float l0 = snd_level;
-	float *o = buf + look * 2;
-	float l1, x, l, d;
-	int   k;
-	if (peak * l0 > SND_CEILING) {
-	    x  = (float)frames / (SND_LEVEL_DOWN_SECONDS * (float)snd_speed);
-	    l1 = l0 + (SND_CEILING / peak - l0) * (x / (1.0f + x));
-	} else {
-	    x  = (float)frames / (SND_LEVEL_UP_SECONDS * (float)snd_speed);
-	    l1 = l0 + (1.0f - l0) * (x / (1.0f + x));
-	    if (l1 > 0.9999f)
-		l1 = 1.0f;
+    if (!(l1 > 0.001f))		/* (a NaN too) */
+	l1 = 0.001f;
+    snd_level = l1;
+    return l1;
+}
+
+/* The bus holds snd_look frames kept back from the last call and then
+ * the `frames` just mixed.  The first `frames` of that go out; the last
+ * snd_look stay for the next call.
+ *
+ * Nearly always they go out as they are: the bus shifted down to 16
+ * bits, or scaled to floats, and that is all.  The pass that does it
+ * says how large the largest of them was, and while that is under the
+ * ceiling there was nothing more to do.
+ *
+ * When it is not, or there is music to add, the frame is worked on as
+ * floats.  The
+ * limiter's gain drops ahead of a sample that would pass the ceiling and
+ * comes back over SND_LIMIT_SECONDS.  It knows of a peak snd_look frames
+ * before it has to put it out, and has its gain down by the time the
+ * peak comes: nothing is flattened on the way there.  Left and right
+ * share the gain.  Worked in blocks of four frames. */
+static void
+S_Finish(short *out16, int frames, float bound, qboolean music, float level)
+{
+    const float inv  = 1.0f / SNDK_BUS_FULL;
+    const int   look = snd_look;
+    float *buf = snd_mix, *o = snd_mix + look * 2;
+    float pk, peak, carried = snd_carry_peak, g = snd_limit;
+    const qboolean fstep = snd_fstep_l != 0.0f || snd_fstep_r != 0.0f;
+
+    if (!music && !fstep && carried <= SND_CEILING
+	&& (!snd_kept_float || snd_kept_plain)) {
+	float g1 = g, dg = 0.0f;
+	snd_kept_float = false;
+	if (g < 1.0f) {
+	    /* The limiter is on its way back from a peak.  With no new
+	     * one in sight that is a gain that only rises, taken here
+	     * in a straight line across the frame (which stays under
+	     * the curve it would follow block by block). */
+	    static int   last_frames;
+	    static float last_fall = 1.0f;
+	    if (frames != last_frames) {
+		last_frames = frames;
+		last_fall   = (float)exp(-(double)frames
+				/ (SND_LIMIT_SECONDS * (double)snd_speed));
+	    }
+	    g1 = 1.0f - (1.0f - g) * last_fall;
+	    if (g1 > 0.9999f)
+		g1 = 1.0f;
+	    dg = (g1 - g) / (float)frames;
 	}
-	d = (l1 - l0) / (float)frames;
-	for (k = 0, l = l0; k < frames; k++, l += d) {
-	    o[k * 2]     *= l;
-	    o[k * 2 + 1] *= l;
+	if (bound == 0.0f && carried == 0.0f) {
+	    /* Silence stays silence: no dither on a buffer of zeros. */
+	    if (out16)
+		memset(out16, 0, (size_t)frames * 2 * sizeof(short));
+	    else
+		memset(buf, 0, (size_t)frames * 2 * sizeof(float));
+	    snd_carry_peak = snd_last_peak = 0.0f;
+	    snd_limit      = g1;
+	    return;
 	}
-	snd_level = l1;
-	peak      = sndk_peak(o, frames * 2);
+	if (out16)
+	    pk = g == 1.0f ? (float)S_BusOut16(out16, frames) * (1.0f / 32768.0f)
+			   : S_BusOut16Gain(out16, frames, g, dg);
+	else if (g == 1.0f)
+	    pk = sndk_outf(snd_bus_l, snd_bus_r, SNDK_ROUND(frames), buf, inv);
+	else
+	    pk = sndk_outf_gain(snd_bus_l, snd_bus_r, SNDK_ROUND(frames), buf, g, dg * 4.0f);
+	if (pk <= SND_CEILING) {
+	    /* The frames that stay for the next call have to be under
+	     * the ceiling too: the way down to a peak among them would
+	     * have had to start in the ones that just went out.  (They
+	     * are made into floats where the next call would look for
+	     * them, which is as cheap a way as any to measure them.) */
+	    const float tail = sndk_outf(snd_bus_l + frames, snd_bus_r + frames,
+					 look, buf + frames * 2, inv);
+	    if (tail <= SND_CEILING) {
+		snd_kept_float = snd_kept_plain = true;
+		snd_carry_peak = tail;
+		snd_last_peak  = (tail > pk ? tail : pk) / level;
+		snd_limit      = g1;
+		return;
+	    }
+	}
+	/* Too loud after all: the frame is done again, the long way. */
     }
+
+    if (!snd_kept_float)
+	sndk_outf(snd_bus_l, snd_bus_r, look, buf, inv);
+    pk = sndk_outf(snd_bus_l + look, snd_bus_r + look, frames, o, inv);
+    if (music || fstep) {
+	if (fstep) {
+	    float fl = snd_fstep_l, fr = snd_fstep_r;
+	    snd_fstep_l = snd_fstep_r = 0.0f;
+	    if (IS_NAN(fl) || IS_NAN(fr) || fl > 4.0f || fl < -4.0f || fr > 4.0f || fr < -4.0f)
+		fl = fr = 0.0f;
+	    S_AddStep(o, frames, fl, fr);
+	}
+	if (music)
+	    BGM_Mix(o, frames, snd_speed, level);
+	pk = sndk_peak(o, frames * 2);
+	if (!(pk < 1e6f)) {	/* (a NaN or an infinity got in) */
+	    memset(o, 0, (size_t)frames * 2 * sizeof(float));
+	    pk = 0.0f;
+	}
+    }
+    snd_last_peak  = pk / level;
+    snd_kept_float = true;
+    snd_kept_plain = !music && !fstep;
     snd_carry_peak = sndk_peak(buf + frames * 2, look * 2);
-    if (carried > peak)
-	peak = carried;
+    peak = carried > pk ? carried : pk;
 
     if (peak > SND_CEILING || g < 1.0f) {
 	const float rise  = snd_limit_rise;
 	const float rise4 = 1.0f - (1.0f - rise) * (1.0f - rise)
 				 * (1.0f - rise) * (1.0f - rise);
+	const int total  = frames + look;
+	const int blocks = (total + 3) / 4;
+	const int out_b  = (frames + 3) / 4;
+	int b;
 	if (peak > SND_CEILING) {
 	    /* The lowest gain each block may have: what its own peak
 	     * allows, and no more than a step above the block after it,
 	     * so that the way down to a peak is a ramp snd_look long. */
 	    const float step = 4.0f / (float)look;
 	    float e = 1.0f;
+	    sndk_block_peaks(buf, total / 4, snd_env);
+	    if (total / 4 < blocks)
+		snd_env[blocks - 1] = sndk_peak(buf + (total / 4) * 8, (total & 3) * 2);
 	    for (b = blocks - 1; b >= 0; b--) {
-		int   n = total - b * 4 < 4 ? total - b * 4 : 4;
-		float a = sndk_peak(buf + b * 8, n * 2);
+		const float a = snd_env[b];
 		e += step;
 		if (e > 1.0f)
 		    e = 1.0f;
@@ -856,43 +1174,100 @@ S_Finish(float *buf, short *out16, int frames)
 		    e = SND_CEILING / a;
 		snd_env[b] = e;
 	    }
+	    if (g > snd_env[0])
+		g = snd_env[0];
 	}
 	/* g is the gain a block starts with.  On the way down the gain
 	 * slides to the next block's across the block, sample by sample,
 	 * so that it never jumps (it only gets lower on the way, so the
 	 * block stays under the ceiling); on the way back up the steps
 	 * are a few parts in ten thousand and it is held. */
-	if (peak > SND_CEILING && g > snd_env[0])
-	    g = snd_env[0];
-	for (b = 0; b * 4 < frames; b++) {
-	    int   n    = frames - b * 4 < 4 ? frames - b * 4 : 4;
+	for (b = 0; b < out_b; b++) {
 	    float next = g + (1.0f - g) * rise4;
-	    float *o   = buf + b * 8;
 	    if (peak > SND_CEILING && b + 1 < blocks && next > snd_env[b + 1])
 		next = snd_env[b + 1];
-	    if (next < g) {
-		const float d = (next - g) / (float)n;
-		float gs = g;
-		int   k;
-		for (k = 0; k < n; k++, gs += d) {
-		    o[k * 2]     *= gs;
-		    o[k * 2 + 1] *= gs;
-		}
-	    } else if (g < 1.0f)
-		sndk_scale(o, n * 2, g);
+	    snd_g0[b] = g;
+	    snd_g1[b] = next < g ? next : g;
 	    g = next;
+	}
+	sndk_gain_blocks(buf, frames / 4, snd_g0, snd_g1);
+	if (frames & 3) {
+	    b = frames / 4;
+	    sndk_ramp(buf + b * 8, frames & 3, snd_g0[b],
+		      (snd_g1[b] - snd_g0[b]) / (float)(frames & 3));
 	}
 	if (g > 0.9999f)
 	    g = 1.0f;
 	snd_limit = g;
     }
     if (out16) {
-	/* Silence stays silence: no dither on a buffer of zeros. */
 	if (peak == 0.0f)
 	    memset(out16, 0, (size_t)frames * 2 * sizeof(short));
 	else
-	    sndk_to_s16(buf, out16, frames * 2, snd_dither);
+	    S_FloatOut16(buf, out16, frames * 2);
     }
+}
+
+/* One voice's part of a frame. */
+static void
+S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
+	float *bound)
+{
+    sfx_t *s = ch->sfx;
+    const short *pcm;
+    unsigned behind;
+    int gl, gr;
+
+    if (!s)
+	return;
+    /* Defensive: a sfx pointer that does not point into known_sfx[] was
+     * corrupted by a stomp elsewhere. */
+    if (s < known_sfx || s >= known_sfx + MAX_SFX || s->state <= 0
+	|| ch->pos < 0) {
+	ch->sfx = NULL;
+	return;
+    }
+    /* SND_Spatialize can ask for up to twice master_vol, and combined
+     * static sounds for more: one voice is capped at full volume. */
+    gl = (int)((ch->leftvol  > 255.0f ? 255.0f : ch->leftvol)  * vol + 0.5f);
+    gr = (int)((ch->rightvol > 255.0f ? 255.0f : ch->rightvol) * vol + 0.5f);
+
+    /* (the bus has room for thirty-two voices at full scale and full
+     * gain at once; one that could take it past that is not added) */
+    if (!(gl | gr | ch->gain_l | ch->gain_r) || *bound > 2.0e9f) {
+	/* Not heard.  It plays on all the same (see `seen`), and one
+	 * that plays once is over when it would have been. */
+	ch->fresh  = false;
+	ch->out_l  = ch->out_r = 0;
+	ch->gain_l = ch->gain_r = 0;
+	if (s->loopstart < 0 && (unsigned)ch->pos + (snd_clock - ch->seen)
+				+ (unsigned)frames >= (unsigned)s->length)
+	    ch->sfx = NULL;
+	return;
+    }
+    /* Where it has got to while it was not heard */
+    behind = snd_clock - ch->seen;
+    if (behind || ch->pos >= s->length) {
+	uint64_t at = (uint64_t)(unsigned)ch->pos + behind;
+	if (at >= (unsigned)s->length) {
+	    if (s->loopstart < 0) {
+		ch->sfx = NULL;
+		return;
+	    }
+	    at = (unsigned)s->loopstart
+	       + (at - (unsigned)s->loopstart) % (unsigned)(s->length - s->loopstart);
+	}
+	ch->pos = (int)at;
+    }
+    ch->seen = snd_clock + (unsigned)frames;
+
+    /* Its samples.  The cache is told that they are in use now and
+     * then, not for every frame of every voice. */
+    pcm = (const short *)s->cache.data;
+    if (!pcm || ch->fresh || !((snd_frame + (unsigned)idx) & 31))
+	pcm = S_LoadSound(s);
+    if (!pcm || !S_MixChannel(ch, s, pcm, bl, br, frames, gl, gr, bound))
+	ch->sfx = NULL;
 }
 
 /*
@@ -903,30 +1278,44 @@ S_Render
 const float *
 S_Render(short *out16, int frames, qboolean silent)
 {
-    int i;
-    channel_t *ch;
-    float vol;
-    float *out = NULL;
+    const int look = snd_look;
+    int i, *bl, *br;
+    float vol, level, bound = 0.0f;
 
     if (frames <= 0)
 	return NULL;
     if (frames > AUDIO_MAX_FRAMES)
 	frames = AUDIO_MAX_FRAMES;
-    if (!silent) {
-	/* The frames kept back come to the front (a millisecond of
-	 * samples; the mix itself is never copied) and the new ones are
-	 * mixed in behind them. */
-	if (snd_kept_at)
-	    memmove(snd_mix, snd_mix + (size_t)snd_kept_at * 2,
-		    (size_t)snd_look * 2 * sizeof(float));
-	snd_kept_at = frames;
-	out = snd_mix + (size_t)snd_look * 2;
-	memset(out, 0, (size_t)frames * 2 * sizeof(float));
+    if (silent) {
+	/* Nothing is mixed and no voice is visited: they are moved on
+	 * when they are next heard. */
+	snd_clock      += (unsigned)frames;
+	snd_step_l      = snd_step_r = 0;
+	snd_heard_valid = false;
+	return NULL;
     }
+    if (!snd_bus_l)
+	S_BusInit();
+    /* The frames kept back come to the front (a millisecond of samples;
+     * the mix itself is never copied) and the new ones are mixed in
+     * behind them. */
+    if (snd_kept_at) {
+	memmove(snd_bus_l, snd_bus_l + snd_kept_at, (size_t)look * sizeof(int));
+	memmove(snd_bus_r, snd_bus_r + snd_kept_at, (size_t)look * sizeof(int));
+	if (snd_kept_float)
+	    memmove(snd_mix, snd_mix + (size_t)snd_kept_at * 2,
+		    (size_t)look * 2 * sizeof(float));
+    }
+    snd_kept_at = frames;
+    bl = snd_bus_l + look;
+    br = snd_bus_r + look;
+    sndk_zero(bl, SNDK_ROUND(frames));
+    sndk_zero(br, SNDK_ROUND(frames));
     if (!sound_started) {
-	if (out16 && !silent)
+	if (out16)
 	    memset(out16, 0, (size_t)frames * 2 * sizeof(short));
-	return silent ? NULL : snd_mix;
+	memset(snd_mix, 0, (size_t)frames * 2 * sizeof(float));
+	return snd_mix;
     }
 
     /* sfxvolume is a user cvar; NaN must not reach the gains. */
@@ -935,77 +1324,44 @@ S_Render(short *out16, int frames, qboolean silent)
 	vol = 0.0f;
     else if (vol > 1.0f)
 	vol = 1.0f;
-    vol *= 1.0f / 256.0f;
+    level = S_Level(frames);
+    vol  *= level * ((float)SNDK_UNITY / 256.0f);
 
-    if (out) {
-	/* What voices that were stopped since the last frame left. */
-	float l = snd_step_l, r = snd_step_r;
-	snd_step_l = snd_step_r = 0.0f;
-	if (IS_NAN(l) || IS_NAN(r) || l > 4.0f || l < -4.0f || r > 4.0f || r < -4.0f)
-	    l = r = 0.0f;
-	S_AddStep(out, frames, l, r);
-    } else
-	snd_step_l = snd_step_r = 0.0f;
-
-    ch = channels;
-    for (i = 0; i < total_channels; i++, ch++) {
-	sfx_t *s = ch->sfx;
-	const byte *pcm;
-	float lv, rv;
-
-	if (!s)
-	    continue;
-	/* Defensive: a sfx pointer that does not point into known_sfx[]
-	 * was corrupted by a stomp elsewhere. */
-	if ((size_t)(s - known_sfx) >= (size_t)MAX_SFX
-	    || (s->state <= 0 && !S_LoadSound(s))) {
-	    ch->sfx = NULL;
-	    continue;
-	}
-
-	/* SND_Spatialize can ask for up to twice master_vol, and combined
-	 * static sounds for more: one voice is capped at full volume. */
-	lv = ch->leftvol  > 255.0f ? 255.0f : ch->leftvol;
-	rv = ch->rightvol > 255.0f ? 255.0f : ch->rightvol;
-
-	if (!out || (lv == 0.0f && rv == 0.0f
-		     && ch->gain_l == 0.0f && ch->gain_r == 0.0f)) {
-	    /* Not heard.  It still plays on, so that it is where it
-	     * should be when it is heard again and ends when it would;
-	     * a looping one, which never ends, is only moved on once
-	     * it is wanted. */
-	    if (s->loopstart >= 0)
-		ch->idle += (uint32_t)frames;
-	    else if (!S_Skip(ch, s, (uint32_t)frames))
-		ch->sfx = NULL;
-	    if (ch->fresh || ch->out_l != 0.0f || ch->out_r != 0.0f) {
-		ch->fresh = false;
-		ch->out_l = ch->out_r = 0.0f;
-	    }
-	    continue;
-	}
-
-	pcm = S_LoadSound(s);
-	if (!pcm) {
-	    ch->sfx = NULL;
-	    continue;
-	}
-	if (ch->idle) {
-	    S_Skip(ch, s, ch->idle);
-	    ch->idle = 0;
-	}
-	if (ch->pos >= (uint32_t)s->length && !S_Wrap(s, &ch->pos)) {
-	    ch->sfx = NULL;
-	    continue;
-	}
-	if (!S_MixChannel(ch, s, pcm, out, frames, lv * vol, rv * vol))
-	    ch->sfx = NULL;
+    /* What voices that were stopped since the last frame left. */
+    if (snd_step_l || snd_step_r) {
+	const int sl = snd_step_l, sr = snd_step_r;
+	snd_step_l = snd_step_r = 0;
+	bound += (float)S_BusStep(bl, br, frames, sl, sr);
     }
 
-    if (!out)
-	return NULL;
-    BGM_Mix(out, frames, snd_speed);
-    S_Finish(snd_mix, out16, frames);
+    snd_frame++;
+    if (!snd_heard_valid) {
+	/* No S_Update since the last frame, or a voice started after
+	 * it: every channel that has one, then. */
+	snd_heard_count = 0;
+	for (i = 0; i < total_channels; i++)
+	    if (channels[i].sfx)
+		snd_heard[snd_heard_count++] = (unsigned short)i;
+    }
+    /* Their samples are asked for before the first is mixed (see
+     * SNDK_FETCH). */
+    for (i = 0; i < snd_heard_count; i++) {
+	const channel_t *ch = &channels[snd_heard[i]];
+	const sfx_t *s = ch->sfx;
+	if (s >= known_sfx && s < known_sfx + MAX_SFX && s->cache.data) {
+	    const char *p = (const char *)s->cache.data
+			  + (size_t)((unsigned)ch->pos + (snd_clock - ch->seen)) * sizeof(short);
+	    int k;
+	    for (k = 0; k < frames * (int)sizeof(short); k += 64)
+		SNDK_FETCH(p + k);
+	}
+    }
+    for (i = 0; i < snd_heard_count; i++)
+	S_Voice(&channels[snd_heard[i]], snd_heard[i], bl, br, frames, vol, &bound);
+    snd_heard_valid = false;
+    snd_clock      += (unsigned)frames;
+
+    S_Finish(out16, frames, bound * (1.0f / SNDK_BUS_FULL), BGM_Active(), level);
     return snd_mix;
 }
 

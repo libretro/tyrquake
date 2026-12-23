@@ -26,46 +26,46 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "sound.h"
 #include "sys.h"
+#include "zone.h"
+#define SNDK_LOADER
+#include "snd_kernel.h"
 
 /*
 ==============
 S_LoadSound
 
-The samples of a sound as they are in its file.  Where the pack is
-mapped they are borrowed from it and no memory is taken at all;
-otherwise the file is read into the cache once, as it is.  Nothing is
-resampled or widened here: the mixer reads either width at any rate.
+A sound's samples as the mixer takes them: 16 bit, one channel, at the
+output rate.  They are made once, here, from the file's (read where the
+pack has them when it is mapped, so the file itself is never copied),
+and kept in the cache; mixing a voice is then a multiply and an add.
 ==============
 */
-const byte *
+const short *
 S_LoadSound(sfx_t *s)
 {
     char namebuffer[256];
-    byte *data;
+    const byte *data;
+    short *out;
     wavinfo_t *info;
     unsigned long len = 0;
-    qboolean borrowed;
+    int mark = -1, speed, count, loop, n, after;
+    uint64_t step;
 
     /* Defensive: sfx pointers reach this function via the channels,
      * which a heap stomp from unrelated code can corrupt. */
     if (!S_ValidSfx(s) || s->state < 0)
 	return NULL;
-    if (s->pcm)
-	return s->pcm;
-    if (s->state > 0) {
-	data = (byte *)Cache_Check(&s->cache);
-	if (data)
-	    return data + s->dataofs;
-    }
+    out = (short *)Cache_Check(&s->cache);
+    if (out)
+	return out;
 
     strlcpy(namebuffer, "sound/", sizeof(namebuffer));
     strlcat(namebuffer, s->name, sizeof(namebuffer));
 
-    data     = (byte *)COM_BorrowFile(namebuffer, 1, &len);
-    borrowed = data != NULL;
+    data = (const byte *)COM_BorrowFile(namebuffer, 1, &len);
     if (!data) {
-	COM_LoadCacheFile(namebuffer, &s->cache);
-	data = (byte *)s->cache.data;
+	mark = Hunk_LowMark();
+	data = (const byte *)COM_LoadHunkFile(namebuffer);
 	len  = com_filesize > 0 ? (unsigned long)com_filesize : 0;
     }
     if (!data) {
@@ -75,31 +75,53 @@ S_LoadSound(sfx_t *s)
     }
 
     /* GetWavinfo sets width = 0 for a file it cannot make sense of. */
-    info = GetWavinfo(s->name, data, (int)len);
-    if (info->width == 0 || info->samples <= 0 || info->channels != 1) {
+    info = GetWavinfo(s->name, (byte *)data, (int)len);
+    if (info->width == 0 || info->samples <= 0 || info->channels != 1
+	|| info->rate <= 0) {
 	if (info->width && info->channels != 1)
 	    Con_Printf("%s is a stereo sample\n", s->name);
-	if (!borrowed)
-	    Cache_Free(&s->cache);
+	if (mark >= 0)
+	    Hunk_FreeToLowMark(mark);
 	s->state = -1;
 	return NULL;
     }
 
-    s->pcm       = borrowed ? data + info->dataofs : NULL;
-    s->dataofs   = info->dataofs;
-    s->length    = info->samples;
-    s->loopstart = (info->loopstart >= 0 && info->loopstart < info->samples)
-		 ? info->loopstart : -1;
-    s->rate      = info->rate;
-    {
-	uint64_t step = (((uint64_t)(uint32_t)info->rate) << 32)
-		      / (uint32_t)(snd_speed > 0 ? snd_speed : 44100);
-	s->step_i = (uint32_t)(step >> 32);
-	s->step_f = (uint32_t)step;
+    speed = snd_speed > 0 ? snd_speed : 44100;
+    count = info->samples;
+    loop  = (info->loopstart >= 0 && info->loopstart < count) ? info->loopstart : -1;
+    step  = (((uint64_t)(uint32_t)info->rate) << 32) / (uint32_t)speed;
+    n     = (int)(((uint64_t)(uint32_t)count << 32) / (step ? step : 1));
+    if (n < 1)
+	n = 1;
+    else if (n > (1 << 28))
+	n = 1 << 28;
+
+    /* (with room past the end for the mixer's loops to run into) */
+    out = (short *)Cache_Alloc(&s->cache, (n + SND_CACHE_PAD) * (int)sizeof(short));
+    if (!out) {
+	if (mark >= 0)
+	    Hunk_FreeToLowMark(mark);
+	return NULL;
     }
-    s->width     = info->width;
-    s->state     = 1;
-    return data + info->dataofs;
+    data += info->dataofs;
+    /* What stands after the last sample: the loop's first, or itself */
+    if (info->width == 2)
+	after = SNDK_SRC16(data, loop >= 0 ? loop : count - 1);
+    else
+	after = SNDK_SRC8(data, loop >= 0 ? loop : count - 1);
+    s->peak   = sndk_resample(data, info->width, count, after, out, n, step);
+    memset(out + n, 0, SND_CACHE_PAD * sizeof(short));
+    s->length = n;
+    s->loopstart = -1;
+    if (loop >= 0) {
+	s->loopstart = (int)(((uint64_t)(uint32_t)loop << 32) / (step ? step : 1));
+	if (s->loopstart >= n)
+	    s->loopstart = n - 1;
+    }
+    s->state = 1;
+    if (mark >= 0)
+	Hunk_FreeToLowMark(mark);
+    return out;
 }
 
 

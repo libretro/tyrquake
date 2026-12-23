@@ -85,16 +85,38 @@ The draw path is everything `retro_run` reaches while a level plays.
 
 ## Sound
 
-- **One mix, one buffer.** `S_Render` mixes a video frame's samples
-  straight into the float buffer the frontend is handed. No output
-  ring, no play cursor, no paint buffer, no queue of converted music:
-  do not add a buffer between a source and that one. The only samples
-  ever moved are the millisecond kept back for the limiter to see ahead.
-- **Samples are read where the file has them.** A sound's 8 or 16 bit
-  samples are borrowed from the mapped pack (or its file is cached as it
-  is) and resampled as they are mixed, `common/snd_kernel.h`. Nothing is
-  converted, widened or resampled at load, and nothing is allocated
-  while a level plays.
+- **Faster than the code it replaced, measured.** The sound is run once
+  a frame with nothing of it in the cache. A change to it is measured
+  against the build before it on a demo, in instructions (`valgrind
+  --tool=callgrind`, `S_Update` plus `S_Render`), in cache and branch
+  misses (`--cache-sim=yes --branch-sim=yes`) and in time, and is not
+  delivered slower in any of the three. Instructions alone mislead: the
+  time is mostly memory.
+- **One mix, one bus.** `S_Render` adds every voice to one bus of 32 bit
+  integers and the bus leaves in one pass, as 16 bit or as floats. No
+  output ring, no play cursor, no queue of converted music: do not add a
+  buffer between a source and the bus. Floats are made only for a frame
+  that the limiter has to work on or that has music in it.
+- **A sound is resampled once, at load.** To 16 bit at the output rate,
+  from the file where the pack has it (`S_LoadSound`); a voice is then a
+  multiply and an add (`common/snd_kernel.h`). Sounds are loaded when a
+  level is, not while it plays. Do not resample in the mixing loop: at a
+  rate that is not a whole multiple of the file's it costs several times
+  the mix itself.
+- **Touch little.** A voice that is not heard is not visited
+  (`channel_t.seen`); `S_Render` goes through `snd_heard` only; a static
+  sound out of range is passed by on `snd_cull`. A voice's samples are
+  asked for (`SNDK_FETCH`) before the loop that reads them. Tables the
+  loops read every frame stay small. What is passed by keeps what it
+  had: a static sound that others of its kind were added to is gone
+  through again the frame after (`snd_live`), or their volume adds up.
+- **Loops in whole steps.** The mixer's loops are written for SSE2 and
+  NEON and plainly, the plain one being the reference
+  (`tools/snd_kernel_test.c` holds the others to it). A frame's length is
+  rounded up to a step (`SNDK_ROUND`) where the buffers have room past
+  their end, so that nothing is left over to do a sample at a time; keep
+  that room (`SND_BUS_SLACK`, `SND_CACHE_PAD`, `AUDIO_OUT_SLACK`). No
+  AVX: a burst this short is no faster for it.
 - **No audio is given up.** It goes to the frontend before the frame's
   picture. What the frontend does not take in a call is kept
   (`audio_carry_*` in `libretro.c`) and offered first the next frame;
@@ -103,16 +125,16 @@ The draw path is everything `retro_run` reaches while a level plays.
   times full scale for seconds on end. A slow level under the limiter
   takes that up (down in a tenth of a second, back over seconds) and the
   limiter is left the peaks: a limiter alone pumps everything quieter
-  around every shot. Neither clips, and neither moves in a step.
+  around every shot. Neither clips, and neither moves in a step. The
+  level is part of every voice's gain, not a pass of its own. The
+  limiter looks a millisecond ahead, so a peak among the frames kept
+  back has to be found in the frame before it leaves (`S_Finish`).
 - **Nothing may step.** Gains move across the frame; a voice that
   starts, ends or is cut hands the step it would leave to
-  `S_AddStep`/`S_Release`; the sum is held under full scale by the
-  limiter in `S_Finish`, never clamped. Volumes and positions keep their
-  fractions: no rounding to 8 bit steps, and the 16 bit output is
-  rounded and dithered, not truncated.
-- **The plain loop is the reference.** A vector loop in
-  `snd_kernel.h` must give what `sndk_plain8/16` gives;
-  `tools/snd_kernel_test.c` checks it, on NEON too under an emulator.
+  `S_BusStep`/`S_Release` (the music to `S_AddStep`); the sum is held
+  under full scale by the limiter in `S_Finish`, never clamped. A gain
+  is one part in 2048, not one in 255, and the 16 bit output is rounded
+  and dithered, not truncated.
 
 ## libretro-common
 

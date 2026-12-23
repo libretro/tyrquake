@@ -538,15 +538,27 @@ static void BGM_Frame (int width, int channels, float *l, float *r)
 	}
 }
 
+/* Whether BGM_Mix has anything to add to the next frame, the step a
+ * stream that stopped leaves included. */
+qboolean BGM_Active (void)
+{
+	const float vol = bgmvolume.value;
+	return bgm_sounding
+		|| (bgmstream && bgmstream->status == STREAM_PLAY
+				&& !IS_NAN(vol) && vol > 0.0f);
+}
+
 /*
 ============
 BGM_Mix
 
 Adds `frames` stereo frames of the music to out, decoding only what
 those frames need and resampling from the decoder's rate as it adds.
+level is the mix's level (see S_Finish), which the music's gain moves to
+over the frame as the voices' gains do.
 ============
 */
-void BGM_Mix (float *out, int frames, int out_rate)
+void BGM_Mix (float *out, int frames, int out_rate, float level)
 {
 	float    vol, g, dg, l = 0.0f, r = 0.0f;
 	uint64_t step;
@@ -574,6 +586,7 @@ void BGM_Mix (float *out, int frames, int out_rate)
 	}
 	if (vol > 1.0f)
 		vol = 1.0f;
+	vol *= level;
 	if (bgm_buf_stream != bgmstream)
 	{
 		bgm_buf_stream = bgmstream;

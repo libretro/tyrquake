@@ -1,14 +1,15 @@
-/* snd_kernel_test: the sound mixer's vector loops against its plain one.
+/* snd_kernel_test: the sound mixer's vector loops against its plain ones.
  * Developer tooling, not part of the core build.
  *
  *   cc -O2 -o snd_kernel_test tools/snd_kernel_test.c -Icommon -lm
  *
- * Mixes random samples at a spread of steps, lengths, phases and gains
- * through sndk_mix8/16 and through the plain loops and compares what
- * they add and where they leave the position; does the same for the
- * peak, the scaling and the 16 bit conversion, which must match bit for
- * bit.  Exits non-zero on any difference.  With "bench" as argument it
- * also prints the time a frame's worth of mixing takes. */
+ * Runs random samples at a spread of lengths, places in a 16 byte line
+ * and gains through every loop of common/snd_kernel.h in each form it
+ * is written in (SSE2, NEON) and
+ * through the plain one, and compares what they leave: bit for bit.
+ * The loader's resampling is held to a straight statement of what it is
+ * to produce.  Exits non-zero on any difference.  With "bench" as
+ * argument it also prints the time a frame's worth of each takes. */
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +18,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#define SNDK_LOADER
+#define SNDK_MIXER
 #include "snd_kernel.h"
 
 static uint32_t rng_state = 12345;
@@ -26,143 +29,272 @@ static uint32_t rng(void)
    return rng_state >> 8;
 }
 
-#define SRC   4096
-#define OUTN  1500
+#define OUTN 1500
 
 static int failures;
 
-static void check_mix(int width, uint32_t step_i, uint32_t step_f, int n,
-      uint32_t idx, uint32_t frac, float l, float r, float dl, float dr)
+static void fail(const char *what, int n, int at)
 {
-   static unsigned char pcm[SRC * 2 + 16];
-   static float a[OUTN * 2 + 8], b[OUTN * 2 + 8];
-   uint32_t ia = idx, fa = frac, ib = idx, fb = frac;
-   float la = l, ra = r, lb = l, rb = r, sa, sb;
+   if (failures < 20)
+      printf("FAIL %s: n %d, at %d\n", what, n, at);
+   failures++;
+}
+
+/* Two buses, each as far into a 16 byte line as wanted */
+static int bus_a[4][OUTN + 64], bus_b[4][OUTN + 64];
+static short pcm[OUTN + 64];
+static int   dither[SNDK_DITHER];
+static float ditherf[SNDK_DITHER];
+
+static int *place(int *mem, int off)
+{
+   return mem + 8 + ((16 - ((size_t)mem & 15)) & 15) / sizeof(int) + off;
+}
+
+static void check_mac(int n, int offl, int offr, int vl, int vr,
+      int al, int ar, int dl, int dr, int form)
+{
+   int *l0 = place(bus_a[0], offl), *r0 = place(bus_a[1], offr);
+   int *l1 = place(bus_b[0], offl), *r1 = place(bus_b[1], offr);
+   const short *s = pcm + (rng() & 7);
    int i;
-
-   for (i = 0; i < (int)sizeof(pcm); i++)
-      pcm[i] = (unsigned char)rng();
-   for (i = 0; i < OUTN * 2 + 8; i++)
-      a[i] = b[i] = (float)(int)(rng() & 1023) * 0.001f - 0.5f;
-
-   if (width == 1)
+   for (i = -4; i < n + 20; i++)
    {
-      sa = sndk_mix8(pcm, &ia, &fa, step_i, step_f, a, n, &la, &ra, dl, dr);
-      sb = sndk_plain8(pcm, &ib, &fb, step_i, step_f, b, n, &lb, &rb, dl, dr, 0.0f);
+      l0[i] = l1[i] = (int)rng() - (1 << 23);
+      r0[i] = r1[i] = (int)rng() - (1 << 23);
    }
-   else
+   switch (form)
    {
-      sa = sndk_mix16(pcm, &ia, &fa, step_i, step_f, a, n, &la, &ra, dl, dr);
-      sb = sndk_plain16(pcm, &ib, &fb, step_i, step_f, b, n, &lb, &rb, dl, dr, 0.0f);
+      case 0:
+         sndk_mac(s, n, l0, r0, vl, vr);
+         sndk_mac_plain(s, n, l1, r1, vl, vr);
+         break;
+      default:
+         sndk_mac_ramp(s, n, l0, r0, al, ar, dl, dr);
+         sndk_mac_ramp_plain(s, n, l1, r1, al, ar, dl, dr);
+         break;
    }
-   if (ia != ib || fa != fb || fabs(sa - sb) > 0.02f
-         || fabs(la - lb) > 1e-4f * (1.0f + fabs(lb)) || fabs(ra - rb) > 1e-4f * (1.0f + fabs(rb)))
-   {
-      printf("FAIL state: width %d step %u.%08x n %d: idx %u/%u frac %08x/%08x last %g/%g gain %g/%g\n",
-            width, step_i, step_f, n, ia, ib, fa, fb, sa, sb, la, lb);
-      failures++;
-      return;
-   }
-   for (i = 0; i < OUTN * 2 + 8; i++)
-   {
-      /* samples are up to 32768 and gains up to 1: a few parts in a
-       * million of that is rounding in a different order */
-      float tol = (width == 1 ? 128.0f : 32768.0f) * 2e-5f + 1e-5f;
-      if (fabs(a[i] - b[i]) > tol)
+   for (i = -4; i < n + 20; i++)
+      if (l0[i] != l1[i] || r0[i] != r1[i])
       {
-         printf("FAIL out: width %d step %u.%08x n %d idx %u frac %08x at %d: %g vs %g\n",
-               width, step_i, step_f, n, idx, frac, i, a[i], b[i]);
-         failures++;
-         return;
+         fail(form == 0 ? "mac" : "mac_ramp", n, i);
+         break;
       }
+}
+
+static void check_mixing(void)
+{
+   int t;
+   for (t = 0; t < 6000; t++)
+   {
+      int n    = (t % 5 == 0) ? (int)(rng() % OUTN) : (int)(rng() % 70);
+      int offl = (int)(rng() & 3), offr = (t % 9 == 0) ? (int)(rng() & 3) : offl;
+      int g0l  = (int)(rng() % (SNDK_UNITY + 1)), g0r = (int)(rng() % (SNDK_UNITY + 1));
+      int g1l  = (int)(rng() % (SNDK_UNITY + 1)), g1r = (int)(rng() % (SNDK_UNITY + 1));
+      int dl, dr;
+      if (t % 3 == 0)
+      {
+         /* a gain that barely moves, as most do */
+         g1l = g0l + (int)(rng() % 7) - 3;
+         g1r = g0r + (int)(rng() % 7) - 3;
+         if (g1l < 0) g1l = 0;
+         if (g1r < 0) g1r = 0;
+      }
+      dl = (g1l - g0l) * 65536 / (n / SNDK_RAMP + 1);
+      dr = (g1r - g0r) * 65536 / (n / SNDK_RAMP + 1);
+      /* (a step's gains have a sign) */
+      check_mac(n, offl, offr, (t & 1) ? g0l : (int)(rng() % 65535) - 32767,
+            (t & 1) ? g0r : (int)(rng() % 65535) - 32767, 0, 0, 0, 0, 0);
+      check_mac(n, offl, offr, 0, 0, g0l << 16, g0r << 16, dl, dr, 1);
    }
 }
 
-static void check_output(int n)
+static void check_output(int n, int off)
 {
-   static float in[OUTN + 8], sc[OUTN + 8];
-   static short o1[OUTN + 8], o2[OUTN + 8];
-   uint32_t s1[4] = { 1, 2, 3, 4 }, s2[4] = { 1, 2, 3, 4 };
-   float peak = 0.0f, g = 0.37f;
-   int i;
+   static short o1[OUTN * 2 + 16], o2[OUTN * 2 + 16];
+   static float f1[OUTN * 2 + 16], f2[OUTN * 2 + 16], sc[OUTN * 2 + 16];
+   static float pk1[OUTN / 4 + 4], g0[OUTN / 4 + 4], g1[OUTN / 4 + 4];
+   int *l = place(bus_a[0], off), *r = place(bus_a[1], off);
+   const int scale = 1 << (10 + (rng() % 18));
+   const float g = 1.0f / SNDK_BUS_FULL;
+   float p1, p2;
+   int i, a, b, run, frames = n > 128 ? 128 : n, blocks = n / 4;
 
    for (i = 0; i < n; i++)
    {
-      in[i] = ((float)(int)(rng() & 0xFFFF) - 32768.0f) / 30000.0f;   /* some past +-1 */
-      if (fabs(in[i]) > peak)
-         peak = (float)fabs(in[i]);
+      l[i] = (int)((int64_t)((int)rng() - (1 << 23)) * scale >> 22);
+      r[i] = (int)((int64_t)((int)rng() - (1 << 23)) * scale >> 22);
    }
-   if (sndk_peak(in, n) != peak)
+   /* 16 bit, and its peak */
+   b = sndk_out16_plain(l, r, frames, o2, dither + 8);
+   a = sndk_out16(l, r, frames, o1, dither + 8);
+   if (a != b || memcmp(o1, o2, (size_t)frames * 2 * sizeof(short)))
+      fail("out16", frames, a - b);
+
+   /* 16 bit and floats under a moving gain: to a step of the output,
+    * since a compiler may fuse the multiply and the add */
    {
-      printf("FAIL peak n %d: %g vs %g\n", n, sndk_peak(in, n), peak);
-      failures++;
-   }
-   if (n)
-   {
-      /* a NaN anywhere must come back as one */
-      float keep = in[n / 2], got;
-      in[n / 2] = (float)sqrt(-1.0);
-      got = sndk_peak(in, n);
-      if (got == got)
-      {
-         printf("FAIL peak lost a NaN at %d of %d\n", n / 2, n);
-         failures++;
-      }
-      in[n / 2] = keep;
-   }
-   memcpy(sc, in, sizeof(float) * n);
-   sndk_scale(sc, n, g);
-   for (i = 0; i < n; i++)
-      if (sc[i] != in[i] * g)
-      {
-         printf("FAIL scale n %d at %d\n", n, i);
-         failures++;
-         break;
-      }
-   memset(o1, 0x55, sizeof(o1));
-   memset(o2, 0x55, sizeof(o2));
-   sndk_to_s16(in, o1, n, s1);
-   /* the same again through the plain loop alone: seven samples, which
-    * is too few for a vector loop, then a jump to the next multiple of
-    * eight by way of the same function */
-   {
-      int at = 0;
-      while (at < n)
-      {
-         int run = n - at < 7 ? n - at : 7;
-         sndk_to_s16(in + at, o2 + at, run, s2);
-         at += run;
-         if (at < n)
+      const float gg = (float)(rng() & 255) / 255.0f, dg = (1.0f - gg) / (float)(n + 1);
+      int fr = n > 128 ? 128 : n;
+      p1 = sndk_out16_gain(l, r, fr, o1, ditherf + 8, gg * 32768.0f, dg * 32768.0f);
+      p2 = sndk_out16_gain_plain(l, r, fr, o2, ditherf + 8, gg * 32768.0f, dg * 32768.0f);
+      if (p1 != p2)
+         fail("out16_gain peak", fr, 0);
+      for (i = 0; i < fr * 2; i++)
+         if (abs(o1[i] - o2[i]) > 1)
          {
-            /* sample 7 of the eight: word 3's high half, no step */
-            uint32_t one[4];
-            one[0] = s2[3]; one[1] = one[2] = one[3] = 1;
-            {
-               uint32_t half = one[0] >> 16;
-               float v = (in[at] * 32767.0f
-                     + (float)((int)(half & 0xFF) - (int)(half >> 8)) * (1.0f / 256.0f)) + 32768.5f;
-               int q;
-               if (v < -65536.0f) v = -65536.0f; else if (v > 131072.0f) v = 131072.0f;
-               q = (int)v - 32768;
-               o2[at] = (short)(q < -32768 ? -32768 : q > 32767 ? 32767 : q);
-            }
-            at++;
+            fail("out16_gain", fr, i);
+            break;
          }
-      }
+      p1 = sndk_outf_gain(l, r, n, f1, gg, dg);
+      p2 = sndk_outf_gain_plain(l, r, n, f2, gg, dg);
+      if (p1 != p2 || memcmp(f1, f2, (size_t)n * 2 * sizeof(float)))
+         fail("outf_gain", n, 0);
    }
-   for (i = 0; i < n; i++)
+
+   /* floats, and their peak */
+   p1 = sndk_outf(l, r, n, f1, g);
+   p2 = sndk_outf_plain(l, r, n, f2, g);
+   if (p1 != p2 || memcmp(f1, f2, (size_t)n * 2 * sizeof(float)))
+      fail("outf", n, 0);
+   p2 = 0.0f;
+   for (i = 0; i < n * 2; i++)
+      if (fabsf(f1[i]) > p2)
+         p2 = fabsf(f1[i]);
+   if (sndk_peak(f1, n * 2) != p2)
+      fail("peak", n, 0);
+   if (n > 3)
    {
-      float want = in[i] * 32767.0f;
-      if (want > 32767.0f) want = 32767.0f;
-      if (want < -32768.0f) want = -32768.0f;
-      /* rounding and a step of dither either way */
-      if (fabs((float)o1[i] - want) > 1.51f)
+      float keep = f1[n], got;
+      f1[n] = (float)sqrt(-1.0);
+      got = sndk_peak(f1, n * 2);
+      if (got == got)
+         fail("peak of a NaN", n, 0);
+      f1[n] = keep;
+   }
+
+   /* the limiter's block peaks and gains */
+   sndk_block_peaks(f1, blocks, pk1);
+   for (i = 0; i < blocks; i++)
+   {
+      float m = 0.0f;
+      int k;
+      for (k = 0; k < 8; k++)
+         if (fabsf(f1[i * 8 + k]) > m)
+            m = fabsf(f1[i * 8 + k]);
+      if (pk1[i] != m)
       {
-         printf("FAIL s16 value n %d at %d: %d for %g\n", n, i, o1[i], want);
-         failures++;
+         fail("block_peaks", n, i);
+         break;
+      }
+      g0[i] = (float)(rng() & 1023) / 1023.0f;
+      g1[i] = (float)(rng() & 1023) / 1023.0f;
+   }
+   memcpy(sc, f1, (size_t)n * 2 * sizeof(float));
+   sndk_gain_blocks(sc, blocks, g0, g1);
+   for (i = 0; i < blocks * 4; i++)
+   {
+      const float gk = g0[i / 4] + (g1[i / 4] - g0[i / 4]) * (0.25f * (float)(i & 3));
+      /* (to a rounding: a compiler may fuse the multiply and the add) */
+      if (fabsf(sc[i * 2] - f1[i * 2] * gk) > 1e-6f * fabsf(f1[i * 2])
+            || fabsf(sc[i * 2 + 1] - f1[i * 2 + 1] * gk) > 1e-6f * fabsf(f1[i * 2 + 1]))
+      {
+         fail("gain_blocks", n, i);
          break;
       }
    }
+
+   /* a ramp, and the bus cleared */
+   memcpy(sc, f2, (size_t)n * 2 * sizeof(float));
+   sndk_ramp(sc, n, 0.25f, 0.001f);
+   for (i = 0; i < n; i++)
+      if (fabsf(sc[i * 2] - f2[i * 2] * (0.25f + (float)i * 0.001f))
+            > 1e-6f * fabsf(f2[i * 2]))
+      {
+         fail("ramp", n, i);
+         break;
+      }
+   l[n] = 77;
+   sndk_zero(l, n);
+   for (i = 0; i < n; i++)
+      if (l[i])
+      {
+         fail("zero", n, i);
+         break;
+      }
+   if (l[n] != 77)
+      fail("zero past its end", n, n);
+
+   /* floats to 16 bit: the same in any run lengths, NaNs and values
+    * past full scale included */
+   for (i = 0; i < n * 2; i++)
+      f1[i] *= 3.0f;
+   if (n > 5)
+      f1[5] = (float)sqrt(-1.0);
+   run = n * 2 > 256 ? 256 : n * 2;
+   sndk_f_to_s16(f1, o1, run, ditherf + 16);
+   sndk_f_to_s16_plain(f1, o2, run, ditherf + 16);
+   if (memcmp(o1, o2, (size_t)run * sizeof(short)))
+      fail("f_to_s16", run, 0);
+}
+
+/* What the loader's resampling is to give, stated plainly */
+static int resample_ref(const unsigned char *src, int width, int count,
+      int after, short *out, int n, uint64_t step)
+{
+   int i, peak = 0;
+   for (i = 0; i < n; i++)
+   {
+      const uint64_t pos = step * (uint64_t)i;
+      const uint32_t k = (uint32_t)(pos >> 32);
+      const int f = (int)(((uint32_t)pos) >> 17);
+      int a, b, v;
+      if (k >= (uint32_t)count)
+      {
+         out[i] = (short)after;
+         continue;
+      }
+      a = width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
+      b = k + 1 < (uint32_t)count
+         ? (width == 2 ? SNDK_SRC16(src, k + 1) : SNDK_SRC8(src, k + 1)) : after;
+      v = a + (((b - a) * f) >> 15);
+      out[i] = (short)v;
+      if (abs(v) > peak)
+         peak = abs(v);
+   }
+   return peak;
+}
+
+static void check_resample(void)
+{
+   static const int rates[][2] = {
+      { 11025, 44100 }, { 11025, 48000 }, { 22050, 44100 }, { 44100, 44100 },
+      { 22050, 48000 }, { 44100, 48000 }, { 48000, 44100 }, { 11025, 22050 },
+      { 8000, 96000 }, { 44100, 11025 }
+   };
+   static unsigned char src[2048 * 2];
+   static short o1[2048 * 12 + 8], o2[2048 * 12 + 8];
+   int t, w, i;
+   for (t = 0; t < 400; t++)
+      for (w = 1; w <= 2; w++)
+      {
+         const int *r = rates[t % 10];
+         const int count = 1 + (int)(rng() % 2047);
+         const uint64_t step = ((uint64_t)r[0] << 32) / (uint32_t)r[1];
+         int n = (int)(((uint64_t)count << 32) / step), after, p1, p2;
+         if (n < 1)
+            n = 1;
+         for (i = 0; i < count * w; i++)
+            src[i] = (unsigned char)rng();
+         after = (int)(rng() % 65536) - 32768;
+         p1 = sndk_resample(src, w, count, after, o1, n, step);
+         p2 = resample_ref(src, w, count, after, o2, n, step);
+         if (memcmp(o1, o2, (size_t)n * sizeof(short)))
+            fail("resample", n, r[0]);
+         /* (the peak is the file's own, which the output cannot pass) */
+         if (p1 < p2 || p1 > 32768)
+            fail("resample peak", p1, p2);
+      }
 }
 
 static double now(void)
@@ -172,32 +304,32 @@ static double now(void)
    return t.tv_sec * 1e9 + t.tv_nsec;
 }
 
-static void bench(const char *label, int width, uint32_t step_i, uint32_t step_f)
+#define BENCH(label, frames, call) do { \
+   double t0_, best_ = 1e30; \
+   int rep_, k_; \
+   for (rep_ = 0; rep_ < 20; rep_++) { \
+      memset(bus_a, 0, sizeof(bus_a)); \
+      t0_ = now(); \
+      for (k_ = 0; k_ < 2000; k_++) { call; } \
+      t0_ = (now() - t0_) / 2000.0; \
+      if (t0_ < best_) best_ = t0_; \
+   } \
+   printf("  %-36s %.3f ns a frame\n", label, best_ / (double)(frames)); \
+} while (0)
+
+static void bench(void)
 {
-   static unsigned char pcm[SRC * 2 + 16];
-   static float out[735 * 2 + 8];
-   double t0, best = 1e30;
-   int rep, k;
+   static short o[128 * 2 + 64];
+   static float f[128 * 2 + 64];
+   int *l = place(bus_a[0], 0), *r = place(bus_a[1], 0);
    volatile float sink = 0;
-   for (k = 0; k < (int)sizeof(pcm); k++)
-      pcm[k] = (unsigned char)rng();
-   for (rep = 0; rep < 20; rep++)
-   {
-      t0 = now();
-      for (k = 0; k < 2000; k++)
-      {
-         uint32_t idx = 3, frac = 0;
-         float l = 0.3f, r = 0.2f;
-         if (width == 1)
-            sink += sndk_mix8(pcm, &idx, &frac, step_i, step_f, out, 735, &l, &r, 1e-5f, -1e-5f);
-         else
-            sink += sndk_mix16(pcm, &idx, &frac, step_i, step_f, out, 735, &l, &r, 1e-5f, -1e-5f);
-      }
-      t0 = (now() - t0) / 2000.0;
-      if (t0 < best)
-         best = t0;
-   }
-   printf("  %-34s %6.0f ns for 735 frames (%.2f ns a frame)\n", label, best, best / 735.0);
+   BENCH("a voice, gains still", 736, sndk_mac(pcm, 736, l, r, 7, 3));
+   BENCH("a voice, gains moving", 736, sndk_mac_ramp(pcm, 736, l, r, 7 << 16, 3 << 16, 30, -20));
+   BENCH("a voice, plain", 736, sndk_mac_plain(pcm, 736, l, r, 7, 3));
+   BENCH("the bus to 16 bit", 128, sink += sndk_out16(l, r, 128, o, dither));
+   BENCH("the bus to 16 bit, gain moving", 128, sink += sndk_out16_gain(l, r, 128, o, ditherf, 16384.0f, 3.0f));
+   BENCH("the bus to floats", 128, sink += sndk_outf(l, r, 128, f, 1.0f / SNDK_BUS_FULL));
+   BENCH("floats to 16 bit", 128, sndk_f_to_s16(f, o, 256, ditherf));
 }
 
 /* "tone FILE": two seconds of a 1 kHz tone at a quarter of full scale,
@@ -223,52 +355,37 @@ static int write_tone(const char *path)
    return 0;
 }
 
+static void check_all(void)
+{
+   int t;
+   check_mixing();
+   for (t = 0; t < 300; t++)
+      check_output((int)(rng() % OUTN), (int)(rng() & 3));
+}
+
 int main(int argc, char **argv)
 {
-   static const uint32_t steps[][2] = {
-      { 0, 0x40000000u }, { 0, 0x80000000u }, { 1, 0 }, { 0, 0x3ACCCCCCu },
-      { 0, 0x75999999u }, { 0, 0x00010000u }, { 2, 0x12345678u }, { 0, 0xFFFFFFFFu },
-      { 1, 0x80000000u }, { 0, 0xEB333333u }
-   };
-   int s, t, w;
+   int i;
 
    if (argc > 2 && !strcmp(argv[1], "tone"))
       return write_tone(argv[2]);
 
-   for (w = 1; w <= 2; w++)
-      for (s = 0; s < (int)(sizeof(steps) / sizeof(steps[0])); s++)
-         for (t = 0; t < 400; t++)
-         {
-            int n = (int)(rng() % 64);
-            uint64_t span;
-            uint32_t idx, frac;
-            if (t % 7 == 0)
-               n = (int)(rng() % OUTN);
-            /* every frame must start before the last sample */
-            span = ((uint64_t)steps[s][0] << 32 | steps[s][1]) * (uint64_t)(n + 1) >> 32;
-            if (span + 8 >= SRC)
-               n = 16;
-            span = ((uint64_t)steps[s][0] << 32 | steps[s][1]) * (uint64_t)(n + 1) >> 32;
-            idx  = rng() % (uint32_t)(SRC - span - 4);
-            frac = (t & 1) ? (rng() << 8) | (rng() & 255) : 0;
-            check_mix(w, steps[s][0], steps[s][1], n, idx, frac,
-                  (float)(rng() & 255) / 255.0f / 128.0f, (float)(rng() & 255) / 255.0f / 128.0f,
-                  ((float)(rng() & 255) - 128.0f) * 1e-7f, ((float)(rng() & 255) - 128.0f) * 1e-7f);
-         }
-   for (t = 0; t < 200; t++)
-      check_output((int)(rng() % OUTN));
+   for (i = 0; i < (int)(sizeof(pcm) / sizeof(pcm[0])); i++)
+      pcm[i] = (short)rng();
+   sndk_dither_fill(dither, ditherf);
 
-#ifdef SNDK_SIMD
-   printf("snd_kernel_test: vector loops, %d failures\n", failures);
+   check_resample();
+   check_all();
+#if defined(SNDK_SSE2)
+   printf("snd_kernel_test: SSE2 loops, %d failures\n", failures);
+#elif defined(SNDK_NEON)
+   printf("snd_kernel_test: NEON loops, %d failures\n", failures);
 #else
    printf("snd_kernel_test: plain loops only, %d failures\n", failures);
 #endif
    if (argc > 1 && !strcmp(argv[1], "bench"))
    {
-      bench("8 bit, 11025 in 44100 (a quarter)", 1, 0, 0x40000000u);
-      bench("8 bit, 22050 in 44100 (a half)", 1, 0, 0x80000000u);
-      bench("8 bit, 11025 in 48000", 1, 0, 0x3ACCCCCCu);
-      bench("16 bit, 44100 in 48000", 2, 0, 0xEB333333u);
+      bench();
    }
    return failures ? 1 : 0;
 }

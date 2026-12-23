@@ -31,14 +31,19 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* sound.h -- the sound system
  *
  * One call per video frame: S_Update places the listener and S_Render
- * writes that frame's stereo float samples straight into the buffer the
- * frontend is handed.  Samples are mixed from the files' own octets,
- * resampled as they are mixed; nothing is converted or copied when a
- * sound is loaded. */
+ * mixes that frame's stereo samples.  A sound is resampled once, when it
+ * is loaded, to 16 bit samples at the output rate; mixing a voice is
+ * then a multiply and an add (common/snd_kernel.h). */
 
 /* Stereo frames one S_Render call may be asked for: the lowest frame
  * rate at the highest sample rate, with room. */
 #define AUDIO_MAX_FRAMES 16384
+/* Frames of room S_Render's 16 bit buffer must have past the frames it
+ * is asked for: its loops work in whole steps, and the last one may
+ * write that much further. */
+#define AUDIO_OUT_SLACK 16
+/* The same for a sound's samples, which the loops read. */
+#define SND_CACHE_PAD 16
 
 /* FIXME - QW defines these in protocol.h, which is better? */
 #define DEFAULT_SOUND_PACKET_VOLUME 255
@@ -46,17 +51,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 typedef struct sfx_s {
     char name[MAX_QPATH];
-    cache_user_t cache;	/* the file, where its samples cannot be borrowed */
-    const byte *pcm;	/* samples borrowed from a mapped pack, or NULL */
-    int dataofs;	/* of the samples in the cached file */
+    cache_user_t cache;	/* its samples: 16 bit, one channel, at snd_speed,
+			 * and SND_CACHE_PAD more that are nothing */
     int length;		/* in samples */
     int loopstart;	/* in samples, -1 for a sound that plays once */
-    int rate;
-    uint32_t step_i;	/* samples to an output sample at snd_speed, 32.32 */
-    uint32_t step_f;
-    int width;		/* 1: unsigned 8 bit, 2: signed 16 bit, low byte first */
+    int peak;		/* the largest magnitude among them */
     int state;		/* 0 not loaded yet, 1 loaded, -1 cannot be played */
-    int reserved[2];	/* keeps the size a power of two for S_ValidSfx */
 } sfx_t;
 
 #define WAV_FORMAT_PCM	1
@@ -108,7 +108,7 @@ int S_ValidSfx(const sfx_t *sfx);
 
 /* The samples of a sound, read on the first call: NULL when it cannot be
  * played.  The pointer is good until the next call for another sound. */
-const byte *S_LoadSound(sfx_t *s);
+const short *S_LoadSound(sfx_t *s);
 wavinfo_t *GetWavinfo (const char *name, byte *wav, int wavlength);
 
 void S_LocalSound(const char *s);
