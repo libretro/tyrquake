@@ -820,13 +820,30 @@ S_Finish(float *buf, short *out16, int frames)
 		snd_env[b] = e;
 	    }
 	}
+	/* g is the gain a block starts with.  On the way down the gain
+	 * slides to the next block's across the block, sample by sample,
+	 * so that it never jumps (it only gets lower on the way, so the
+	 * block stays under the ceiling); on the way back up the steps
+	 * are a few parts in ten thousand and it is held. */
+	if (peak > SND_CEILING && g > snd_env[0])
+	    g = snd_env[0];
 	for (b = 0; b * 4 < frames; b++) {
-	    int n = frames - b * 4 < 4 ? frames - b * 4 : 4;
-	    g += (1.0f - g) * rise4;
-	    if (peak > SND_CEILING && g > snd_env[b])
-		g = snd_env[b];
-	    if (g < 1.0f)
-		sndk_scale(buf + b * 8, n * 2, g);
+	    int   n    = frames - b * 4 < 4 ? frames - b * 4 : 4;
+	    float next = g + (1.0f - g) * rise4;
+	    float *o   = buf + b * 8;
+	    if (peak > SND_CEILING && b + 1 < blocks && next > snd_env[b + 1])
+		next = snd_env[b + 1];
+	    if (next < g) {
+		const float d = (next - g) / (float)n;
+		float gs = g;
+		int   k;
+		for (k = 0; k < n; k++, gs += d) {
+		    o[k * 2]     *= gs;
+		    o[k * 2 + 1] *= gs;
+		}
+	    } else if (g < 1.0f)
+		sndk_scale(o, n * 2, g);
+	    g = next;
 	}
 	if (g > 0.9999f)
 	    g = 1.0f;
