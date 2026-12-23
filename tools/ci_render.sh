@@ -131,6 +131,12 @@ mkdir -p "${DATA}/id1/music"
 if "${OUT}/snd_kernel_test" tone "${DATA}/id1/music/citone.wav"; then
     CFG="volume 0\\nbgmvolume 1\\nmap e1m1\\n${WAITS}music_loop 1\\nmusic citone\\n${WAITS}music_pause\\n${WAITS}music_resume\\n${WAITS}bgmvolume 0.3\\n${WAITS}music_stop\\n${WAITS}music citone\\n${WAITS}bgmvolume 0\\n"
     run "sound, no steps in the music"  "" --frames 360 --float-audio --expect-smooth
+    # A frontend that takes no audio for a frame or two now and then:
+    # the core offers it again, and all of it gets across unbroken.
+    run "sound, kept for a frontend that takes none" "HL_AUDIO_LUMPY=1" \
+        --frames 360 --float-audio --expect-smooth
+    run "sound, kept for a frontend that takes none, 16 bit" "HL_AUDIO_LUMPY=1" \
+        --frames 360 --expect-smooth
     CFG='playdemo demo1\n'
 fi
 

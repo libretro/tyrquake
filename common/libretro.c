@@ -166,12 +166,6 @@ static int16_t audio_out16[AUDIO_MAX_FRAMES * 2];
  * in a later one instead of being lost. */
 static unsigned audio_frames_owed;
 
-/* Initial cap on stereo frames per audio_batch_cb
- * invocation.  RetroArch typically accepts up to
- * ~4096 per call; if the frontend partial-writes
- * we shrink this dynamically (see audio_step). */
-static unsigned audio_batch_frames_max = 4096;
-
 /* System analog stick range is -0x8000 to 0x8000 */
 #define ANALOG_RANGE 0x8000
 /* Default deadzone: 15% */
@@ -1183,6 +1177,11 @@ void retro_run(void)
       return;
    }
 
+   /* The frame's audio goes out before its picture: a frontend that
+    * holds the picture back for the display then has the audio already,
+    * and it does not arrive as unevenly as that wait is long. */
+   audio_step();
+
    /* HW backends present their frame here.  draw_view (called
     * during Host_Frame's SCR_UpdateScreen) recorded the per-
     * frame commands; end_frame submits them and hands the
@@ -1207,7 +1206,6 @@ void retro_run(void)
    if (cls.state == ca_active)
       CL_DecayLights();
    resolution_option_show(!(g_rhi_hw_raster && hw_upscale_active));
-   audio_step();
 
 }
 
@@ -1858,6 +1856,50 @@ void D_EndDirectRect(int x, int y, int w, int h)
  * SOUND (TODO)
  */
 
+/* Audio the frontend has not taken yet (see audio_step); empty while it
+ * takes what it is offered, as RetroArch does. */
+#define AUDIO_CARRY_FRAMES 4096
+static float    audio_carry_f[AUDIO_CARRY_FRAMES * 2];
+static int16_t  audio_carry_16[AUDIO_CARRY_FRAMES * 2];
+static unsigned audio_carry_frames;
+static int      audio_carry_float;
+
+/* Offers frames until all are taken or the frontend takes none; returns
+ * how many it took. */
+static unsigned audio_offer(const float *f, const int16_t *s16, unsigned frames)
+{
+   unsigned done = 0;
+   while (done < frames)
+   {
+      unsigned took = use_float_output
+           ? (unsigned)audio_batch_cb_float(f + done * 2, frames - done)
+           : (unsigned)audio_batch_cb(s16 + done * 2, frames - done);
+      if (!took)
+         break;
+      if (took > frames - done)
+         took = frames - done;
+      done += took;
+   }
+   return done;
+}
+
+/* The oldest n frames that wait are gone: taken, or given up. */
+static void audio_carry_drop(unsigned n)
+{
+   if (n >= audio_carry_frames)
+   {
+      audio_carry_frames = 0;
+      return;
+   }
+   audio_carry_frames -= n;
+   if (audio_carry_float)
+      memmove(audio_carry_f, audio_carry_f + n * 2,
+            (size_t)audio_carry_frames * 2 * sizeof(float));
+   else
+      memmove(audio_carry_16, audio_carry_16 + n * 2,
+            (size_t)audio_carry_frames * 2 * sizeof(int16_t));
+}
+
 /* Per-frame audio: the engine mixes this video frame's samples and the
  * buffer it mixed them in is what the frontend is handed. */
 static void audio_step(void)
@@ -1906,21 +1948,39 @@ static void audio_step(void)
    if (!audio_mix)
       return;
 
-   /* A frontend may take less than it is offered in one call: offer the
-    * rest again, and no more than it took from then on. */
-   while (done < frames)
+   /* A frontend may take less than it is offered, or nothing for a frame
+    * or two while its buffer is full.  What it has not taken waits here
+    * and is offered first the next time: nothing is dropped unless more
+    * than AUDIO_CARRY_FRAMES are waiting, and then it is the oldest. */
+   if (audio_carry_float != (use_float_output != 0))
    {
-      unsigned want = frames - done, took;
-      if (want > audio_batch_frames_max)
-         want = audio_batch_frames_max;
-      took = use_float_output
-           ? (unsigned)audio_batch_cb_float(audio_mix + done * 2, want)
-           : (unsigned)audio_batch_cb(audio_out16 + done * 2, want);
-      if (!took)
-         break;
-      if (took < want)
-         audio_batch_frames_max = took;
-      done += took;
+      audio_carry_float  = use_float_output != 0;
+      audio_carry_frames = 0;
+   }
+   if (audio_carry_frames)
+   {
+      unsigned took = audio_offer(audio_carry_f, audio_carry_16, audio_carry_frames);
+      audio_carry_drop(took);
+   }
+   if (!audio_carry_frames)
+      done = audio_offer(audio_mix, audio_out16, frames);
+   if (done < frames)
+   {
+      unsigned rest = frames - done;
+      if (rest > AUDIO_CARRY_FRAMES)
+      {
+         done += rest - AUDIO_CARRY_FRAMES;
+         rest  = AUDIO_CARRY_FRAMES;
+      }
+      if (audio_carry_frames + rest > AUDIO_CARRY_FRAMES)
+         audio_carry_drop(audio_carry_frames + rest - AUDIO_CARRY_FRAMES);
+      if (use_float_output)
+         memcpy(audio_carry_f + audio_carry_frames * 2, audio_mix + done * 2,
+               (size_t)rest * 2 * sizeof(float));
+      else
+         memcpy(audio_carry_16 + audio_carry_frames * 2, audio_out16 + done * 2,
+               (size_t)rest * 2 * sizeof(int16_t));
+      audio_carry_frames += rest;
    }
 }
 

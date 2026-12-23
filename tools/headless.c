@@ -39,6 +39,10 @@
  * frames in every N, as a GPU that has fallen behind would: the core is
  * to skip those frames and carry on.
  *
+ * HL_AUDIO_LUMPY=1 has the frontend take no audio two frames in every
+ * fifty: with --expect-audio the run fails unless the core still gets
+ * all of its audio across.
+ *
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
  * touches each frame's depth and motion vectors a frame late.  A
@@ -767,10 +771,21 @@ static void audio_step_check(long v)
    step_d1   = d;
    step_prev = v;
 }
+/* HL_AUDIO_LUMPY=1: a frontend that has no room for audio two frames in
+ * every fifty and says so by taking none, and takes whatever it is
+ * offered the rest of the time.  A core loses nothing to it if it offers
+ * again what was not taken. */
+static int    audio_lumpy;
+static double audio_per_frame;
+static size_t audio_take(size_t f)
+{
+   return (audio_lumpy && frame_no_for_fence % 50 < 2) ? 0 : f;
+}
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t audio_batch(const int16_t *d, size_t f)
 {
    size_t i;
+   f = audio_take(f);
    for (i = 0; i < f * 2; i++)
    {
       if (d[i])
@@ -791,6 +806,7 @@ static size_t audio_batch(const int16_t *d, size_t f)
 static size_t audio_batch_float(const float *d, size_t f)
 {
    size_t i;
+   f = audio_take(f);
    for (i = 0; i < f * 2; i++)
    {
       float v = d[i] * 32767.0f;
@@ -1003,6 +1019,8 @@ int main(int argc, char **argv)
    core.get_system_av_info(&av);
    if (hw_active && hw.context_reset)
       hw.context_reset();
+   audio_lumpy     = getenv("HL_AUDIO_LUMPY") != NULL;
+   audio_per_frame = av.timing.sample_rate / av.timing.fps;
    for (frame_no = 0; frame_no < frames; frame_no++)
    {
       frame_no_for_fence = frame_no;
@@ -1051,6 +1069,12 @@ int main(int argc, char **argv)
    {
       printf("audio frames %lu, samples heard %lu, at full scale %lu, steps %lu\n",
             audio_frames, audio_heard, audio_full, audio_steps);
+      if (audio_lumpy && (double)audio_frames < audio_per_frame * (frames - 4))
+      {
+         fprintf(stderr, "audio: %lu frames taken of %.0f made\n", audio_frames,
+               audio_per_frame * frames);
+         return 7;
+      }
       if (expect_smooth && audio_steps)
       {
          fprintf(stderr, "audio: steps\n");

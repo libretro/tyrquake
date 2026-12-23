@@ -95,6 +95,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   is) and resampled as they are mixed, `common/snd_kernel.h`. Nothing is
   converted, widened or resampled at load, and nothing is allocated
   while a level plays.
+- **No audio is given up.** It goes to the frontend before the frame's
+  picture. What the frontend does not take in a call is kept
+  (`audio_carry_*` in `libretro.c`) and offered first the next frame;
+  `HL_AUDIO_LUMPY=1` with `tools/headless.c` checks it.
 - **Loudness is levelled, then limited.** Effects add up to several
   times full scale for seconds on end. A slow level under the limiter
   takes that up (down in a tenth of a second, back over seconds) and the
