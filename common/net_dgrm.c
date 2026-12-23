@@ -20,19 +20,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 extern int m_state;
 
-#if defined(_WIN32)
-#include <winsock2.h>
-#include <windows.h>
-#else
-#include <sys/types.h>
-#endif
-#if !defined(__PSL1GHT__) && defined(__PS3__)
-#include <netex/errno.h>
-#endif
-#include <net/net_compat.h>
-#include <net/net_socket.h>
+/* Nothing here knows of sockets: the LAN drivers under this one do
+ * (UDP), or do not (the link cable), and a platform without a network
+ * builds this file all the same. */
+#include <stdlib.h>
+#include <string.h>
 
 #include "compat/strl.h"
+#include "compat/posix_string.h"
 
 #include "cmd.h"
 #include "common.h"
@@ -70,15 +65,36 @@ StrAddr(netadr_t *addr)
 
     snprintf(buf, sizeof(buf), "%d.%d.%d.%d:%d",
 	    addr->ip.b[0], addr->ip.b[1], addr->ip.b[2], addr->ip.b[3],
-	    ntohs(addr->port));
+	    (((const byte *)&addr->port)[0] << 8) | ((const byte *)&addr->port)[1]);
     return buf;
 }
 #endif
 
 /* The outer struct has a union as its first member; explicit braces
  * around the union initializer keep GCC 15's -Wmissing-braces quiet. */
-static netadr_t banAddr = { { INADDR_ANY  }, 0, 0 };
-static netadr_t banMask = { { INADDR_NONE }, 0, 0 };
+#define DG_ADDR_ANY  0u
+#define DG_ADDR_NONE 0xFFFFFFFFu
+static netadr_t banAddr = { { DG_ADDR_ANY  }, 0, 0 };
+static netadr_t banMask = { { DG_ADDR_NONE }, 0, 0 };
+
+/* "a.b.c.d" as an address in network order; DG_ADDR_NONE if it is not one */
+static unsigned
+Datagram_ParseAddr(const char *text)
+{
+    netadr_t a;
+    int i;
+
+    a.ip.l = 0;
+    for (i = 0; i < 4; i++) {
+	char *end;
+	long v = strtol(text, &end, 10);
+	if (end == text || v < 0 || v > 255 || *end != (i < 3 ? '.' : 0))
+	    return DG_ADDR_NONE;
+	a.ip.b[i] = (byte)v;
+	text = end + 1;
+    }
+    return a.ip.l;
+}
 
 static void
 NET_Ban_f(void)
@@ -104,7 +120,7 @@ NET_Ban_f(void)
    switch (Cmd_Argc())
    {
       case 1:
-         if (banAddr.ip.l != INADDR_ANY)
+         if (banAddr.ip.l != DG_ADDR_ANY)
          {
             strlcpy(addrStr, NET_AdrToString(&banAddr), sizeof(addrStr));
             strlcpy(maskStr, NET_AdrToString(&banMask), sizeof(maskStr));
@@ -115,15 +131,15 @@ NET_Ban_f(void)
 
       case 2:
          if (strcasecmp(Cmd_Argv(1), "off") == 0)
-            banAddr.ip.l = INADDR_ANY;
+            banAddr.ip.l = DG_ADDR_ANY;
          else
-            banAddr.ip.l = inet_addr(Cmd_Argv(1));
-         banMask.ip.l = INADDR_NONE;
+            banAddr.ip.l = Datagram_ParseAddr(Cmd_Argv(1));
+         banMask.ip.l = DG_ADDR_NONE;
          break;
 
       case 3:
-         banAddr.ip.l = inet_addr(Cmd_Argv(1));
-         banMask.ip.l = inet_addr(Cmd_Argv(2));
+         banAddr.ip.l = Datagram_ParseAddr(Cmd_Argv(1));
+         banMask.ip.l = Datagram_ParseAddr(Cmd_Argv(2));
          break;
 
       default:

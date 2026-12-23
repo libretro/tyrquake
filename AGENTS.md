@@ -146,6 +146,10 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   (`net_landriver_t.deferred`, `Datagram_ConnectPoll`), never in a loop.
 - **Addresses are indexes on the bus.** They hold only while the bus's
   membership does; when it changes, every connection over the cable ends.
+- **The cable is on every platform.** `net_dgrm.c` and `net_link.c` know
+  nothing of sockets and are always built; a platform without a network
+  (`HAVE_NETWORKING=0`, `net_none.c`) has the cable as its one LAN
+  driver. CI builds that way too and plays a game over it.
 - **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
   instances of the core on libretro-common's link bus, host and join,
   failing on any breach the bus counts. `libretro-common/link/link_bus.c`

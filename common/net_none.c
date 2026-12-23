@@ -19,9 +19,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "net.h"
+#include "net_dgrm.h"
 #include "net_loop.h"
 #include "net_link.h"
 
+/* A platform without sockets: the loopback, and the datagram driver with
+ * the link cable as its one LAN driver. */
 net_driver_t net_drivers[] = {
     {
 	"Loopback",
@@ -37,39 +40,48 @@ net_driver_t net_drivers[] = {
 	Loop_CanSendMessage,
 	Loop_CanSendUnreliableMessage,
 	Loop_Close,
-	Loop_Shutdown
+	Loop_Shutdown,
+	0
+    },
+    {
+	"Datagram",
+	false,
+	Datagram_Init,
+	Datagram_Listen,
+	Datagram_SearchForHosts,
+	Datagram_Connect,
+	Datagram_CheckNewConnections,
+	Datagram_GetMessage,
+	Datagram_SendMessage,
+	Datagram_SendUnreliableMessage,
+	Datagram_CanSendMessage,
+	Datagram_CanSendUnreliableMessage,
+	Datagram_Close,
+	Datagram_Shutdown,
+	0
     }
 };
-int net_numdrivers = 1;
+int net_numdrivers = 2;
 
-net_landriver_t net_landrivers[1];
-int net_numlandrivers = 0;
-
-/* No datagram driver in this build, and so no link cable */
-void Link_Setup(retro_environment_t env, unsigned rate)
-{
-    (void)env;
-    (void)rate;
-}
-
-void Link_Unload(void)
-{
-}
-
-void Link_FrameBegin(void)
-{
-}
-
-void Link_FrameEnd(void)
-{
-}
-
-qboolean Link_Available(void)
-{
-    return false;
-}
-
-int Link_Peers(void)
-{
-    return -1;
-}
+net_landriver_t net_landrivers[] = {
+    {
+	"Link",
+	false,
+	0,
+	Link_Init,
+	Link_Shutdown,
+	Link_Listen,
+	Link_OpenSocket,
+	Link_CloseSocket,
+	Link_CheckNewConnections,
+	Link_Read,
+	Link_Write,
+	Link_Broadcast,
+	Link_GetSocketAddr,
+	Link_GetNameFromAddr,
+	Link_GetAddrFromName,
+	Link_GetDefaultMTU,
+	true
+    }
+};
+int net_numlandrivers = 1;

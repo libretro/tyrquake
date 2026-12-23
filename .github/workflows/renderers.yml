@@ -26,6 +26,15 @@ jobs:
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
+      # As the consoles without sockets build it: the link cable must
+      # still be there.
+      - name: Build without sockets
+        run: |
+          make -j"$(nproc)" HAVE_NETWORKING=0
+          cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_nosock.so"
+          make clean
+          find . -name '*.o' -delete
+
       - name: Build
         run: make -j"$(nproc)"
 
@@ -47,7 +56,7 @@ jobs:
           test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
 
       - name: Renderers
-        run: sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
 
   windows-mingw:
     runs-on: ubuntu-24.04

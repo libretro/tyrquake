@@ -4,6 +4,9 @@
 #
 #   sh tools/ci_render.sh <core> <dir holding id1/pak0.pak>
 #
+# CORE_NOSOCK=<core built with HAVE_NETWORKING=0> runs the link cable
+# over that one as well.
+#
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
 # and a software OpenGL driver (llvmpipe).  The sound checks and the link
 # cable check need neither.  The Direct3D devices are
@@ -168,7 +171,7 @@ fi
 # frame rates must play each other all the same.
 link_case() {
     label="$1"; shift
-    if "${OUT}/linktest" "${CORE}" "${OUT}/link/host/id1/pak0.pak" \
+    if "${OUT}/linktest" "${LINK_CORE}" "${OUT}/link/host/id1/pak0.pak" \
            "${OUT}/link/join/id1/pak0.pak" --frames 400 --expect-game "$@" \
            > "${OUT}/log" 2>&1; then
         echo "ok    ${label}"
@@ -190,9 +193,16 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
         > "${OUT}/link/host/id1/autoexec.cfg"
     printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
         > "${OUT}/link/join/id1/autoexec.cfg"
+    LINK_CORE="${CORE}"
     link_case "link cable, host and join"
     link_case "link cable, 60 against 120 frames a second" --rate 1:120
     link_case "link cable, 50 against 72 frames a second" --rate 0:50 --rate 1:72
+    # The same over a core built for a platform without sockets
+    # (make HAVE_NETWORKING=0), where the cable is the only way out.
+    if [ -n "${CORE_NOSOCK:-}" ]; then
+        LINK_CORE="${CORE_NOSOCK}"
+        link_case "link cable, core built without sockets"
+    fi
 else
     echo "FAIL  link cable (the test does not build)"
     fail=1
