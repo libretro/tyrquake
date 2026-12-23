@@ -118,8 +118,13 @@ static float snd_env[(AUDIO_MAX_FRAMES + SND_LOOK_MAX) / 4 + 2];
 static int   snd_look = 44;		/* frames kept back, a multiple of 4 */
 static int   snd_kept_at;		/* where in snd_mix they are, in frames */
 static float snd_carry_peak;		/* their largest magnitude */
-#define SND_LIMIT_SECONDS 0.25f
+#define SND_LIMIT_SECONDS 0.05f
 #define SND_CEILING       0.98f
+/* The level under the limiter (see S_Finish): down in a tenth of a second
+ * or so, back up over seconds. */
+static float snd_level = 1.0f;
+#define SND_LEVEL_DOWN_SECONDS 0.15f
+#define SND_LEVEL_UP_SECONDS   4.0f
 static float snd_decay = 0.99f;
 #define SND_STEP_SECONDS 0.0015f	/* time for it to fall to 1/e */
 #define SND_STEP_FLOOR   (1.0f / 131072.0f)
@@ -162,6 +167,7 @@ S_Startup(void)
     snd_decay      = (float)exp(-1.0 / (SND_STEP_SECONDS * (double)snd_speed));
     snd_limit_rise = 1.0f - (float)exp(-1.0 / (SND_LIMIT_SECONDS * (double)snd_speed));
     snd_limit      = 1.0f;
+    snd_level      = 1.0f;
     snd_look       = ((int)(SND_LOOK_SECONDS * (float)snd_speed) + 3) & ~3;
     if (snd_look < 16)
 	snd_look = 16;
@@ -775,7 +781,15 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const byte *pcm, float *out,
  * not touched at all. */
 static uint32_t snd_dither[4] = { 0x9E3779B9u, 0x7F4A7C15u, 0xF39CC060u, 0x5CEDC834u };
 
-/* buf holds snd_look frames kept back from the last call and then the
+/* A battle's worth of effects adds up to several times full scale, and
+ * stays there.  A limiter alone would be pulling the gain down and
+ * letting it back up around every shot, and everything quieter would be
+ * heard to pump with it.  So the mix is first brought to a level that
+ * follows how loud things have been lately, slowly enough that it is
+ * heard as a steady level and not as a movement, and the limiter is left
+ * the peaks that still stand out of that.
+ *
+ * buf holds snd_look frames kept back from the last call and then the
  * `frames` just mixed.  The first `frames` of that are finished here and
  * go out; the last snd_look stay as they are for the next call.  So the
  * limiter knows of a peak snd_look frames before it has to put it out,
@@ -794,6 +808,29 @@ S_Finish(float *buf, short *out16, int frames)
     if (!(peak < 1e6f)) {	/* (a NaN or an infinity got in) */
 	memset(buf + look * 2, 0, (size_t)frames * 2 * sizeof(float));
 	peak = 0.0f;
+    }
+    if (peak * snd_level > SND_CEILING || snd_level < 1.0f) {
+	/* The level moves across the frames just mixed, never in a step */
+	const float l0 = snd_level;
+	float *o = buf + look * 2;
+	float l1, x, l, d;
+	int   k;
+	if (peak * l0 > SND_CEILING) {
+	    x  = (float)frames / (SND_LEVEL_DOWN_SECONDS * (float)snd_speed);
+	    l1 = l0 + (SND_CEILING / peak - l0) * (x / (1.0f + x));
+	} else {
+	    x  = (float)frames / (SND_LEVEL_UP_SECONDS * (float)snd_speed);
+	    l1 = l0 + (1.0f - l0) * (x / (1.0f + x));
+	    if (l1 > 0.9999f)
+		l1 = 1.0f;
+	}
+	d = (l1 - l0) / (float)frames;
+	for (k = 0, l = l0; k < frames; k++, l += d) {
+	    o[k * 2]     *= l;
+	    o[k * 2 + 1] *= l;
+	}
+	snd_level = l1;
+	peak      = sndk_peak(o, frames * 2);
     }
     snd_carry_peak = sndk_peak(buf + frames * 2, look * 2);
     if (carried > peak)

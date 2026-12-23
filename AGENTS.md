@@ -95,6 +95,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   is) and resampled as they are mixed, `common/snd_kernel.h`. Nothing is
   converted, widened or resampled at load, and nothing is allocated
   while a level plays.
+- **Loudness is levelled, then limited.** Effects add up to several
+  times full scale for seconds on end. A slow level under the limiter
+  takes that up (down in a tenth of a second, back over seconds) and the
+  limiter is left the peaks: a limiter alone pumps everything quieter
+  around every shot. Neither clips, and neither moves in a step.
 - **Nothing may step.** Gains move across the frame; a voice that
   starts, ends or is cut hands the step it would leave to
   `S_AddStep`/`S_Release`; the sum is held under full scale by the
