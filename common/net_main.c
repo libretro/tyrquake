@@ -221,8 +221,10 @@ NET_FreeQSocket(qsocket_t *sock)
 		s->next = sock->next;
 		break;
 	    }
-	if (!s)
+	if (!s) {
 	    Sys_Error("%s: not active", __func__);
+	    return;
+	}
     }
 
     /* add it to free list */

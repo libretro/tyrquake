@@ -1281,7 +1281,10 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    R_AliasSetupFrame(e, pahdr);
 
    if (!e->colormap)
+   {
       Sys_Error("%s: !e->colormap", __func__);
+      return;
+   }
 
    r_affinetridesc.drawtype = (e->trivial_accept == 3) &&
       r_recursiveaffinetriangles;

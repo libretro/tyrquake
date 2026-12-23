@@ -273,7 +273,7 @@ CL_ParseTEnt(void)
          break;
 
       default:
-         Sys_Error("%s: bad type", __func__);
+         Host_Error("%s: bad type", __func__);
    }
 }
 

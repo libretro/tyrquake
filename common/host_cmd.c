@@ -748,13 +748,21 @@ void Host_Loadgame_f(void)
          }
       }
       if (i == 32768 - 1)
-         Sys_Error("Loadgame buffer overflow");
+      {
+         rfclose(f);
+         Host_Error("Loadgame buffer overflow");
+         return;
+      }
       str[i] = 0;
       start = COM_Parse(str);
       if (!com_token[0])
          break;		/* end of file */
       if (strcmp(com_token, "{"))
-         Sys_Error("First token isn't a brace");
+      {
+         rfclose(f);
+         Host_Error("First token isn't a brace");
+         return;
+      }
 
       if (entnum == -1) {	/* parse the global vars */
          ED_ParseGlobals(start);

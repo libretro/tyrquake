@@ -137,16 +137,16 @@ D_SCAlloc(int width, int size)
    surfcache_t *new_surf;
 
    if ((width < 0) || (width > 256))
-      Sys_Error("%s: bad cache width %d", __func__, width);
+      Host_Error("%s: bad cache width %d", __func__, width);
 
    if ((size <= 0) || (size > 0x10000))
-      Sys_Error("%s: bad cache size %d", __func__, size);
+      Host_Error("%s: bad cache size %d", __func__, size);
 
    size = offsetof(surfcache_t, data) + size;
    /* The header holds pointers: blocks start where one may. */
    size = (size + (int)sizeof(void *) - 1) & ~((int)sizeof(void *) - 1);
    if (size > sc_size)
-      Sys_Error("%s: %i > cache size", __func__, size);
+      Host_Error("%s: %i > cache size", __func__, size);
 
    if (!sc_rover || (byte *)sc_rover - (byte *)sc_base > sc_size - size)
       sc_rover = sc_base;
@@ -159,7 +159,7 @@ D_SCAlloc(int width, int size)
       /* free another */
       sc_rover = sc_rover->next;
       if (!sc_rover)
-         Sys_Error("%s: hit the end of memory", __func__);
+         Host_Error("%s: hit the end of memory", __func__);
       if (sc_rover->owner)
          *sc_rover->owner = NULL;
 

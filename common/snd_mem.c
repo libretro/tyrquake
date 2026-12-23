@@ -360,8 +360,14 @@ wavinfo_t *GetWavinfo (const char *name, byte *wav, int wavlength)
 
    if (info.samples)
    {
+      /* (said, and cut to what the file holds) */
       if (samples < info.samples)
+      {
          Sys_Error("Sound %s has a bad loop length", name);
+         info.samples = samples;
+         if (info.loopstart >= samples)
+            info.loopstart = -1;
+      }
    }
    else
       info.samples = samples;

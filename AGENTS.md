@@ -161,8 +161,10 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **A check on a file must stop the load.** A loader that reports and
   goes on uses the numbers it has just refused. In the model loaders
   report with `Mod_Error` (it ends the load in `Mod_LoadModel`); in the
-  server's code with `SV_Error`, which is `Host_Error` there. Never a
-  bare `Sys_Error` followed by more work. `ci_render.sh` runs some two
+  server's code with `SV_Error`, which is `Host_Error` there; what the
+  client reads from a server or a demo likewise ends with `Host_Error`.
+  Never a bare `Sys_Error` followed by more work: return, or end the
+  game. `ci_render.sh` runs some two
   hundred damaged files (`tools/damaged_files.py`); add the file kind
   when adding a loader.
 - **Tables are sized by what they hold.** `MAX_QPATH` is 64: every

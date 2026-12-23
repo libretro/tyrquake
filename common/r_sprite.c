@@ -204,7 +204,10 @@ static void R_SetupAndDrawSprite(void)
       if (nump < 3)
          return;
       if (nump >= MAXWORKINGVERTS)
+      {
          Sys_Error("%s: too many points", __func__);
+         return;
+      }
    }
 
    /* transform vertices into viewspace and project */
@@ -340,6 +343,7 @@ void R_DrawSprite(const entity_t *e)
       }
    } else {
       Sys_Error("%s: Bad sprite type %d", __func__, psprite->type);
+      return;
    }
 
    R_RotateSprite(psprite->beamlength);

@@ -224,8 +224,10 @@ Datagram_SendMessage(qsocket_t *sock, sizebuf_t *data)
      * (sendMessageLength, mtu, the function-pointer ack
      * accounting, etc.). Crash loudly rather than corrupt
      * silently. */
-    if (data->cursize > NET_MAXMESSAGE)
+    if (data->cursize > NET_MAXMESSAGE) {
 	Sys_Error("%s: message too big %u", __func__, data->cursize);
+	return -1;
+    }
 
     memcpy(sock->sendMessage, data->data, data->cursize);
     sock->sendMessageLength = data->cursize;
@@ -291,8 +293,10 @@ Datagram_SendUnreliableMessage(qsocket_t *sock, sizebuf_t *data)
      * stricter MTU-compliance assertion; this one is the
      * weaker but mandatory memory-safety floor that must
      * survive a release build. */
-    if (data->cursize > NET_MAXMESSAGE)
+    if (data->cursize > NET_MAXMESSAGE) {
 	Sys_Error("%s: message too big %u", __func__, data->cursize);
+	return -1;
+    }
 
     packetLen = NET_HEADERSIZE + data->cursize;
 
@@ -665,8 +669,10 @@ Test_Poll(void *vstate)
 	if ((control & NETFLAG_LENGTH_MASK) != len)
 	    break;
 
-	if (MSG_ReadByte() != CCREP_PLAYER_INFO)
+	if (MSG_ReadByte() != CCREP_PLAYER_INFO) {
 	    Sys_Error("Unexpected repsonse to Player Info request");
+	    break;
+	}
 
 	playerNumber = MSG_ReadByte();
 	name = MSG_ReadString();

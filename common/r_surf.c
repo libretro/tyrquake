@@ -761,6 +761,7 @@ texture_t *R_TextureAnimation(const entity_t *e, texture_t *base)
 {
    int reletive;
    int count;
+   texture_t *first;
 
    if (e->frame)
    {
@@ -774,12 +775,21 @@ texture_t *R_TextureAnimation(const entity_t *e, texture_t *base)
    reletive = (int)(cl.time * 10) % base->anim_total;
 
    count = 0;
+   first = base;
    while (base->anim_min > reletive || base->anim_max <= reletive) {
       base = base->anim_next;
+      /* (a cycle that ends or never comes round: the texture it began
+       * with is drawn) */
       if (!base)
+      {
          Sys_Error("%s: broken cycle", __func__);
+         return first;
+      }
       if (++count > 100)
+      {
          Sys_Error("%s: infinite cycle", __func__);
+         return first;
+      }
    }
 
    return base;

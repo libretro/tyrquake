@@ -143,8 +143,13 @@ CL_GetMessage(void)
 
       net_message.cursize = LittleLong(net_message.cursize);
 
-      if (net_message.cursize > MAX_MSGLEN)
+      /* (stopped, not just said: the read below would run past the
+       * message buffer by as much as the file asked for) */
+      if (net_message.cursize > MAX_MSGLEN) {
          Sys_Error("Demo message > MAX_MSGLEN");
+         CL_StopPlayback();
+         return 0;
+      }
       /* Defensive: a corrupt or hostile demo can put a negative
        * cursize on the wire.  Without this check, rfread is
        * called with size = (size_t)cursize -- a negative int

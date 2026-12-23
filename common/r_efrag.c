@@ -237,7 +237,8 @@ R_AddEfrags
 void
 R_AddEfrags(entity_t *ent)
 {
-    if (!ent->model)
+    /* (a static entity sent before there is a world has no leafs to be in) */
+    if (!ent->model || !cl.worldmodel)
 	return;
 
     r_addent = ent;

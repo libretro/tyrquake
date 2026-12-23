@@ -1433,13 +1433,16 @@ R_RenderView(void)
 {
     r_warpbuffer = r_warpbuffer_storage;
 
+    /* (asked before the world is walked, not after) */
+    if (!r_worldentity.model || !cl.worldmodel) {
+	Sys_Error("%s: NULL worldmodel", __func__);
+	return;
+    }
+
     R_SetupFrame();
     R_PushDlights (cl.worldmodel->nodes);  /* qbism - moved here from view.c */
     R_MarkSurfaces();		/* done here so we know if we're in water */
     R_CullSurfaces(r_worldentity.model, r_refdef.vieworg);
-
-    if (!r_worldentity.model || !cl.worldmodel)
-	Sys_Error("%s: NULL worldmodel", __func__);
 
     R_EdgeDrawing();
 
@@ -1501,12 +1504,14 @@ R_RenderViewHW(void (*draw_world)(void))
 {
     r_warpbuffer = r_warpbuffer_storage;
 
+    if (!r_worldentity.model || !cl.worldmodel) {
+	Sys_Error("%s: NULL worldmodel", __func__);
+	return;
+    }
+
     R_SetupFrame();
     R_PushDlights(cl.worldmodel->nodes);
     R_MarkSurfaces();
-
-    if (!r_worldentity.model || !cl.worldmodel)
-	Sys_Error("%s: NULL worldmodel", __func__);
 
     draw_world();
 

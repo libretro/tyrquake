@@ -263,13 +263,13 @@ void SV_StartSound(edict_t *entity, int channel, const char *sample, int volume,
    float coord;
 
    if (volume < 0 || volume > 255)
-      Sys_Error("%s: volume = %i", __func__, volume);
+      Host_Error("%s: volume = %i", __func__, volume);
 
    if (attenuation < 0 || attenuation > 4)
-      Sys_Error("%s: attenuation = %f", __func__, attenuation);
+      Host_Error("%s: attenuation = %f", __func__, attenuation);
 
    if (channel < 0 || channel > 7)
-      Sys_Error("%s: channel = %i", __func__, channel);
+      Host_Error("%s: channel = %i", __func__, channel);
 
    /*
     * Defensive: bail out if sample is NULL or empty.  PF_sound's
@@ -490,8 +490,14 @@ void SV_CheckForNewClients(void)
       for (i = 0; i < svs.maxclients; i++)
          if (!svs.clients[i].active)
             break;
+      /* (no slot: the connection is let go, where the client after the
+       * last would have been written) */
       if (i == svs.maxclients)
+      {
          Sys_Error("%s: no free clients", __func__);
+         NET_Close(sock);
+         continue;
+      }
 
       svs.clients[i].netconnection = sock;
       SV_ConnectClient(i);
@@ -1100,7 +1106,7 @@ int SV_ModelIndex(const char *name)
       if (!strcmp(sv.model_precache[i], name))
          return i;
    if (i == MAX_MODELS || !sv.model_precache[i])
-      Sys_Error("%s: model %s not precached", __func__, name);
+      Host_Error("%s: model %s not precached", __func__, name);
    return i;
 }
 

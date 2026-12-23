@@ -281,7 +281,7 @@ SV_FlyMove(edict_t *ent, float time, trace_t *steptrace)
          break;		/* moved the entire distance */
 
       if (!trace.ent)
-         Sys_Error("%s: !trace.ent", __func__);
+         Host_Error("%s: !trace.ent", __func__);
 
       if (trace.plane.normal[2] > 0.7)
       {
@@ -970,7 +970,7 @@ SV_Physics_Client(edict_t *ent, int num)
          break;
 
       default:
-         Sys_Error("%s: bad movetype %i", __func__, (int)ent->v.movetype);
+         Host_Error("%s: bad movetype %i", __func__, (int)ent->v.movetype);
    }
 
    /* call standard player post-think */
@@ -1231,7 +1231,7 @@ SV_Physics(void)
             || ent->v.movetype == MOVETYPE_FLYMISSILE)
          SV_Physics_Toss(ent);
       else
-         Sys_Error("%s: bad movetype %i", __func__, (int)ent->v.movetype);
+         Host_Error("%s: bad movetype %i", __func__, (int)ent->v.movetype);
 
    }
 

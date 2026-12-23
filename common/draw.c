@@ -95,8 +95,10 @@ Draw_CachePic(const char *path)
 	    break;
 
     if (i == menu_numcachepics) {
-	if (menu_numcachepics == MAX_CACHED_PICS)
+	if (menu_numcachepics == MAX_CACHED_PICS) {
 	    Sys_Error("menu_numcachepics == MAX_CACHED_PICS");
+	    return &draw_nopic;
+	}
 	menu_numcachepics++;
 	strlcpy(pic->name, path, sizeof(pic->name));
     }
@@ -503,8 +505,10 @@ void Draw_Pic(int x, int y, const qpic_t *pic)
       return;
 
    if (x < 0 || x + pic->width > vid.width ||
-         y < 0 || y + pic->height > vid.height)
+         y < 0 || y + pic->height > vid.height) {
       Sys_Error("%s: bad coordinates", __func__);
+      return;
+   }
 
    /* Phase 4l: forward to the active RHI backend's 2D
     * intercept if it implements one, and skip the SW
@@ -549,8 +553,10 @@ void Draw_TransPic(int x, int y, const qpic_t *pic)
       return;
 
    if (x < 0 || (unsigned)(x + pic->width) > vid.width ||
-         y < 0 || (unsigned)(y + pic->height) > vid.height)
+         y < 0 || (unsigned)(y + pic->height) > vid.height) {
       Sys_Error("%s: bad coordinates", __func__);
+      return;
+   }
 
    /* Phase 4l: same intercept as Draw_Pic.  The overlay
     * FS gained a discard on palette index 255
@@ -621,8 +627,10 @@ void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
       return;
 
    if (x < 0 || (unsigned)(x + pic->width) > vid.width ||
-         y < 0 || (unsigned)(y + pic->height) > vid.height)
+         y < 0 || (unsigned)(y + pic->height) > vid.height) {
       Sys_Error("%s: bad coordinates", __func__);
+      return;
+   }
 
    source = pic->data;
 
@@ -1113,8 +1121,10 @@ Draw_TileClear(int x, int y, int w, int h)
     vrect_t vr;
 
     if (x < 0 || (unsigned)(x + w) > vid.width ||
-	y < 0 || (unsigned)(y + h) > vid.height)
+	y < 0 || (unsigned)(y + h) > vid.height) {
 	Sys_Error("%s: bad coordinates", __func__);
+	return;
+    }
 
     if (g_rhi && g_rhi->queue_2d_tile_clear) {
 	g_rhi->queue_2d_tile_clear(x, y, w, h, draw_backtile);

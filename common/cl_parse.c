@@ -464,6 +464,13 @@ CL_ParseServerInfo(void)
        S_TouchSound(in);
     }
 
+    /* (the first model is the map: a server that names none has none) */
+    if (nummodels < 2)
+    {
+       Host_Error("Server sent no map");
+       return;
+    }
+
     /* copy the naked name of the map file to the cl structure */
     mapname = COM_SkipPath(model_precache[1]);
     snprintf(cl.mapname, sizeof(cl.mapname), "%s", mapname);
@@ -656,7 +663,7 @@ CL_ParseUpdate(unsigned int bits)
        * error message which previously said "i >= cl.maxclients"
        * while the code was "i >". */
       if (i < 0 || i > cl.maxclients)
-         Sys_Error("CL_ParseUpdate: bad colormap %i", i);
+         Host_Error("CL_ParseUpdate: bad colormap %i", i);
       ent->colormap = cl.players[i - 1].translations;
    }
 
@@ -991,7 +998,7 @@ CL_NewTranslation(int slot)
    byte *dest, *source;
 
    if (slot < 0 || slot >= cl.maxclients)
-      Sys_Error("%s: slot %i out of range", __func__, slot);
+      Host_Error("%s: slot %i out of range", __func__, slot);
    dest = cl.players[slot].translations;
    source = vid.colormap;
    memcpy(dest, vid.colormap, sizeof(cl.players[slot].translations));
@@ -1252,7 +1259,7 @@ CL_ParseServerMessage(void)
          case svc_lightstyle:
             i = MSG_ReadByte();
             if (i < 0 || i >= MAX_LIGHTSTYLES)
-               Sys_Error("svc_lightstyle > MAX_LIGHTSTYLES");
+               Host_Error("svc_lightstyle > MAX_LIGHTSTYLES");
             s = MSG_ReadString();
             snprintf(cl_lightstyle[i].map, MAX_STYLESTRING, "%s", s);
             cl_lightstyle[i].length = strlen(cl_lightstyle[i].map);
@@ -1360,7 +1367,7 @@ CL_ParseServerMessage(void)
          case svc_updatestat:
             i = MSG_ReadByte();
             if (i < 0 || i >= MAX_CL_STATS)
-               Sys_Error("svc_updatestat: %i is invalid", i);
+               Host_Error("svc_updatestat: %i is invalid", i);
             cl.stats[i] = MSG_ReadLong();
             break;
 
