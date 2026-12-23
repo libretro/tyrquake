@@ -392,6 +392,15 @@ static int hw_tex_from_indexed(const byte *data, int w, int h,
             hw_convert(px, data, w * h, pal, hole, mark_fullbright);
             return tex;
         }
+        if (px)
+        {
+            /* Rows further apart than they are wide */
+            int row;
+            for (row = 0; row < h; row++)
+                hw_convert((unsigned *)((unsigned char *)px + (size_t)row * pitch),
+                           data + (size_t)row * w, w, pal, hole, mark_fullbright);
+            return tex;
+        }
     }
     px = hw_scratch_get(w * h);
     if (!px)

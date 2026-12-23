@@ -283,23 +283,24 @@ static int hwd12_tex_create(int w, int h, int levels, unsigned flags)
     return i;
 }
 
-static void hwd12_tex_upload(int tex, int level, int x, int y, int w, int h,
-                             const unsigned char *rgba, int pitch)
+/* Upload memory for a w by h block of a texture's level, with the copy
+ * out of it recorded: the GPU reads the memory when the list runs, so it
+ * is written any time before the frame is submitted. */
+static unsigned char *d12_tex_block(int tex, int level, int x, int y, int w, int h,
+                                    unsigned *row_pitch)
 {
     D3D12_TEXTURE_COPY_LOCATION dst, src;
     ID3D12Resource *up;
     UINT64 off;
-    unsigned row_pitch = ((unsigned)w * 4 + 255) & ~255u;
     unsigned char *p;
-    int row;
 
-    if (!d12_cur || tex < 0 || tex >= HW_MAX_TEXTURES || !d12_tex[tex].used)
-        return;
-    p = (unsigned char *)d12_stage((UINT64)row_pitch * (unsigned)h, &up, &off);
+    if (   !d12_cur || tex < 0 || tex >= HW_MAX_TEXTURES || !d12_tex[tex].used
+        || w <= 0 || h <= 0)
+        return NULL;
+    *row_pitch = ((unsigned)w * 4 + 255) & ~255u;
+    p = (unsigned char *)d12_stage((UINT64)*row_pitch * (unsigned)h, &up, &off);
     if (!p)
-        return;
-    for (row = 0; row < h; row++)
-        memcpy(p + (size_t)row * row_pitch, rgba + (size_t)row * pitch, (size_t)w * 4);
+        return NULL;
 
     memset(&dst, 0, sizeof(dst));
     dst.pResource        = d12_tex[tex].res;
@@ -313,13 +314,36 @@ static void hwd12_tex_upload(int tex, int level, int x, int y, int w, int h,
     src.PlacedFootprint.Footprint.Width    = (UINT)w;
     src.PlacedFootprint.Footprint.Height   = (UINT)h;
     src.PlacedFootprint.Footprint.Depth    = 1;
-    src.PlacedFootprint.Footprint.RowPitch = row_pitch;
+    src.PlacedFootprint.Footprint.RowPitch = *row_pitch;
 
     d12_transition(d12_tex[tex].res, (UINT)level,
                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_COPY_DEST);
     ID3D12GraphicsCommandList_CopyTextureRegion(d12_cur->list, &dst, (UINT)x, (UINT)y, 0, &src, NULL);
     d12_transition(d12_tex[tex].res, (UINT)level,
                    D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    return p;
+}
+
+static void hwd12_tex_upload(int tex, int level, int x, int y, int w, int h,
+                             const unsigned char *rgba, int pitch)
+{
+    unsigned row_pitch = 0;
+    unsigned char *p = d12_tex_block(tex, level, x, y, w, h, &row_pitch);
+    int row;
+
+    if (!p)
+        return;
+    for (row = 0; row < h; row++)
+        memcpy(p + (size_t)row * row_pitch, rgba + (size_t)row * pitch, (size_t)w * 4);
+}
+
+static unsigned char *hwd12_tex_lend(int tex, int x, int y, int w, int h, int *pitch)
+{
+    unsigned row_pitch = 0;
+    unsigned char *p = d12_tex_block(tex, 0, x, y, w, h, &row_pitch);
+    if (p)
+        *pitch = (int)row_pitch;
+    return p;
 }
 
 static void hwd12_tex_destroy(int tex)
@@ -1170,7 +1194,7 @@ static void hwd12_shutdown(void)
 const hw_device_t hw_device_d3d12 = {
     "direct3d12", RHI_BACKEND_D3D12, 1,
     hwd12_init, hwd12_shutdown, hwd12_generation,
-    hwd12_tex_create, hwd12_tex_upload, hwd12_tex_destroy, NULL,
+    hwd12_tex_create, hwd12_tex_upload, hwd12_tex_destroy, hwd12_tex_lend,
     hwd12_vb_create, hwd12_vb_destroy,
     hwd12_frame_begin, hwd12_frame_end,
     hwd12_vb_lend, hwd12_vb_done
