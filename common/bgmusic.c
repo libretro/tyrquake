@@ -389,6 +389,38 @@ static uint32_t bgm_pos;	/* frame the next output sample starts in */
 static uint32_t bgm_frac;	/* and how far into it, in 2^-32 */
 
 /* Sample k (frame * channels + channel) as a float in [-1, 1]. */
+#if !defined(SND_KERNEL_NO_SIMD) \
+    && (defined(__SSE2__) || defined(_M_X64) || (defined(_M_IX86_FP) && _M_IX86_FP >= 2))
+#include <emmintrin.h>
+#define BGM_SSE2 1
+#endif
+
+/* The frames from pos and frac on, each drawn between its two
+ * neighbours, times a gain that moves, added to out: GET is the sample
+ * at an index as a float, CHANNELS how many a frame has. */
+#define BGM_GET_F(k) (bgm_buf.f[k])
+#define BGM_GET_S(k) ((float)bgm_buf.s[k] * (1.0f / 32768.0f))
+#define BGM_GET_B(k) ((float)((int)bgm_buf.b[k] - 128) * (1.0f / 128.0f))
+#define BGM_LERP_LOOP(GET, CHANNELS) \
+	for (i = 0; i < n; i++, g += dg) \
+	{ \
+		const float    part_ = (float)(int)(frac >> 8) * (1.0f / 16777216.0f); \
+		const uint32_t was_  = frac; \
+		const int      at_   = (int)pos * (CHANNELS); \
+		float one_ = GET(at_), two_ = GET(at_ + (CHANNELS)); \
+		l = r = one_ + (two_ - one_) * part_; \
+		if ((CHANNELS) == 2) \
+		{ \
+			one_ = GET(at_ + 1); \
+			two_ = GET(at_ + 3); \
+			r    = one_ + (two_ - one_) * part_; \
+		} \
+		out[i * 2]     += l * g; \
+		out[i * 2 + 1] += r * g; \
+		frac += step_f; \
+		pos  += step_i + (frac < was_); \
+	}
+
 static float BGM_Sample (int width, int k)
 {
 	if (width == 4)
@@ -653,15 +685,69 @@ void BGM_Mix (float *out, int frames, int out_rate, float level)
 		}
 		else
 		{
-			for (i = 0; i < n; i++, g += dg)
+			/* (a loop for each width and count of channels, with where
+			 * it has got to in registers: this is run for every frame
+			 * of a track that is not at the output's rate) */
+			uint32_t pos = bgm_pos, frac = bgm_frac;
+#if defined(BGM_SSE2)
+			if (channels == 2 && width != 1)
 			{
-				uint32_t f = bgm_frac;
-				BGM_Frame(width, channels, &l, &r);
-				out[i * 2]     += l * g;
-				out[i * 2 + 1] += r * g;
-				bgm_frac += step_f;
-				bgm_pos  += step_i + (bgm_frac < f);
+				/* Two channels, which is what a track nearly always
+				 * has: the pair and the pair after it in one register,
+				 * and both sides drawn between them at once. */
+				const __m128 unit = _mm_set1_ps(1.0f / 32768.0f);
+				__m128 v = _mm_setzero_ps();
+				float  lr[4];
+				for (i = 0; i < n; i++, g += dg)
+				{
+					const __m128   part = _mm_set1_ps((float)(int)(frac >> 8) * (1.0f / 16777216.0f));
+					const uint32_t was  = frac;
+					__m128 x, o;
+					if (width == 2)
+					{
+						__m128i w = _mm_loadl_epi64((const __m128i *)&bgm_buf.s[pos * 2]);
+						x = _mm_mul_ps(_mm_cvtepi32_ps(_mm_srai_epi32(_mm_unpacklo_epi16(w, w), 16)), unit);
+					}
+					else
+						x = _mm_loadu_ps(&bgm_buf.f[pos * 2]);
+					v = _mm_add_ps(x, _mm_mul_ps(_mm_sub_ps(_mm_movehl_ps(x, x), x), part));
+					o = _mm_loadl_pi(_mm_setzero_ps(), (const __m64 *)(out + i * 2));
+					_mm_storel_pi((__m64 *)(out + i * 2), _mm_add_ps(o, _mm_mul_ps(v, _mm_set1_ps(g))));
+					frac += step_f;
+					pos  += step_i + (frac < was);
+				}
+				_mm_storeu_ps(lr, v);
+				l = lr[0];
+				r = lr[1];
 			}
+			else
+#endif
+			if (width == 4 && channels == 2)
+			{
+				BGM_LERP_LOOP(BGM_GET_F, 2)
+			}
+			else if (width == 4)
+			{
+				BGM_LERP_LOOP(BGM_GET_F, 1)
+			}
+			else if (width == 2 && channels == 2)
+			{
+				BGM_LERP_LOOP(BGM_GET_S, 2)
+			}
+			else if (width == 2)
+			{
+				BGM_LERP_LOOP(BGM_GET_S, 1)
+			}
+			else if (channels == 2)
+			{
+				BGM_LERP_LOOP(BGM_GET_B, 2)
+			}
+			else
+			{
+				BGM_LERP_LOOP(BGM_GET_B, 1)
+			}
+			bgm_pos   = pos;
+			bgm_frac  = frac;
 			bgm_out_l = l * (g - dg);
 			bgm_out_r = r * (g - dg);
 		}
