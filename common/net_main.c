@@ -471,15 +471,15 @@ NET_Connect(const char *host)
 	}
     }
 
-    slistSilent = host ? true : false;
-    NET_Slist_f();
-
-    while (slistInProgress)
-	NET_Poll();
-
+    /* The list of games is what the searches so far have found.  A
+     * search takes frames, and nothing here waits for one: with no host
+     * named and no single game known, one is started for the next try. */
     if (host == NULL) {
-	if (hostCacheCount != 1)
+	if (hostCacheCount != 1) {
+	    slistSilent = false;
+	    NET_Slist_f();
 	    return NULL;
+	}
 	host = hostcache[0].cname;
 	Con_Printf("Connecting to...\n%s @ %s\n\n", hostcache[0].name, host);
     }

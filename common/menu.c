@@ -67,6 +67,7 @@ static void M_Menu_Keys_f(void);
 static void M_Menu_Video_f(void);
 static void M_Menu_Help_f(void);
 static void M_Menu_LanConfig_f(void);
+static void M_Menu_Net_f(void);
 static void M_Menu_GameOptions_f(void);
 static void M_Menu_Search_f(void);
 static void M_Menu_ServerList_f(void);
@@ -123,12 +124,13 @@ enum m_state_enum {
     m_none, m_main, m_singleplayer, m_load, m_save, m_multiplayer, m_setup,
     m_options, m_optionsinput, m_optionsvideo, m_optionsaudio, m_optionsgame,
     m_video, m_keys, m_help, m_quit, m_lanconfig, m_gameoptions,
-    m_search, m_slist
+    m_search, m_slist, m_net
 };
 
 int m_state;
 
 #include "libretro.h"
+#include "net_link.h"
 extern retro_environment_t environ_cb;
 
 #define StartingGame	(m_multiplayer_cursor == 1)
@@ -720,7 +722,7 @@ static void M_MultiPlayer_Draw(void)
    M_DrawTransPic(54, 32 + m_multiplayer_cursor * 20,
          Draw_CachePic(va("gfx/menudot%i.lmp", f + 1)));
 
-   if (tcpipAvailable)
+   if (tcpipAvailable || Link_Available())
       return;
    M_PrintWhite((320 / 2) - ((27 * 8) / 2), 148,
          "No Communications Available");
@@ -754,12 +756,11 @@ static void M_MultiPlayer_Key(int key)
          m_entersound = true;
          switch (m_multiplayer_cursor) {
             case 0:
-               if (tcpipAvailable)
-                  M_Menu_LanConfig_f();
-               break;
-
             case 1:
-               if (tcpipAvailable)
+               /* With a link port there is a choice of how to play */
+               if (Link_Available())
+                  M_Menu_Net_f();
+               else if (tcpipAvailable)
                   M_Menu_LanConfig_f();
                break;
 
@@ -2306,6 +2307,111 @@ M_Quit_Draw(void)
 }
 
 /* ============================================================================= */
+/* NET MENU: how the game is carried, where the frontend has a link port */
+
+#define NUM_NET_CMDS 2
+
+static int net_cursor = -1;
+static const int net_cursor_table[NUM_NET_CMDS] = { 60, 80 };
+
+static void
+M_Menu_Net_f(void)
+{
+    key_dest = key_menu;
+    m_state = m_net;
+    m_entersound = true;
+    if (net_cursor == -1)
+	net_cursor = (!tcpipAvailable || Link_Peers() > 0) ? 1 : 0;
+    if (!tcpipAvailable)
+	net_cursor = 1;
+
+    m_return_onerror = false;
+    m_return_reason[0] = 0;
+}
+
+static void
+M_Net_Draw(void)
+{
+    const qpic_t *p;
+    int basex, peers;
+
+    M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
+    p = Draw_CachePic("gfx/p_multi.lmp");
+    basex = (320 - p->width) / 2;
+    M_DrawPic(basex, 4, p);
+
+    M_Print(basex, 32, StartingGame ? "New Game" : "Join Game");
+    basex += 8;
+
+    if (tcpipAvailable)
+	M_PrintWhite(basex, net_cursor_table[0], "TCP/IP");
+    else
+	M_Print(basex, net_cursor_table[0], "TCP/IP (not available)");
+    M_PrintWhite(basex, net_cursor_table[1], "Link Cable");
+
+    peers = Link_Peers();
+    if (peers < 0)
+	M_Print(basex + 8, net_cursor_table[1] + 12, "Nothing plugged in");
+    else if (peers == 1)
+	M_Print(basex + 8, net_cursor_table[1] + 12, "1 other console");
+    else
+	M_Print(basex + 8, net_cursor_table[1] + 12,
+		va("%d other consoles", peers));
+
+    M_DrawCharacter(basex - 8, net_cursor_table[net_cursor],
+		    12 + ((int)(realtime * 4) & 1));
+
+    if (*m_return_reason)
+	M_PrintWhite(basex, 148, m_return_reason);
+}
+
+static void
+M_Net_Key(int key)
+{
+    switch (key) {
+    case K_JOY_B:
+    case K_ESCAPE:
+	M_Menu_MultiPlayer_f();
+	break;
+
+    case K_JOY_UP:
+    case K_UPARROW:
+    case K_JOY_DOWN:
+    case K_DOWNARROW:
+	S_LocalSound("misc/menu1.wav");
+	if (tcpipAvailable)
+	    net_cursor ^= 1;
+	break;
+
+    case K_JOY_A:
+    case K_ENTER:
+	m_entersound = true;
+	if (net_cursor == 0) {
+	    M_Menu_LanConfig_f();
+	    break;
+	}
+	Cbuf_AddText("stopdemo\n");
+	net_hostport = DEFAULTnet_hostport;
+	if (StartingGame) {
+	    /* The host can be up before the cable is in */
+	    M_Menu_GameOptions_f();
+	    break;
+	}
+	if (Link_Peers() < 0) {
+	    snprintf(m_return_reason, sizeof(m_return_reason),
+		     "Nothing plugged in");
+	    break;
+	}
+	m_return_state = m_state;
+	m_return_onerror = true;
+	key_dest = key_game;
+	m_state = m_none;
+	Cbuf_AddText("connect \"link\"\n");
+	break;
+    }
+}
+
+/* ============================================================================= */
 /* LAN CONFIG MENU */
 
 static int lanConfig_cursor = -1;
@@ -2404,7 +2510,10 @@ M_LanConfig_Key(int key)
     switch (key) {
     case K_JOY_B:
     case K_ESCAPE:
-	M_Menu_MultiPlayer_f();
+	if (Link_Available())
+	    M_Menu_Net_f();
+	else
+	    M_Menu_MultiPlayer_f();
 	break;
 
     case K_JOY_UP:
@@ -3285,6 +3394,10 @@ M_Draw(void)
       case m_slist:
          M_ServerList_Draw();
          break;
+
+      case m_net:
+         M_Net_Draw();
+         break;
    }
 
    if (m_entersound) {
@@ -3375,6 +3488,10 @@ M_Keydown(int key)
 
     case m_slist:
 	M_ServerList_Key(key);
+	return;
+
+    case m_net:
+	M_Net_Key(key);
 	return;
     }
 }

@@ -1,0 +1,555 @@
+/* linktest - two instances of the core on one link cable.
+ *
+ * The frontend's side of RETRO_ENVIRONMENT_GET_LINK_INTERFACE is
+ * libretro-common's link bus, the one RetroArch hosts.  Console 0 and
+ * console 1 are the same core loaded twice, each from its own content
+ * directory (so each has an autoexec.cfg of its own), joined by a cable
+ * and run frame about.
+ *
+ *   linktest tyrquake_libretro.so host/id1/pak0.pak join/id1/pak0.pak \
+ *            [--frames N] [--expect-game] [--dump PREFIX] [--pad C:FRAME:ID]...
+ *            [--verbose] [--trace]
+ *
+ * --expect-game fails the run unless, over its last second, both consoles
+ * sent unreliable game datagrams to each other: the host sends those only
+ * to a client it has spawned, and a client only once it is in the game.
+ * Every run fails if an advance after the first frame's has to wait for
+ * the peer (the core would stand still in retro_run), and on any breach
+ * the bus counts.
+ *
+ * --dump writes each console's last frame as PREFIX0.ppm and PREFIX1.ppm.
+ * --pad presses joypad button ID on console C for two frames from FRAME,
+ * to walk the built-in menu.  --rate C:FPS sets console C's frame rate
+ * option; the consoles are kept level in emulated time.
+ *
+ * Build:
+ *   cc -O1 -o linktest tools/linktest.c libretro-common/link/link_bus.c \
+ *      -Ilibretro-common/include -ldl
+ */
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+#include <ucontext.h>
+#include <unistd.h>
+
+#include <libretro.h>
+#include <link/link_bus.h>
+
+#define CONSOLES 2
+#define MAX_PADS 64
+
+struct core
+{
+   void *dl;
+   void (*init)(void);
+   void (*deinit)(void);
+   void (*run)(void);
+   bool (*load_game)(const struct retro_game_info *);
+   void (*unload_game)(void);
+   void (*get_system_av_info)(struct retro_system_av_info *);
+   void (*set_environment)(retro_environment_t);
+   void (*set_video_refresh)(retro_video_refresh_t);
+   void (*set_audio_sample)(retro_audio_sample_t);
+   void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
+   void (*set_input_poll)(retro_input_poll_t);
+   void (*set_input_state)(retro_input_state_t);
+   char dir[1024];
+   unsigned short *frame;
+   unsigned fw, fh;
+};
+
+static struct core cores[CONSOLES];
+static link_bus_t *bus;
+static int quiet = 1;
+static int trace;
+static int frame_no;
+static unsigned would_block;
+static struct { int console, frame, id; } pads[MAX_PADS];
+static int num_pads;
+static unsigned parked;
+/* Each console's frame rate and where it stands in emulated time, in
+ * 1/14400 s */
+static unsigned fps[CONSOLES] = { 60, 60 };
+static char rate_text[CONSOLES][16];
+static unsigned long long now[CONSOLES];
+static unsigned long frames_run[CONSOLES];
+#define TIME_UNITS 14400
+
+/* Each console runs on a stack of its own, as under a frontend: an
+ * advance the bus cannot grant yet hands the thread back, and the
+ * console is carried on once its peer has moved. */
+#define AT_EDGE 0
+#define BLOCKED 1
+#define STACK_SIZE (8u << 20)
+static ucontext_t sched_ctx, console_ctx[CONSOLES];
+static int state[CONSOLES];
+static struct retro_link_wait *const *blocked_w[CONSOLES];
+static unsigned blocked_n[CONSOLES];
+
+static void console_main(int c)
+{
+   for (;;)
+   {
+      link_bus_frame_start(bus, (unsigned)c);
+      cores[c].run();
+      link_bus_frame_end(bus, (unsigned)c);
+      now[c] += TIME_UNITS / fps[c];
+      frames_run[c]++;
+      state[c] = AT_EDGE;
+      swapcontext(&console_ctx[c], &sched_ctx);
+   }
+}
+
+static void park(unsigned c, struct retro_link_wait *const *w, unsigned n)
+{
+   parked++;
+   while (!link_bus_grantable(bus, c, w, n))
+   {
+      state[c]     = BLOCKED;
+      blocked_w[c] = w;
+      blocked_n[c] = n;
+      swapcontext(&console_ctx[c], &sched_ctx);
+   }
+   state[c] = AT_EDGE;
+}
+
+/* Runs the consoles until console 0 has made one more frame and console
+ * 1 is level with it in emulated time.  False if neither can move. */
+static bool step(void)
+{
+   unsigned long target = frames_run[0] + 1;
+   for (;;)
+   {
+      int c, pick = -1;
+      bool done = frames_run[0] >= target && now[1] >= now[0]
+         && state[0] == AT_EDGE && state[1] == AT_EDGE;
+      if (done)
+         return true;
+      for (c = 0; c < CONSOLES && pick < 0; c++)
+         if (state[c] == BLOCKED
+               && link_bus_grantable(bus, (unsigned)c, blocked_w[c], blocked_n[c]))
+            pick = c;
+      if (pick < 0)
+      {
+         /* a console at its edge starts a frame: the one behind, or the
+          * one the other is waiting for */
+         if (state[0] == AT_EDGE && (frames_run[0] < target || state[1] == BLOCKED)
+               && (state[1] == BLOCKED || now[0] <= now[1]))
+            pick = 0;
+         else if (state[1] == AT_EDGE)
+            pick = 1;
+         else if (state[0] == AT_EDGE)
+            pick = 0;
+      }
+      if (pick < 0)
+         return false;
+      swapcontext(&sched_ctx, &console_ctx[pick]);
+   }
+}
+
+static void log_printf(enum retro_log_level level, const char *fmt, ...)
+{
+   va_list ap;
+   if (quiet && level < RETRO_LOG_ERROR)
+      return;
+   va_start(ap, fmt);
+   vfprintf(stderr, fmt, ap);
+   va_end(ap);
+}
+
+/* The link interface, one set of entries for each console */
+static retro_link_port_t *lk_attach(unsigned c, unsigned port, const char *id, uint64_t rate)
+{
+   return link_bus_attach(bus, c, port, id, rate);
+}
+
+static uint64_t lk_advance(unsigned c, retro_link_port_t *h, uint64_t local,
+      uint64_t safe, uint64_t request, uint32_t *wake)
+{
+   struct retro_link_wait w, *list[1];
+   w.handle       = h;
+   w.local_tick   = local;
+   w.safe_tick    = safe;
+   w.request_tick = request;
+   w.grant        = 0;
+   w.wake_flags   = wake ? RETRO_LINK_WAKE_MESSAGE : RETRO_LINK_WAKE_NONE;
+   list[0]        = &w;
+   link_bus_publish(bus, c, list, 1);
+   if (!link_bus_grantable(bus, c, list, 1))
+      park(c, list, 1);
+   link_bus_grant(bus, c, list, 1);
+   if (wake)
+      *wake = w.wake_flags;
+   return w.grant;
+}
+
+static void lk_advance_multi(unsigned c, struct retro_link_wait *const *w, unsigned n)
+{
+   link_bus_publish(bus, c, w, n);
+   if (!link_bus_grantable(bus, c, w, n))
+      park(c, w, n);
+   link_bus_grant(bus, c, w, n);
+}
+
+#define LINK_ENTRIES(C) \
+static retro_link_port_t *RETRO_CALLCONV attach##C(unsigned p, const char *id, uint64_t r) { return lk_attach(C, p, id, r); } \
+static void RETRO_CALLCONV detach##C(retro_link_port_t *h) { link_bus_detach(bus, C, h); } \
+static int RETRO_CALLCONV peers##C(retro_link_port_t *h, unsigned *n) { return link_bus_peers(bus, C, h, n); } \
+static bool RETRO_CALLCONV send##C(retro_link_port_t *h, uint64_t t, unsigned to, const void *b, size_t l) { return link_bus_send(bus, C, h, t, to, b, l); } \
+static bool RETRO_CALLCONV recv##C(retro_link_port_t *h, uint64_t *t, unsigned *f, void *b, size_t *l) { return link_bus_recv(bus, C, h, t, f, b, l); } \
+static const void *RETRO_CALLCONV peek##C(retro_link_port_t *h, uint64_t *t, unsigned *f, size_t *l) { return link_bus_peek(bus, C, h, t, f, l); } \
+static uint64_t RETRO_CALLCONV advance##C(retro_link_port_t *h, uint64_t a, uint64_t s, uint64_t r, uint32_t *w) { return lk_advance(C, h, a, s, r, w); } \
+static void RETRO_CALLCONV multi##C(struct retro_link_wait *const *w, unsigned n) { lk_advance_multi(C, w, n); } \
+static void link_fill##C(struct retro_link_interface *i) \
+{ \
+   link_bus_set_ports(bus, C, i->ports); \
+   i->interface_version = RETRO_LINK_INTERFACE_VERSION; \
+   i->attach = attach##C; i->detach = detach##C; i->peers = peers##C; \
+   i->send_msg = send##C; i->recv_msg = recv##C; i->advance = advance##C; \
+   i->advance_multi = multi##C; i->peek = peek##C; \
+}
+LINK_ENTRIES(0)
+LINK_ENTRIES(1)
+
+static bool env_common(unsigned c, unsigned cmd, void *data)
+{
+   switch (cmd)
+   {
+      case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
+         ((struct retro_log_callback *)data)->log = log_printf;
+         return true;
+      case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT:
+         return *(const enum retro_pixel_format *)data == RETRO_PIXEL_FORMAT_RGB565;
+      case RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY:
+      case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
+         *(const char **)data = cores[c].dir;
+         return true;
+      case RETRO_ENVIRONMENT_GET_VARIABLE:
+      {
+         struct retro_variable *v = (struct retro_variable *)data;
+         if (rate_text[c][0] && !strcmp(v->key, "tyrquake_framerate"))
+         {
+            v->value = rate_text[c];
+            return true;
+         }
+         v->value = NULL;
+         return false;
+      }
+      case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
+         *(bool *)data = false;
+         return true;
+      case RETRO_ENVIRONMENT_GET_LINK_INTERFACE:
+      {
+         struct retro_link_interface *i = (struct retro_link_interface *)data;
+         if (!i || !i->interface_version)
+            return false;
+         if (c == 0)
+            link_fill0(i);
+         else
+            link_fill1(i);
+         return true;
+      }
+   }
+   return false;
+}
+
+static void video_common(unsigned c, const void *data, unsigned w, unsigned h, size_t pitch)
+{
+   unsigned y;
+   struct core *k = &cores[c];
+   if (!data || !w || !h)
+      return;
+   if (w != k->fw || h != k->fh)
+   {
+      free(k->frame);
+      k->frame = (unsigned short *)malloc((size_t)w * h * 2);
+      k->fw    = w;
+      k->fh    = h;
+   }
+   for (y = 0; y < h; y++)
+      memcpy(k->frame + (size_t)y * w, (const char *)data + y * pitch, (size_t)w * 2);
+}
+
+static int16_t input_common(unsigned c, unsigned port, unsigned device, unsigned index, unsigned id)
+{
+   int i;
+   (void)index;
+   if (port || device != RETRO_DEVICE_JOYPAD)
+      return 0;
+   for (i = 0; i < num_pads; i++)
+      if (pads[i].console == (int)c && pads[i].id == (int)id
+            && frame_no >= pads[i].frame && frame_no < pads[i].frame + 2)
+         return 1;
+   return 0;
+}
+
+static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
+static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
+static void input_poll(void) { }
+
+#define CORE_ENTRIES(C) \
+static bool RETRO_CALLCONV env##C(unsigned cmd, void *data) { return env_common(C, cmd, data); } \
+static void RETRO_CALLCONV video##C(const void *d, unsigned w, unsigned h, size_t p) { video_common(C, d, w, h, p); } \
+static int16_t RETRO_CALLCONV input##C(unsigned p, unsigned d, unsigned i, unsigned id) { return input_common(C, p, d, i, id); }
+CORE_ENTRIES(0)
+CORE_ENTRIES(1)
+
+static void *sym(struct core *k, const char *name)
+{
+   void *p = dlsym(k->dl, name);
+   if (!p)
+   {
+      fprintf(stderr, "%s missing\n", name);
+      exit(2);
+   }
+   return p;
+}
+
+/* The same file opened twice is one instance: the second console loads
+ * a copy. */
+static int core_open(struct core *k, const char *path, int copy)
+{
+   char tmp[1024];
+   if (copy)
+   {
+      FILE *in, *out;
+      char buf[65536];
+      size_t n;
+      snprintf(tmp, sizeof(tmp), "/tmp/linktest_%ld.so", (long)getpid());
+      in  = fopen(path, "rb");
+      out = fopen(tmp, "wb");
+      if (!in || !out)
+         return 0;
+      while ((n = fread(buf, 1, sizeof(buf), in)) > 0)
+         fwrite(buf, 1, n, out);
+      fclose(in);
+      fclose(out);
+      path = tmp;
+   }
+   k->dl = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+   if (copy)
+      remove(tmp);
+   if (!k->dl)
+   {
+      fprintf(stderr, "%s\n", dlerror());
+      return 0;
+   }
+   *(void **)&k->init                   = sym(k, "retro_init");
+   *(void **)&k->deinit                 = sym(k, "retro_deinit");
+   *(void **)&k->run                    = sym(k, "retro_run");
+   *(void **)&k->load_game              = sym(k, "retro_load_game");
+   *(void **)&k->unload_game            = sym(k, "retro_unload_game");
+   *(void **)&k->get_system_av_info     = sym(k, "retro_get_system_av_info");
+   *(void **)&k->set_environment        = sym(k, "retro_set_environment");
+   *(void **)&k->set_video_refresh      = sym(k, "retro_set_video_refresh");
+   *(void **)&k->set_audio_sample       = sym(k, "retro_set_audio_sample");
+   *(void **)&k->set_audio_sample_batch = sym(k, "retro_set_audio_sample_batch");
+   *(void **)&k->set_input_poll         = sym(k, "retro_set_input_poll");
+   *(void **)&k->set_input_state        = sym(k, "retro_set_input_state");
+   return 1;
+}
+
+static void dump(const struct core *k, const char *prefix, unsigned c)
+{
+   char name[1024];
+   FILE *f;
+   unsigned i;
+   if (!k->frame)
+      return;
+   snprintf(name, sizeof(name), "%s%u.ppm", prefix, c);
+   f = fopen(name, "wb");
+   if (!f)
+      return;
+   fprintf(f, "P6\n%u %u\n255\n", k->fw, k->fh);
+   for (i = 0; i < k->fw * k->fh; i++)
+   {
+      unsigned v = k->frame[i];
+      unsigned char rgb[3];
+      rgb[0] = (unsigned char)(((v >> 11) & 31) * 255 / 31);
+      rgb[1] = (unsigned char)(((v >> 5) & 63) * 255 / 63);
+      rgb[2] = (unsigned char)((v & 31) * 255 / 31);
+      fwrite(rgb, 1, 3, f);
+   }
+   fclose(f);
+}
+
+int main(int argc, char **argv)
+{
+   const char *paks[CONSOLES];
+   const char *dump_prefix = NULL;
+   int frames = 600, expect_game = 0, i, rc = 0, rates_differ;
+   unsigned c;
+   /* unreliable game datagrams from each console, counted over the tail */
+   unsigned long game[CONSOLES], sent[CONSOLES];
+   struct link_bus_counts counts;
+   struct retro_system_av_info av;
+
+   if (argc < 4)
+   {
+      fprintf(stderr, "usage: linktest core.so host/id1/pak0.pak join/id1/pak0.pak "
+            "[--frames N] [--expect-game] [--dump PREFIX] [--pad C:FRAME:ID] [--rate C:FPS] [--verbose] [--trace]\n");
+      return 2;
+   }
+   paks[0] = argv[2];
+   paks[1] = argv[3];
+   for (i = 4; i < argc; i++)
+   {
+      if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--expect-game")) expect_game = 1;
+      else if (!strcmp(argv[i], "--verbose")) quiet = 0;
+      else if (!strcmp(argv[i], "--trace")) trace = 1;
+      else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_prefix = argv[++i];
+      else if (!strcmp(argv[i], "--rate") && i + 1 < argc)
+      {
+         int rc_, rr;
+         if (sscanf(argv[++i], "%d:%d", &rc_, &rr) == 2
+               && rc_ >= 0 && rc_ < CONSOLES && rr > 0)
+         {
+            fps[rc_] = (unsigned)rr;
+            snprintf(rate_text[rc_], sizeof(rate_text[rc_]), "%d", rr);
+         }
+      }
+      else if (!strcmp(argv[i], "--pad") && i + 1 < argc && num_pads < MAX_PADS)
+      {
+         if (sscanf(argv[++i], "%d:%d:%d", &pads[num_pads].console,
+                  &pads[num_pads].frame, &pads[num_pads].id) == 3)
+            num_pads++;
+      }
+   }
+
+   rates_differ = fps[0] != fps[1];
+   bus = link_bus_new(CONSOLES);
+   if (!bus)
+      return 2;
+   link_bus_set_journal(bus, true);
+
+   for (c = 0; c < CONSOLES; c++)
+   {
+      struct core *k = &cores[c];
+      struct retro_game_info gi;
+      char *slash;
+      if (!core_open(k, argv[1], c != 0))
+         return 2;
+      snprintf(k->dir, sizeof(k->dir), "%s", paks[c]);
+      slash = strrchr(k->dir, '/');
+      if (slash)
+         *slash = 0;
+      k->set_environment(c ? env1 : env0);
+      k->set_video_refresh(c ? video1 : video0);
+      k->set_audio_sample(audio_sample);
+      k->set_audio_sample_batch(audio_batch);
+      k->set_input_poll(input_poll);
+      k->set_input_state(c ? input1 : input0);
+      k->init();
+      memset(&gi, 0, sizeof(gi));
+      gi.path = paks[c];
+      if (!k->load_game(&gi))
+      {
+         fprintf(stderr, "console %u: load_game failed\n", c);
+         return 2;
+      }
+      k->get_system_av_info(&av);
+   }
+   if (!link_bus_cable(bus, 0, 0, 1, 0))
+   {
+      fprintf(stderr, "the consoles' ports do not join: no link port attached?\n");
+      return 3;
+   }
+
+   for (c = 0; c < CONSOLES; c++)
+   {
+      getcontext(&console_ctx[c]);
+      console_ctx[c].uc_stack.ss_sp   = malloc(STACK_SIZE);
+      console_ctx[c].uc_stack.ss_size = STACK_SIZE;
+      console_ctx[c].uc_link          = &sched_ctx;
+      if (!console_ctx[c].uc_stack.ss_sp)
+         return 2;
+      makecontext(&console_ctx[c], (void (*)(void))console_main, 1, (int)c);
+   }
+   memset(game, 0, sizeof(game));
+   memset(sent, 0, sizeof(sent));
+   for (frame_no = 0; frame_no < frames; frame_no++)
+   {
+      size_t n, j;
+      const struct link_bus_sent *e;
+      /* Console 0 sets the pace; console 1 is kept level with it in
+       * emulated time, whatever their frame rates */
+      if (!step())
+      {
+         struct link_bus_blocker why;
+         memset(&why, 0, sizeof(why));
+         link_bus_blocked_by(bus, 0, blocked_w[0], blocked_n[0], &why);
+         fprintf(stderr, "frame %d: neither console can move (console 0 asks for %llu, held at %llu)\n",
+               frame_no, (unsigned long long)why.request, (unsigned long long)why.bound);
+         would_block++;
+         break;
+      }
+      link_bus_step_end(bus);
+
+      e = link_bus_journal_view(bus, &n);
+      for (j = 0; e && j < n; j++)
+      {
+         sent[e[j].from_console & 1]++;
+         if (trace)
+            printf("frame %d: %u -> %u, %u bytes, stamp %llu: %02x%02x %02x%02x %02x%02x%02x%02x\n",
+                  frame_no, e[j].from_console, e[j].to_console, (unsigned)e[j].len,
+                  (unsigned long long)e[j].stamp,
+                  e[j].head[0], e[j].head[1], e[j].head[2], e[j].head[3],
+                  e[j].head[4], e[j].head[5], e[j].head[6], e[j].head[7]);
+         /* header: two ports, then Quake's length and flags, big-endian;
+          * 0x0010 in the flags is an unreliable datagram */
+         if (frame_no >= frames - 60 && e[j].len >= 8
+               && e[j].head[4] == 0x00 && e[j].head[5] == 0x10)
+            game[e[j].from_console & 1]++;
+      }
+      link_bus_journal_reset(bus);
+   }
+
+   link_bus_get_counts(bus, &counts);
+   printf("frames %d, messages host %lu join %lu, game datagrams in the last second host %lu join %lu, "
+         "advances that waited for the peer %u\n",
+         frames, sent[0], sent[1], game[0], game[1], parked);
+   if (would_block)
+      rc = 4;
+   /* The first frame waits for the peer to say where it stands; after
+    * that this core's promise is a frame ahead and, between consoles of
+    * one frame rate, none does. */
+   if (parked > 1 && !rates_differ)
+   {
+      fprintf(stderr, "%u advances had to wait for the peer\n", parked);
+      rc = 4;
+   }
+   if (   counts.skipped_publish || counts.left_out || counts.misplaced_call
+       || counts.refused_reply || counts.lowered_promise || counts.low_stamp
+       || counts.request_past_promise || counts.request_past_frame_end)
+   {
+      fprintf(stderr, "bus: skipped_publish %llu left_out %llu misplaced_call %llu "
+            "lowered_promise %llu low_stamp %llu request_past_promise %llu "
+            "request_past_frame_end %llu\n",
+            (unsigned long long)counts.skipped_publish, (unsigned long long)counts.left_out,
+            (unsigned long long)counts.misplaced_call, (unsigned long long)counts.lowered_promise,
+            (unsigned long long)counts.low_stamp, (unsigned long long)counts.request_past_promise,
+            (unsigned long long)counts.request_past_frame_end);
+      rc = 5;
+   }
+   if (expect_game && (game[0] < 30 || game[1] < 30))
+   {
+      fprintf(stderr, "no game between the consoles\n");
+      if (!rc)
+         rc = 6;
+   }
+   if (dump_prefix)
+      for (c = 0; c < CONSOLES; c++)
+         dump(&cores[c], dump_prefix, c);
+
+   for (c = 0; c < CONSOLES; c++)
+   {
+      cores[c].unload_game();
+      link_bus_console_gone(bus, c);
+      cores[c].deinit();
+   }
+   link_bus_free(bus);
+   return rc;
+}

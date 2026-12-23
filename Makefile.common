@@ -161,6 +161,7 @@ endif
 
 ifeq ($(HAVE_NETWORKING),1)
 SOURCES_C += $(CORE_DIR)/common/net_dgrm.c \
+	$(CORE_DIR)/common/net_link.c \
 	$(CORE_DIR)/common/net_udp.c \
 	$(CORE_DIR)/common/net_bsd.c
 

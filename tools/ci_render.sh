@@ -5,7 +5,8 @@
 #   sh tools/ci_render.sh <core> <dir holding id1/pak0.pak>
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
-# and a software OpenGL driver (llvmpipe).  The Direct3D devices are
+# and a software OpenGL driver (llvmpipe).  The sound checks and the link
+# cable check need neither.  The Direct3D devices are
 # compiled by the Windows build and not run here.
 set -u
 CORE="$1"
@@ -122,6 +123,59 @@ if command -v arm-linux-gnueabihf-gcc > /dev/null 2>&1 \
     arm-linux-gnueabihf-gcc -O2 -static -mfpu=neon -o "${OUT}/snd_kernel_a32" \
         tools/snd_kernel_test.c -Icommon -lm \
         && kernel_test "mixer loops, ARMv7 NEON" qemu-arm-static "${OUT}/snd_kernel_a32"
+fi
+
+# "connect" to a host nobody answers at must come back within the frame:
+# it once stood waiting for a search that only later frames could end.
+if command -v timeout > /dev/null 2>&1; then
+    printf '%b' 'wait;wait;wait\nconnect 127.0.0.1\n' > "${DATA}/id1/autoexec.cfg"
+    rm -rf "${OUT}/save"
+    if timeout 120 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+           --save "${OUT}/save" --out "${OUT}/frame" --every 100000 \
+           --frames 120 > "${OUT}/log" 2>&1; then
+        echo "ok    connect returns"
+    else
+        echo "FAIL  connect returns (exit $?)"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+fi
+
+# Two consoles on a link cable: one hosts a deathmatch, the other joins
+# it, and both must be playing it at the end.  The bus is RetroArch's own
+# (libretro-common/link/link_bus.c).  Between consoles of one frame rate
+# no advance may wait for the peer after the first; consoles of different
+# frame rates must play each other all the same.
+link_case() {
+    label="$1"; shift
+    if "${OUT}/linktest" "${CORE}" "${OUT}/link/host/id1/pak0.pak" \
+           "${OUT}/link/join/id1/pak0.pak" --frames 400 --expect-game "$@" \
+           > "${OUT}/log" 2>&1; then
+        echo "ok    ${label}"
+    else
+        echo "FAIL  ${label} (exit $?)"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+}
+if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
+       libretro-common/link/link_bus.c -Ilibretro-common/include -ldl; then
+    PAK="$(cd "${DATA}/id1" && pwd)/pak0.pak"
+    W10='alias w10 "wait;wait;wait;wait;wait;wait;wait;wait;wait;wait"\n'
+    rm -rf "${OUT}/link"
+    mkdir -p "${OUT}/link/host/id1" "${OUT}/link/join/id1"
+    ln -s "${PAK}" "${OUT}/link/host/id1/pak0.pak"
+    ln -s "${PAK}" "${OUT}/link/join/id1/pak0.pak"
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
+        > "${OUT}/link/join/id1/autoexec.cfg"
+    link_case "link cable, host and join"
+    link_case "link cable, 60 against 120 frames a second" --rate 1:120
+    link_case "link cable, 50 against 72 frames a second" --rate 0:50 --rate 1:72
+else
+    echo "FAIL  link cable (the test does not build)"
+    fail=1
 fi
 
 # No clock on the wall anywhere in the core's own sources.

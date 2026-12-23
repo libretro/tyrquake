@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include "compat/strl.h"
+#include "net_link.h"
 #include "libretro.h"
 #include "libretro_core_options.h"
 #include "rhi.h"
@@ -1155,6 +1156,10 @@ void retro_run(void)
       has_set_username = true;
    }
 
+   /* The link cable: what the other consoles sent by the start of this
+    * frame comes in here, and Link_FrameEnd closes the frame for them. */
+   Link_FrameBegin();
+
    /* The hardware backend takes its frame slot before Host_Frame, whose
     * drawing writes into the slot's mapped buffers.  A slot the GPU has
     * not finished with is not waited for: the frame is skipped. */
@@ -1162,6 +1167,8 @@ void retro_run(void)
       g_rhi->begin_frame();
 
    Host_Frame(1.0 / framerate);
+
+   Link_FrameEnd();
 
    if (rumble_touch_counter > -1)
    {
@@ -1387,6 +1394,10 @@ bool retro_load_game(const struct retro_game_info *info)
    if (log_cb)
       log_cb(RETRO_LOG_INFO, "Quake Libretro -- TyrQuake Version %s\n", stringify(TYR_VERSION));
 
+   /* Before the network starts: a port attached here is on its bus from
+    * the first frame */
+   Link_Setup(environ_cb, (unsigned)framerate);
+
    if (!Host_Init(&parms))
    {
       struct retro_message msg;
@@ -1539,6 +1550,7 @@ void retro_unload_game(void)
    use_float_output     = 0;
    resolution_option_show(1);
 
+   Link_Unload();
    rhi_shutdown();
 }
 

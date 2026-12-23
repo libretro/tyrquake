@@ -132,8 +132,10 @@ NET_Ban_f(void)
    }
 }
 
+/* The next piece of the message in hand, or with resend the piece last
+ * sent again, under the sequence number it went out with */
 static int
-SendPacket(qsocket_t *sock)
+SendPacket(qsocket_t *sock, qboolean resend)
 {
     unsigned int packetLen;
     unsigned int dataLen;
@@ -149,7 +151,10 @@ SendPacket(qsocket_t *sock)
     packetLen = NET_HEADERSIZE + dataLen;
 
     packetBuffer.length = BigLong(packetLen | (NETFLAG_DATA | eom));
-    packetBuffer.sequence = BigLong(sock->sendSequence++);
+    if (resend)
+	packetBuffer.sequence = BigLong(sock->sendSequence - 1);
+    else
+	packetBuffer.sequence = BigLong(sock->sendSequence++);
     memcpy(packetBuffer.data, sock->sendMessage, dataLen);
 
     if (sock->landriver->Write(sock->socket, &packetBuffer, packetLen,
@@ -161,6 +166,21 @@ SendPacket(qsocket_t *sock)
 
     return 1;
 }
+
+/*
+ * A connection being made over a LAN driver whose replies take frames to
+ * come back (net_landriver_t.deferred).  The socket is handed to the
+ * client at once; until the host has accepted it, it carries nothing.
+ */
+#define CONNECT_RESEND  1.0
+#define CONNECT_TIMEOUT 10.0
+
+static struct {
+    qsocket_t *sock;
+    netadr_t   to;
+    double     resend;     /* net_time of the next request */
+    double     deadline;
+} dg_connect;
 
 int
 Datagram_SendMessage(qsocket_t *sock, sizebuf_t *data)
@@ -195,7 +215,7 @@ Datagram_SendMessage(qsocket_t *sock, sizebuf_t *data)
     sock->sendMessageLength = data->cursize;
     sock->canSend = false;
 
-    return SendPacket(sock);
+    return SendPacket(sock, false);
 }
 
 static int
@@ -203,7 +223,7 @@ SendMessageNext(qsocket_t *sock)
 {
     sock->sendNext = false;
 
-    return SendPacket(sock);
+    return SendPacket(sock, false);
 }
 
 static int
@@ -211,13 +231,15 @@ ReSendMessage(qsocket_t *sock)
 {
     sock->sendNext = false;
 
-    return SendPacket(sock);
+    return SendPacket(sock, true);
 }
 
 
 qboolean
 Datagram_CanSendMessage(qsocket_t *sock)
 {
+    if (dg_connect.sock == sock)
+	return false;
     if (sock->sendNext)
 	SendMessageNext(sock);
 
@@ -271,6 +293,92 @@ Datagram_SendUnreliableMessage(qsocket_t *sock, sizebuf_t *data)
 }
 
 
+static void
+Datagram_ConnectRequest(qsocket_t *sock)
+{
+    SZ_Clear(&net_message);
+    /* save space for the header, filled in later */
+    MSG_WriteLong(&net_message, 0);
+    MSG_WriteByte(&net_message, CCREQ_CONNECT);
+    MSG_WriteString(&net_message, "QUAKE");
+    MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
+    MSG_WriteControlHeader(&net_message);
+    sock->landriver->Write(sock->socket, net_message.data,
+			   net_message.cursize, &dg_connect.to);
+    SZ_Clear(&net_message);
+    dg_connect.resend = net_time + CONNECT_RESEND;
+}
+
+static void
+Datagram_ConnectFailed(const char *reason)
+{
+    dg_connect.sock = NULL;
+    Con_Printf("%s\n", reason);
+    snprintf(m_return_reason, sizeof(m_return_reason), "%s", reason);
+    if (m_return_onerror) {
+	key_dest = key_menu;
+	m_state = m_return_state;
+	m_return_onerror = false;
+    }
+}
+
+/* 0 while the host has not answered, -1 when there will be no game, 1
+ * once it has accepted: what it sent behind its answer is then read */
+static int
+Datagram_ConnectPoll(qsocket_t *sock)
+{
+    net_landriver_t *driver = sock->landriver;
+    netadr_t readaddr;
+    int ret, control, command;
+
+    for (;;) {
+	SZ_Clear(&net_message);
+	ret = driver->Read(sock->socket, net_message.data,
+			   net_message.maxsize, &readaddr);
+	if (ret < 0) {
+	    Datagram_ConnectFailed("Network Error");
+	    return -1;
+	}
+	if (ret == 0)
+	    break;
+	if (ret < (int)sizeof(int))
+	    continue;
+	net_message.cursize = ret;
+	MSG_BeginReading();
+	control = MSG_ReadControlHeader();
+	if (control == -1
+	    || (control & (~NETFLAG_LENGTH_MASK)) != NETFLAG_CTL
+	    || (control & NETFLAG_LENGTH_MASK) != ret)
+	    continue;
+	command = MSG_ReadByte();
+	if (command == CCREP_REJECT) {
+	    Datagram_ConnectFailed(MSG_ReadString());
+	    return -1;
+	}
+	if (command != CCREP_ACCEPT)
+	    continue;
+	/* The host answers from where it listens; the game is on the
+	 * socket it names. */
+	sock->addr = readaddr;
+	NET_SetSocketPort(&sock->addr, MSG_ReadLong());
+	driver->GetNameFromAddr(&readaddr, sock->address);
+	Con_Printf("Connection accepted\n");
+	sock->lastMessageTime = net_time;
+	m_return_onerror = false;
+	dg_connect.sock = NULL;
+	SZ_Clear(&net_message);
+	return 1;
+    }
+    SZ_Clear(&net_message);
+    if (net_time >= dg_connect.deadline) {
+	Datagram_ConnectFailed("No Response");
+	return -1;
+    }
+    if (net_time >= dg_connect.resend)
+	Datagram_ConnectRequest(sock);
+    return 0;
+}
+
 int
 Datagram_GetMessage(qsocket_t *sock)
 {
@@ -280,6 +388,13 @@ Datagram_GetMessage(qsocket_t *sock)
     netadr_t readaddr;
     unsigned int sequence;
     unsigned int count;
+
+    if (dg_connect.sock == sock) {
+	ret = Datagram_ConnectPoll(sock);
+	if (ret <= 0)
+	    return ret;
+	ret = 0;
+    }
 
     if (!sock->canSend)
 	if ((net_time - sock->lastSendTime) > 1.0)
@@ -823,6 +938,8 @@ Datagram_Shutdown(void)
 void
 Datagram_Close(qsocket_t *sock)
 {
+    if (dg_connect.sock == sock)
+	dg_connect.sock = NULL;
     sock->landriver->CloseSocket(sock->socket);
 }
 
@@ -1240,6 +1357,20 @@ _Datagram_Connect(const char *host, net_landriver_t *driver)
     sock->socket = newsock;
     sock->landriver = driver;
     sock->mtu = driver->GetDefaultMTU() - NET_HEADERSIZE;
+
+    if (driver->deferred) {
+	/* Asked now, answered in the frames to come: see
+	 * Datagram_ConnectPoll */
+	Con_Printf("trying...\n");
+	SetNetTime();
+	sock->addr = sendaddr;
+	sock->lastMessageTime = net_time;
+	dg_connect.sock = sock;
+	dg_connect.to = sendaddr;
+	dg_connect.deadline = net_time + CONNECT_TIMEOUT;
+	Datagram_ConnectRequest(sock);
+	return sock;
+    }
 
     /* send the connection request */
     Con_Printf("trying...\n");

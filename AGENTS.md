@@ -129,3 +129,25 @@ The draw path is everything `retro_run` reaches while a level plays.
   `tools/ci_render.sh` that fails on the code before the fix.
 - ASan, UBSan and LeakSan over the same runs.
 - The patch applies with `git am --keep-cr` on a fresh clone.
+
+## Link cable
+
+`common/net_link.c` carries Quake's datagrams over the frontend's link bus
+(`RETRO_ENVIRONMENT_GET_LINK_INTERFACE`) as a LAN driver under the datagram
+driver, beside UDP. Its header comment gives the wire format of protocol id
+`quake-dgram`; a change to that format takes a new id.
+
+- **A frame is a tick.** Everything a frame sends is stamped at its end,
+  and the port promises a frame ahead, so between consoles of one frame
+  rate no advance waits for the peer. Nothing is sent or received outside
+  `Link_FrameBegin` .. `Link_FrameEnd`, and every `retro_run` makes both.
+- **Nothing waits for an answer.** A reply over the cable arrives a frame
+  later at the earliest: a connection is made over the frames that follow
+  (`net_landriver_t.deferred`, `Datagram_ConnectPoll`), never in a loop.
+- **Addresses are indexes on the bus.** They hold only while the bus's
+  membership does; when it changes, every connection over the cable ends.
+- **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
+  instances of the core on libretro-common's link bus, host and join,
+  failing on any breach the bus counts. `libretro-common/link/link_bus.c`
+  is there for that tool alone and is not built into the core.
+

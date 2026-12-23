@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "net.h"
 #include "net_loop.h"
+#include "net_link.h"
 
 net_driver_t net_drivers[] = {
     {
@@ -43,3 +44,32 @@ int net_numdrivers = 1;
 
 net_landriver_t net_landrivers[1];
 int net_numlandrivers = 0;
+
+/* No datagram driver in this build, and so no link cable */
+void Link_Setup(retro_environment_t env, unsigned rate)
+{
+    (void)env;
+    (void)rate;
+}
+
+void Link_Unload(void)
+{
+}
+
+void Link_FrameBegin(void)
+{
+}
+
+void Link_FrameEnd(void)
+{
+}
+
+qboolean Link_Available(void)
+{
+    return false;
+}
+
+int Link_Peers(void)
+{
+    return -1;
+}

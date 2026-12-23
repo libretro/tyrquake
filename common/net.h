@@ -182,6 +182,9 @@ typedef struct net_landriver_s {
     int (*GetNameFromAddr)(const netadr_t *addr, char *name);
     int (*GetAddrFromName)(const char *name, netadr_t *addr);
     int (*GetDefaultMTU)(void);
+    /* A reply cannot come back inside the frame that asked: a connection
+     * is made over the frames that follow, not waited for */
+    qboolean deferred;
 } net_landriver_t;
 
 extern int net_numlandrivers;

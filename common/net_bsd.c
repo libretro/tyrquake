@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "net.h"
 #include "net_dgrm.h"
+#include "net_link.h"
 #include "net_loop.h"
 #include "net_udp.h"
 
@@ -62,7 +63,28 @@ net_driver_t net_drivers[] = {
 
 int net_numdrivers = 2;
 
+/* The link cable comes first: it takes only its own names, and no other
+ * driver is then asked to look one of them up. */
 net_landriver_t net_landrivers[] = {
+   {
+      "Link",                               /* name */
+      false,                                /* initialized */
+      0,                                    /* controlSock */
+      Link_Init,                            /* Init */
+      Link_Shutdown,                        /* Shutdown */
+      Link_Listen,                          /* Listen */
+      Link_OpenSocket,                      /* OpenSocket */
+      Link_CloseSocket,                     /* CloseSocket */
+      Link_CheckNewConnections,             /* CheckNewConnections */
+      Link_Read,                            /* Read */
+      Link_Write,                           /* Write */
+      Link_Broadcast,                       /* Broadcast */
+      Link_GetSocketAddr,                   /* GetSocketAddr */
+      Link_GetNameFromAddr,                 /* GetNameFromAddr */
+      Link_GetAddrFromName,                 /* GetAddrFromName */
+      Link_GetDefaultMTU,                   /* GetDefaultMTU */
+      true                                  /* deferred */
+   },
    {
       "UDP",                                /* name */
       false,                                /* initialized */
@@ -79,8 +101,9 @@ net_landriver_t net_landrivers[] = {
       UDP_GetSocketAddr,                    /* GetSocketAddr */
       UDP_GetNameFromAddr,                  /* GetNameFromAddr */
       UDP_GetAddrFromName,                  /* GetAddrFromName */
-      UDP_GetDefaultMTU                     /* GetDefaultMTU */
+      UDP_GetDefaultMTU,                    /* GetDefaultMTU */
+      false                                 /* deferred */
    }
 };
 
-int net_numlandrivers = 1;
+int net_numlandrivers = 2;
