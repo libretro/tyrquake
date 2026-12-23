@@ -122,6 +122,31 @@ int main(void)
    CHECK(p != NULL);
    guard_check(__LINE__);
 
+   /* Requests that are not requests: each is said, refused, and leaves
+    * the heap where it was */
+   mark = Hunk_LowMark();
+   CHECK(Hunk_Alloc(-1) == NULL);
+   CHECK(Hunk_Alloc(0x7fffffff) == NULL);
+   CHECK(Hunk_LowMark() == mark);
+   Hunk_FreeToLowMark(-1);
+   Hunk_FreeToLowMark(mark + 4096);
+   CHECK(Hunk_LowMark() == mark);
+   i = Hunk_HighMark();
+   CHECK(Hunk_HighAlloc(-1) == NULL);
+   CHECK(Hunk_TempAlloc(-1) == NULL);
+   Hunk_FreeToHighMark(-1);
+   CHECK(Hunk_HighMark() == i || Hunk_HighMark() == 0);
+   CHECK(Z_Malloc(-1) == NULL);
+   CHECK(Z_Malloc(0x7fffffff) == NULL);
+   Z_Free(NULL);
+   p = Z_Malloc(64);
+   CHECK(p != NULL);
+   if (p)
+      Z_Free(p);
+   Z_CheckHeap();
+   Hunk_Check();
+   guard_check(__LINE__);
+
    CHECK(errors_said > 0);
    printf("zone_test: %d failures\n", failures);
    free(mem);

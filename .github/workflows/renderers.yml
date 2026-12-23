@@ -22,7 +22,8 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers vulkan-validationlayers \
             libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
-            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+            gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
+            gcc-powerpc-linux-gnu libc6-dev-powerpc-cross
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
@@ -39,6 +40,13 @@ jobs:
         run: |
           make -j"$(nproc)" CC="cc -DHW_DOL -DHUNK_TEST_MB=8"
           cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_smallheap.so"
+          make clean
+          find . -name '*.o' -delete
+
+      - name: Build for big-endian PowerPC
+        run: |
+          make -j"$(nproc)" CC="powerpc-linux-gnu-gcc -DMSB_FIRST -D__ppc__ -DHW_DOL -DHUNK_TEST_MB=8"
+          cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_bigendian.so"
           make clean
           find . -name '*.o' -delete
 
@@ -63,7 +71,7 @@ jobs:
           test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
 
       - name: Renderers
-        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" CORE_BIGENDIAN="$RUNNER_TEMP/tyrquake_bigendian.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
 
   windows-mingw:
     runs-on: ubuntu-24.04

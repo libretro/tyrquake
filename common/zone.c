@@ -131,18 +131,30 @@ Z_CheckHeap(void)
         if (block->next == &mainzone->blocklist)
             break;          /* all blocks checked */
         if (block->id != ZONEID)
+        {
             Sys_Error("%s: block id != ZONEID", __func__);
+            return;
+        }
         if (block->next->prev != block)
+        {
             Sys_Error("%s: next block doesn't have proper back link",
                       __func__);
+            return;
+        }
         if (!block->tag && !block->next->tag)
+        {
             Sys_Error("%s: two consecutive free blocks", __func__);
+            return;
+        }
         if (block->tag) {
             int *trash = (int *)((byte *)block + block->size - 4);
             if (*trash != ZONEID)
+            {
                 Sys_Error("%s: trashed trash-tester at end of block "
                           "(tag=%i, size=%i)",
                           __func__, block->tag, block->size);
+                return;
+            }
         }
     }
 }
@@ -159,13 +171,22 @@ Z_Free(void *ptr)
    memblock_t *block, *other;
 
    if (!ptr)
+   {
       Sys_Error("%s: NULL pointer", __func__);
+      return;
+   }
 
    block = (memblock_t *)((byte *)ptr - sizeof(memblock_t));
    if (block->id != ZONEID)
+   {
       Sys_Error("%s: freed a pointer without ZONEID", __func__);
+      return;
+   }
    if (block->tag == 0)
+   {
       Sys_Error("%s: freed a freed pointer", __func__);
+      return;
+   }
 
    block->tag = 0;		/* mark as free */
 
@@ -207,7 +228,10 @@ static void *Z_TagMalloc(int size, int tag)
    memblock_t *start, *rover, *newobj, *base;
 
    if (!tag)
+   {
       Sys_Error("%s: tried to use a 0 tag", __func__);
+      return NULL;
+   }
 
    /* Reject callers that pass a non-positive size or a size so
     * large that the +sizeof(memblock_t)+4 alignment math below
@@ -219,7 +243,10 @@ static void *Z_TagMalloc(int size, int tag)
     * adjacent allocations. */
    if (size <= 0
        || size > INT_MAX - (int)sizeof(memblock_t) - 4 - 7)
+   {
       Sys_Error("%s: bad size %i", __func__, size);
+      return NULL;
+   }
 
    /*
     * Scan through the block list looking for the first free block of
@@ -326,9 +353,15 @@ void *Z_Realloc(void *ptr, int size)
 
    block = (memblock_t *)((byte *)ptr - sizeof(memblock_t));
    if (block->id != ZONEID)
+   {
       Sys_Error("%s: realloced a pointer without ZONEID", __func__);
+      return NULL;
+   }
    if (!block->tag)
+   {
       Sys_Error("%s: realloced a freed pointer", __func__);
+      return NULL;
+   }
 
    orig_size = block->size;
    orig_size -= sizeof(memblock_t);
@@ -350,7 +383,10 @@ void *Z_Realloc(void *ptr, int size)
     * region the new alloc reuses. */
    ret = Z_TagMalloc(size, 1);
    if (!ret)
+   {
       Sys_Error("%s: failed on allocation of %i bytes", __func__, size);
+      return NULL;
+   }
    if (ret != ptr)
       memmove(ret, ptr, qmin(orig_size, size));
    Z_Free(ptr);
@@ -397,7 +433,10 @@ void Hunk_Check(void)
    for (h = (hunk_t *)hunk_base; (byte *)h != hunk_base + hunk_low_used;)
    {
       if (h->sentinal != HUNK_SENTINAL)
+      {
          Sys_Error("%s: trashed sentinal", __func__);
+         return;
+      }
       /* h->size includes sizeof(hunk_t) and is rounded up to a
        * 16-byte multiple (see Hunk_Alloc).  A zero or negative
        * size, or a size large enough that h + size walks past
@@ -405,7 +444,10 @@ void Hunk_Check(void)
        * loudly rather than infinite-looping. */
       if (h->size < (int)sizeof(hunk_t) ||
             h->size + (byte *)h - hunk_base > hunk_size)
+      {
          Sys_Error("%s: bad size", __func__);
+         return;
+      }
       h = (hunk_t *)((byte *)h + h->size);
    }
 }
@@ -455,9 +497,15 @@ void *Hunk_Alloc(int size)
     * walks backward and the next allocation overlaps the
     * previous one. */
    if (size < 0)
+   {
       Sys_Error("%s: bad size: %i", __func__, size);
+      return NULL;
+   }
    if (size > INT_MAX - (int)sizeof(hunk_t) - 15)
+   {
       Sys_Error("%s: size %i too large", __func__, size);
+      return NULL;
+   }
 
    size = sizeof(hunk_t) + ((size + 15) & ~15);
 
@@ -492,7 +540,10 @@ int Hunk_LowMark(void)
 void Hunk_FreeToLowMark(int mark)
 {
    if (mark < 0 || mark > hunk_low_used)
+   {
       Sys_Error("%s: bad mark %i", __func__, mark);
+      return;
+   }
    memset(hunk_base + mark, 0, hunk_low_used - mark);
    hunk_low_used = mark;
 }
@@ -516,7 +567,10 @@ void Hunk_FreeToHighMark(int mark)
       Hunk_FreeToHighMark(hunk_tempmark);
    }
    if (mark < 0 || mark > hunk_high_used)
+   {
       Sys_Error("%s: bad mark %i", __func__, mark);
+      return;
+   }
    memset(hunk_base + hunk_size - hunk_high_used, 0, hunk_high_used - mark);
    hunk_high_used = mark;
 }
@@ -532,9 +586,15 @@ void *Hunk_HighAlloc(int size)
    hunk_t *h;
 
    if (size < 0)
+   {
       Sys_Error("%s: bad size: %i", __func__, size);
+      return NULL;
+   }
    if (size > INT_MAX - (int)sizeof(hunk_t) - 15)
+   {
       Sys_Error("%s: size %i too large", __func__, size);
+      return NULL;
+   }
 
    if (hunk_tempactive)
    {
@@ -575,9 +635,15 @@ void *Hunk_TempAlloc(int size)
    void *buf;
 
    if (size < 0)
+   {
       Sys_Error("%s: bad size: %i", __func__, size);
+      return NULL;
+   }
    if (size > INT_MAX - 15)
+   {
       Sys_Error("%s: size %i too large", __func__, size);
+      return NULL;
+   }
 
    size = (size + 15) & ~15;
 
@@ -627,16 +693,28 @@ void *Hunk_TempAllocExtend(int size)
    hunk_t *old, *newobj;
 
    if (!hunk_tempactive)
+   {
       Sys_Error("%s: temp hunk not active", __func__);
+      return NULL;
+   }
    if (size < 0)
+   {
       Sys_Error("%s: bad size: %i", __func__, size);
+      return NULL;
+   }
    if (size > INT_MAX - 15)
+   {
       Sys_Error("%s: size %i too large", __func__, size);
+      return NULL;
+   }
 
    old = (hunk_t *)(hunk_base + hunk_size - hunk_high_used);
 
    if (old->sentinal != HUNK_SENTINAL)
+   {
       Sys_Error("%s: old sentinal trashed\n", __func__);
+      return NULL;
+   }
 
    size = (size + 15) & ~15;
    if (hunk_size - hunk_low_used - hunk_high_used < size) {
@@ -800,7 +878,10 @@ static void Cache_FreeHigh(int new_high_hunk)
 static void Cache_UnlinkLRU(cache_system_t *cs)
 {
    if (!cs->lru_next || !cs->lru_prev)
+   {
       Sys_Error("%s: NULL link", __func__);
+      return;
+   }
 
    cs->lru_next->lru_prev = cs->lru_prev;
    cs->lru_prev->lru_next = cs->lru_next;
@@ -811,7 +892,10 @@ static void Cache_UnlinkLRU(cache_system_t *cs)
 static void Cache_MakeLRU(cache_system_t *cs)
 {
    if (cs->lru_next || cs->lru_prev)
+   {
       Sys_Error("%s: active link", __func__);
+      return;
+   }
 
    cache_head.lru_next->lru_prev = cs;
    cs->lru_next = cache_head.lru_next;

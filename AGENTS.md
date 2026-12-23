@@ -162,6 +162,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   model, sound, picture and pack entry has a name of that size, and
   with the host's path length there instead they were megabytes. A
   buffer for a host path or any other string takes `MAX_OSPATH`.
+- **Big-endian is built and run.** The consoles with the smallest
+  heaps are big-endian. CI builds the whole core for PowerPC Linux
+  (`-DMSB_FIRST`), runs it under qemu and compares its picture and
+  sound with the core's (`ci_render.sh`, `CORE_BIGENDIAN`).
 - **Small heaps are built and run.** GameCube has 8 MB. CI builds the
   core with `-DHW_DOL -DHUNK_TEST_MB=8` and starts a new game in it
   (`ci_render.sh`, `CORE_SMALLHEAP`); what is sized by a compile-time

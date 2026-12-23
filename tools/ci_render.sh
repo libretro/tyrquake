@@ -7,6 +7,10 @@
 # CORE_SMALLHEAP=<core built with -DHW_DOL -DHUNK_TEST_MB=8, GameCube's
 # heap and what goes with it> has its sound compared with the core's and
 # a new game started.
+# CORE_BIGENDIAN=<core built for big-endian PowerPC Linux, as
+#   make CC="powerpc-linux-gnu-gcc -DMSB_FIRST -D__ppc__ -DHW_DOL -DHUNK_TEST_MB=8">
+# is run under qemu-ppc-static (BE_RUN to change that) and its picture
+# and sound compared with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0> runs the link cable
 # over that one as well.
 #
@@ -184,6 +188,88 @@ if [ -n "${CORE_SMALLHEAP:-}" ]; then
         fi
     done
 fi
+
+# The consoles that have the smallest heaps are big-endian, and nothing
+# above runs a byte of the core that way round.  This does: the whole
+# core for PowerPC, the software renderer and the small heap's sound.
+if [ -n "${CORE_BIGENDIAN:-}" ]; then
+    BE_CC="${BE_CC:-powerpc-linux-gnu-gcc}"
+    BE_RUN="${BE_RUN:-qemu-ppc-static -L /usr/powerpc-linux-gnu}"
+    be_ok=1
+    # (the frontend's GPU calls are never made here and are left unresolved)
+    ${BE_CC} -O1 -o "${OUT}/headless_be" tools/headless.c \
+        -Ilibretro-common/include -Ideps/vulkan/include -ldl -lm \
+        -Wl,--unresolved-symbols=ignore-all > "${OUT}/log" 2>&1 || be_ok=0
+    be_case() {
+        label="$1"; shift
+        if [ ${be_ok} = 1 ] && "$@" >> "${OUT}/log" 2>&1; then
+            echo "ok    big-endian, ${label}"
+        else
+            echo "FAIL  big-endian, ${label}"
+            tail -n 12 "${OUT}/log"
+            fail=1
+        fi
+    }
+    be_play() {
+        who="$1"; shift
+        rm -rf "${OUT}/save" "${OUT}/${who}.wav"
+        rm -f "${OUT}/${who}"_*.ppm
+        if [ "${who}" = be ]; then
+            ${BE_RUN} "${OUT}/headless_be" "${CORE_BIGENDIAN}" "${DATA}/id1/pak0.pak" \
+                --quiet --save "${OUT}/save" --out "${OUT}/be" --every 100 \
+                --wav "${OUT}/be.wav" "$@"
+        else
+            "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" \
+                --quiet --save "${OUT}/save" --out "${OUT}/le" --every 100 \
+                --wav "${OUT}/le.wav" "$@"
+        fi
+    }
+    printf '%b' 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
+    be_case "the demo plays" be_play be --frames 300 --expect software --expect-audio
+    be_play le --frames 300 > /dev/null 2>&1
+    be_case "the picture is the core's" \
+        python3 tools/be_compare.py frame "${OUT}/be_00100.ppm" "${OUT}/le_00100.ppm"
+    be_case "the sound is the core's" \
+        python3 tools/be_compare.py wav "${OUT}/be.wav" "${OUT}/le.wav"
+    printf '%b' 'map e1m1\n' > "${DATA}/id1/autoexec.cfg"
+    be_case "a new game" be_play be --frames 400 --expect-audio
+    be_play le --frames 400 > /dev/null 2>&1
+    be_case "a new game's picture is the core's" \
+        python3 tools/be_compare.py frame "${OUT}/be_00300.ppm" "${OUT}/le_00300.ppm"
+    for t in snd_kernel_test zone_test; do
+        if [ ${t} = zone_test ]; then
+            src="tools/zone_test.c common/zone.c -DNQ_HACK -DINLINE=inline"
+        else
+            src="tools/snd_kernel_test.c"
+        fi
+        be_case "${t}" sh -c "${BE_CC} -O2 -static -o '${OUT}/${t}_be' ${src} \
+            -Icommon -Ilibretro-common/include -lm \
+            && ${BE_RUN} '${OUT}/${t}_be'"
+    done
+fi
+
+# A file that is not a pack, or half of one, is refused: the core says so
+# and the load fails, where it used to take the header's numbers as they
+# were and crash.
+mkdir -p "${OUT}/badpak/id1"
+for kind in "no pack at all" "half a pack"; do
+    if [ "${kind}" = "no pack at all" ]; then
+        printf 'NOPE, and a good deal more than a header of it' > "${OUT}/badpak/id1/pak0.pak"
+    else
+        head -c 3000000 "${DATA}/id1/pak0.pak" > "${OUT}/badpak/id1/pak0.pak"
+    fi
+    rm -rf "${OUT}/save"
+    "${HL}" "${CORE}" "${OUT}/badpak/id1/pak0.pak" --quiet --save "${OUT}/save" \
+        --frames 30 > "${OUT}/log" 2>&1
+    if [ $? -eq 1 ] && grep -q "load_game failed" "${OUT}/log"; then
+        echo "ok    ${kind} is refused"
+    else
+        echo "FAIL  ${kind} is refused"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+done
+rm -rf "${OUT}/badpak"
 
 # The heap and the cache with too little of them (see the test).
 if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \

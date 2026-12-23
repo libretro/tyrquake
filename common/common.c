@@ -1650,6 +1650,7 @@ of the list so they override previous pack files.
 static pack_t *COM_LoadPackFile(const char *packfile)
 {
    int mark;
+   int start = -1;
    RFILE *packhandle = NULL;
    dpackheader_t header;
    dpackfile_t *dfiles;
@@ -1662,10 +1663,14 @@ static pack_t *COM_LoadPackFile(const char *packfile)
    if ((packsize = COM_FileOpenRead(packfile, &packhandle)) == -1)
       goto error;
 
-   rfread(&header, 1, sizeof(header), packhandle);
-   if (header.id[0] != 'P' || header.id[1] != 'A'
-         || header.id[2] != 'C' || header.id[3] != 'K')
+   /* (Sys_Error comes back: a file that is no pack is left alone) */
+   if (   rfread(&header, 1, sizeof(header), packhandle) != (int64_t)sizeof(header)
+       || header.id[0] != 'P' || header.id[1] != 'A'
+       || header.id[2] != 'C' || header.id[3] != 'K')
+   {
       Sys_Error("%s is not a packfile", packfile);
+      goto error;
+   }
 
    header.dirofs = LittleLong(header.dirofs);
    header.dirlen = LittleLong(header.dirlen);
@@ -1678,8 +1683,10 @@ static pack_t *COM_LoadPackFile(const char *packfile)
     * than trying to recover. */
    if (header.dirlen < 0 || header.dirofs < 0
        || header.dirlen % sizeof(dpackfile_t) != 0
-       || header.dirlen / (int)sizeof(dpackfile_t) > 65536) {
+       || header.dirlen / (int)sizeof(dpackfile_t) > 65536
+       || (int64_t)header.dirofs + header.dirlen > packsize) {
       Sys_Error("%s has corrupt directory header", packfile);
+      goto error;
    }
 
    numfiles = header.dirlen / sizeof(dpackfile_t);
@@ -1687,12 +1694,19 @@ static pack_t *COM_LoadPackFile(const char *packfile)
    if (numfiles != PAK0_COUNT)
       com_modified = true;	/* not the original file */
 
+   start  = Hunk_LowMark();
    mfiles = (packfile_t*)Hunk_Alloc(numfiles * sizeof(*mfiles));
    mark   = Hunk_LowMark();
-   dfiles = Hunk_Alloc(numfiles * sizeof(*dfiles));
+   dfiles = (dpackfile_t*)Hunk_Alloc(numfiles * sizeof(*dfiles));
+   if (!mfiles || !dfiles)
+      goto error;
 
    rfseek(packhandle, header.dirofs, SEEK_SET);
-   rfread(dfiles, 1, header.dirlen, packhandle);
+   if (rfread(dfiles, 1, header.dirlen, packhandle) != header.dirlen)
+   {
+      Sys_Error("%s has a directory that cannot be read", packfile);
+      goto error;
+   }
 
    /* crc the directory to check for modifications */
    crc = CRC_Block(((byte *)dfiles), header.dirlen);
@@ -1762,6 +1776,8 @@ static pack_t *COM_LoadPackFile(const char *packfile)
    return pack;
 
 error:
+   if (start >= 0)
+      Hunk_FreeToLowMark(start);
    if (packhandle)
       rfclose(packhandle);
    return NULL;
