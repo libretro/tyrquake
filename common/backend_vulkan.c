@@ -338,7 +338,6 @@ static VkCommandBuffer  vk_cmd_buffer;
  * also wait on prior-frame submits still in flight,
  * stalling unrelated GPU work.  This fence narrows the
  * wait to exactly the upload's submit. */
-static VkFence          vk_upload_fence;
 
 /* Phase 5b-08 step 1: per-frame ring infrastructure.
  *
@@ -512,6 +511,9 @@ static qboolean             vk_upload_open;
 /* Between begin_frame and end_frame: uploads ride the frame's
  * submit rather than one of their own */
 static qboolean             vk_in_frame;
+/* Draws, dispatches and uploads are taken only inside a frame that has
+ * a slot; outside one they would land in a slot the GPU still reads */
+#define vk_frame_live (vk_resources_ready && vk_in_frame)
 
 /* Phase 5b-06 follow-up: monotonic counter advanced at every
  * backend_vk_begin_frame.  Used as the LRU stamp on slot hits /
@@ -820,14 +822,6 @@ struct vk_warp_pc {
 
 static VkBuffer               vk_warp_table_buffer;
 static VkDeviceMemory         vk_warp_table_memory;
-/* Temporary handles used between the warp pipeline
- * setup block and the post-cmd-pool upload block in
- * create_resources.  Held in file-static scope only so
- * the two blocks can communicate; the upload destroys
- * them before create_resources returns.  Outside
- * create_resources they're always VK_NULL_HANDLE. */
-static VkBuffer               vk_warp_table_staging;
-static VkDeviceMemory         vk_warp_table_staging_memory;
 static VkShaderModule         vk_warp_cs_module;
 static VkPipelineLayout       vk_warp_pipeline_layout;
 static VkPipeline             vk_warp_pipeline;
@@ -1534,7 +1528,7 @@ static struct {
      * only sync in a follow-up commit. */
     PFN_vkCreateFence                     CreateFence;
     PFN_vkDestroyFence                    DestroyFence;
-    PFN_vkWaitForFences                   WaitForFences;
+    PFN_vkGetFenceStatus                  GetFenceStatus;
     PFN_vkResetFences                     ResetFences;
 
     /* Phase 5b-08 step 3b: render-done semaphores for the
@@ -1802,6 +1796,8 @@ backend_vk_begin_uploads(void)
 
     /* Every upload of the frame goes into the one command
      * buffer, opened by the first */
+    if (!vk_in_frame)
+        return false;
     if (vk_upload_open)
         return true;
 
@@ -2271,45 +2267,10 @@ static VkResult vk_submit_locked(VkQueue queue, uint32_t count,
 static qboolean
 backend_vk_end_uploads(void)
 {
-    VkSubmitInfo    submit;
-    VkCommandBuffer cb = vk_frame_ctx[vk_active_slot].upload_cb;
-    VkResult        r;
-
-    /* In a frame the uploads go out with it (end_frame), ahead of
-     * the frame's own commands, and nothing waits for them here */
-    if (vk_in_frame)
-        return true;
-
-    vk_upload_open = false;
-    r = vk_fn.EndCommandBuffer(cb);
-    if (r != VK_SUCCESS) {
-        if (log_cb)
-            log_cb(RETRO_LOG_ERROR,
-                   "rhi-vk: EndCommandBuffer (upload batch) failed (%d)\n",
-                   (int)r);
-        return false;
-    }
-
-    memset(&submit, 0, sizeof(submit));
-    submit.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-    submit.commandBufferCount = 1;
-    submit.pCommandBuffers    = &cb;
-
-    r = vk_submit_locked(vk_queue, 1, &submit, vk_upload_fence);
-    if (r != VK_SUCCESS) {
-        if (log_cb)
-            log_cb(RETRO_LOG_ERROR,
-                   "rhi-vk: QueueSubmit (upload batch) failed (%d)\n",
-                   (int)r);
-        return false;
-    }
-
-    /* Outside a frame (no frame submit to ride): the staging
-     * and the command buffer are reused by the next upload, so
-     * this one has to be done first */
-    vk_fn.WaitForFences(vk_device, 1, &vk_upload_fence, VK_TRUE, UINT64_MAX);
-    vk_fn.ResetFences(vk_device, 1, &vk_upload_fence);
-    return true;
+    /* The batch stays open: end_frame closes it and submits it ahead of
+     * the frame's own commands, in the one submit a frame makes.  Uploads
+     * are only ever recorded inside a frame (see vk_frame_live). */
+    return vk_in_frame;
 }
 
 
@@ -4107,20 +4068,7 @@ backend_vk_create_resources(void)
      *   8. CreateComputePipelines -> vk_warp_pipeline.
      */
     {
-        VkBufferCreateInfo            wt_ci;
-        VkMemoryRequirements          wt_mem_req;
-        VkMemoryAllocateInfo          wt_mem_ai;
-        VkBufferCreateInfo            ws_ci;
-        VkMemoryRequirements          ws_mem_req;
-        VkMemoryAllocateInfo          ws_mem_ai;
-        VkBuffer                      wt_staging;
-        VkDeviceMemory                wt_staging_memory;
-        void                         *wt_staging_ptr;
-        VkCommandBuffer               wt_upload_cmd;
-        VkCommandBufferAllocateInfo   wt_cmd_alloc;
-        VkCommandBufferBeginInfo      wt_begin;
-        VkBufferCopy                  wt_copy;
-        VkSubmitInfo                  wt_si;
+        void                         *wt_ptr;
         VkShaderModuleCreateInfo      wsm_ci;
         VkDescriptorSetLayoutBinding  w_dsl_bindings[4];
         VkDescriptorSetLayoutCreateInfo w_dsl_ci;
@@ -4133,171 +4081,22 @@ backend_vk_create_resources(void)
         VkPipelineLayoutCreateInfo    w_pl_ci;
         VkComputePipelineCreateInfo   w_cp_ci;
         VkPipelineShaderStageCreateInfo w_cs_stage;
-        uint32_t                      wt_mem_type;
-        uint32_t                      ws_mem_type;
         int                           si;
 
-        /* 1. vk_warp_table_buffer: UBO sized for 64 ivec4
-         *    slots (4 bytes/lane * 4 lanes/slot * 64 slots
-         *    = 1 KiB).  TRANSFER_DST so the one-shot
-         *    upload can write to it.  DEVICE_LOCAL because
-         *    it's read every frame by the warp dispatch
-         *    and never modified by the host after init. */
-        memset(&wt_ci, 0, sizeof(wt_ci));
-        wt_ci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        wt_ci.size        = VK_WARP_TABLE_BYTES;
-        wt_ci.usage       = VK_BUFFER_USAGE_TRANSFER_DST_BIT
-                          | VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT;
-        wt_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-        r = vk_fn.CreateBuffer(vk_device, &wt_ci, NULL,
-                               &vk_warp_table_buffer);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: CreateBuffer (warp table UBO) failed (%d)\n",
-                       (int)r);
+        /* The table lives in host memory and is written in place: 1 KiB
+         * read once per warp pass needs no staging copy and no submit. */
+        if (!backend_vk_create_host_buffer(VK_WARP_TABLE_BYTES,
+                    VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT,
+                    &vk_warp_table_buffer, &vk_warp_table_memory,
+                    &wt_ptr, "warp table"))
             return false;
-        }
-
-        vk_fn.GetBufferMemoryRequirements(vk_device, vk_warp_table_buffer,
-                                          &wt_mem_req);
-        wt_mem_type = backend_vk_find_memory_type(
-            wt_mem_req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (wt_mem_type == UINT32_MAX) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: no DEVICE_LOCAL memory for warp table UBO\n");
-            return false;
-        }
-
-        memset(&wt_mem_ai, 0, sizeof(wt_mem_ai));
-        wt_mem_ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        wt_mem_ai.allocationSize  = wt_mem_req.size;
-        wt_mem_ai.memoryTypeIndex = wt_mem_type;
-
-        r = vk_fn.AllocateMemory(vk_device, &wt_mem_ai, NULL,
-                                 &vk_warp_table_memory);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: AllocateMemory (warp table UBO) failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        r = vk_fn.BindBufferMemory(vk_device, vk_warp_table_buffer,
-                                   vk_warp_table_memory, 0);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: BindBufferMemory (warp table UBO) failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        /* 2. Stage + upload intsintable via a one-shot
-         *    HOST_VISIBLE buffer + CmdCopyBuffer.  The
-         *    table is 256 ints from R_InitTurb (which has
-         *    already run by this point -- R_Init is called
-         *    from libretro's retro_load_game ahead of the
-         *    backend's context_reset).  Pack as 64 ivec4
-         *    slots to match the shader's std140 layout
-         *    (each int occupies its own 16-byte slot in
-         *    std140; we pack 4 ints per slot using ivec4).
-         */
-        memset(&ws_ci, 0, sizeof(ws_ci));
-        ws_ci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        ws_ci.size        = VK_WARP_TABLE_BYTES;
-        ws_ci.usage       = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        ws_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-
-        r = vk_fn.CreateBuffer(vk_device, &ws_ci, NULL, &wt_staging);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: CreateBuffer (warp table staging) failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        vk_fn.GetBufferMemoryRequirements(vk_device, wt_staging, &ws_mem_req);
-        ws_mem_type = backend_vk_find_memory_type(
-            ws_mem_req.memoryTypeBits,
-            VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-          | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (ws_mem_type == UINT32_MAX) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: no HOST_VISIBLE|COHERENT memory for warp staging\n");
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
-            return false;
-        }
-
-        memset(&ws_mem_ai, 0, sizeof(ws_mem_ai));
-        ws_mem_ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ws_mem_ai.allocationSize  = ws_mem_req.size;
-        ws_mem_ai.memoryTypeIndex = ws_mem_type;
-
-        r = vk_fn.AllocateMemory(vk_device, &ws_mem_ai, NULL, &wt_staging_memory);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: AllocateMemory (warp table staging) failed (%d)\n",
-                       (int)r);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
-            return false;
-        }
-
-        r = vk_fn.BindBufferMemory(vk_device, wt_staging, wt_staging_memory, 0);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: BindBufferMemory (warp table staging) failed (%d)\n",
-                       (int)r);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
-            return false;
-        }
-
-        r = vk_fn.MapMemory(vk_device, wt_staging_memory,
-                            0, VK_WHOLE_SIZE, 0, &wt_staging_ptr);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: MapMemory (warp table staging) failed (%d)\n",
-                       (int)r);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
-            return false;
-        }
-
-        /* Pack intsintable (256 ints) into 64 ivec4 slots.
-         * Slot i holds entries [4i .. 4i+3].  std140 layout
-         * in the shader matches: ivec4 packed[64] is 64
-         * 16-byte slots, each containing four int lanes. */
         {
-            int32_t *slot = (int32_t *)wt_staging_ptr;
+            /* 256 ints as 64 ivec4, std140 */
+            int32_t *slot = (int32_t *)wt_ptr;
             for (si = 0; si < (int)VK_WARP_TABLE_SIZE; si++)
                 slot[si] = (int32_t)intsintable[si];
         }
 
-        /* Allocate a one-shot command buffer to issue the
-         * CopyBuffer (we already have vk_cmd_pool from up
-         * above? -- no, vk_cmd_pool is created below this
-         * block.  We need our own short-lived pool here,
-         * or we can hand-roll the command buffer with a
-         * temporary pool.  Simplest: create a temporary
-         * single-use pool that's destroyed immediately
-         * after submit + WaitIdle).
-         *
-         * Actually vk_cmd_pool IS created below, after
-         * this block -- which means it doesn't exist yet
-         * when we get here.  Defer the upload: write the
-         * staging bytes here, but issue the copy at the
-         * end of create_resources after vk_cmd_pool is
-         * up.  That's what the next sub-block below does. */
 
         /* 3. Shader module. */
         memset(&wsm_ci, 0, sizeof(wsm_ci));
@@ -4312,9 +4111,6 @@ backend_vk_create_resources(void)
                 log_cb(RETRO_LOG_ERROR,
                        "rhi-vk: CreateShaderModule (warp) failed (%d)\n",
                        (int)r);
-            vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
             return false;
         }
 
@@ -4352,9 +4148,6 @@ backend_vk_create_resources(void)
                 log_cb(RETRO_LOG_ERROR,
                        "rhi-vk: CreateDescriptorSetLayout (warp) failed (%d)\n",
                        (int)r);
-            vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
             return false;
         }
 
@@ -4382,9 +4175,6 @@ backend_vk_create_resources(void)
                 log_cb(RETRO_LOG_ERROR,
                        "rhi-vk: CreateDescriptorPool (warp) failed (%d)\n",
                        (int)r);
-            vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
             return false;
         }
 
@@ -4406,9 +4196,6 @@ backend_vk_create_resources(void)
                     log_cb(RETRO_LOG_ERROR,
                            "rhi-vk: AllocateDescriptorSets (warp) failed (%d)\n",
                            (int)r);
-                vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-                vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-                vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
                 return false;
             }
         }
@@ -4509,9 +4296,6 @@ backend_vk_create_resources(void)
                 log_cb(RETRO_LOG_ERROR,
                        "rhi-vk: CreatePipelineLayout (warp) failed (%d)\n",
                        (int)r);
-            vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
             return false;
         }
 
@@ -4535,9 +4319,6 @@ backend_vk_create_resources(void)
                 log_cb(RETRO_LOG_ERROR,
                        "rhi-vk: CreateComputePipelines (warp) failed (%d)\n",
                        (int)r);
-            vk_fn.UnmapMemory(vk_device, wt_staging_memory);
-            vk_fn.FreeMemory(vk_device, wt_staging_memory, NULL);
-            vk_fn.DestroyBuffer(vk_device, wt_staging, NULL);
             return false;
         }
 
@@ -4546,11 +4327,6 @@ backend_vk_create_resources(void)
          * one-shot copy + tear them down.  Use simple
          * leak-style locals: we'll free them at the end
          * of create_resources after the upload is done. */
-        (void)wt_upload_cmd;
-        (void)wt_cmd_alloc;
-        (void)wt_begin;
-        (void)wt_copy;
-        (void)wt_si;
 
         /* Move the staging handles to a temporary holding
          * spot via file-static globals -- this is a
@@ -4559,8 +4335,6 @@ backend_vk_create_resources(void)
          * post-cmd-pool sub-block reads.  Keeping the
          * upload deferred avoids needing a second cmd
          * pool here. */
-        vk_warp_table_staging         = wt_staging;
-        vk_warp_table_staging_memory  = wt_staging_memory;
     }
 
     /* ---------------------------------------------------------
@@ -5403,26 +5177,6 @@ backend_vk_create_resources(void)
          * begin_frame will reassign this each frame. */
         vk_cmd_buffer  = vk_frame_ctx[0].cmd_buffer;
         vk_active_slot = 0;
-
-        /* Phase 5b-08 step 3b: dedicated upload-path fence.
-         * Created UNSIGNALED -- end_uploads submits with it
-         * as the signal target, waits on it, then resets.
-         * Single fence is fine because end_uploads is
-         * synchronous (caller waits before returning) so
-         * only one upload submit is ever in flight. */
-        {
-            VkFenceCreateInfo ufi;
-            memset(&ufi, 0, sizeof(ufi));
-            ufi.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-            ufi.flags = 0;
-            r = vk_fn.CreateFence(vk_device, &ufi, NULL, &vk_upload_fence);
-            if (r != VK_SUCCESS) {
-                if (log_cb)
-                    log_cb(RETRO_LOG_ERROR,
-                           "rhi-vk: CreateFence (upload) failed (%d)\n", (int)r);
-                return false;
-            }
-        }
     }
 
     /* No per-frame recording here -- backend_vk_record_frame
@@ -5431,99 +5185,6 @@ backend_vk_create_resources(void)
      * recording will transition it to executable via the
      * implicit reset that vkBeginCommandBuffer does when the
      * pool was created with RESET_COMMAND_BUFFER_BIT. */
-
-    /* Phase 5b-03: one-shot upload of intsintable into
-     * vk_warp_table_buffer (DEVICE_LOCAL).  Uses
-     * vk_cmd_buffer (just allocated above) for a single-
-     * use CopyBuffer + QueueWaitIdle, then frees the
-     * staging buffer.  The table doesn't change after
-     * R_InitTurb so this is a once-per-context-reset
-     * cost. */
-    if (vk_warp_table_staging != VK_NULL_HANDLE) {
-        VkCommandBufferBeginInfo wt_begin;
-        VkBufferCopy             wt_copy;
-        VkSubmitInfo             wt_si;
-        VkBufferMemoryBarrier    wt_bar;
-
-        memset(&wt_begin, 0, sizeof(wt_begin));
-        wt_begin.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
-        wt_begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-
-        r = vk_fn.BeginCommandBuffer(vk_cmd_buffer, &wt_begin);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: warp-table upload BeginCommandBuffer failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        memset(&wt_copy, 0, sizeof(wt_copy));
-        wt_copy.size = VK_WARP_TABLE_BYTES;
-
-        vk_fn.CmdCopyBuffer(vk_cmd_buffer,
-                            vk_warp_table_staging,
-                            vk_warp_table_buffer,
-                            1, &wt_copy);
-
-        /* TRANSFER_WRITE -> UNIFORM_READ for the UBO so
-         * the first frame's warp dispatch sees the data
-         * coherently.  Buffer barrier so the table-
-         * specific dependency is clear; alternative would
-         * be a global memory barrier. */
-        memset(&wt_bar, 0, sizeof(wt_bar));
-        wt_bar.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
-        wt_bar.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
-        wt_bar.dstAccessMask       = VK_ACCESS_UNIFORM_READ_BIT;
-        wt_bar.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        wt_bar.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        wt_bar.buffer              = vk_warp_table_buffer;
-        wt_bar.offset              = 0;
-        wt_bar.size                = VK_WARP_TABLE_BYTES;
-
-        vk_fn.CmdPipelineBarrier(vk_cmd_buffer,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                 0,
-                                 0, NULL,
-                                 1, &wt_bar,
-                                 0, NULL);
-
-        r = vk_fn.EndCommandBuffer(vk_cmd_buffer);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: warp-table upload EndCommandBuffer failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        memset(&wt_si, 0, sizeof(wt_si));
-        wt_si.sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        wt_si.commandBufferCount = 1;
-        wt_si.pCommandBuffers    = &vk_cmd_buffer;
-
-        r = vk_submit_locked(vk_queue, 1, &wt_si, VK_NULL_HANDLE);
-        if (r != VK_SUCCESS) {
-            if (log_cb)
-                log_cb(RETRO_LOG_ERROR,
-                       "rhi-vk: warp-table upload QueueSubmit failed (%d)\n",
-                       (int)r);
-            return false;
-        }
-
-        vk_queue_lock();
-        vk_fn.QueueWaitIdle(vk_queue);
-        vk_queue_unlock();
-
-        /* Staging buffer's job is done; free it.  Mapped
-         * memory is implicitly unmapped by FreeMemory. */
-        vk_fn.UnmapMemory(vk_device, vk_warp_table_staging_memory);
-        vk_fn.DestroyBuffer(vk_device, vk_warp_table_staging, NULL);
-        vk_fn.FreeMemory(vk_device, vk_warp_table_staging_memory, NULL);
-        vk_warp_table_staging         = VK_NULL_HANDLE;
-        vk_warp_table_staging_memory  = VK_NULL_HANDLE;
-    }
 
     /* Phase 5b-07a step 1: sky texture storage.  Stands up
      * two R8_UINT 128x128 storage images (front masked
@@ -6662,6 +6323,7 @@ backend_vk_destroy_resources(void)
 
     /* The SW renderer goes back to its own buffers before the
      * staging it drew into goes */
+    scr_skipupdate = false;
     if (vid_buffer)
         vid.buffer = vid.conbuffer = vid_buffer;
     if (zbuffer)
@@ -6864,16 +6526,6 @@ backend_vk_destroy_resources(void)
         if (vk_fn.DestroyShaderModule)
             vk_fn.DestroyShaderModule(vk_device, vk_warp_cs_module, NULL);
         vk_warp_cs_module = VK_NULL_HANDLE;
-    }
-    if (vk_warp_table_staging != VK_NULL_HANDLE) {
-        if (vk_fn.DestroyBuffer)
-            vk_fn.DestroyBuffer(vk_device, vk_warp_table_staging, NULL);
-        vk_warp_table_staging = VK_NULL_HANDLE;
-    }
-    if (vk_warp_table_staging_memory != VK_NULL_HANDLE) {
-        if (vk_fn.FreeMemory)
-            vk_fn.FreeMemory(vk_device, vk_warp_table_staging_memory, NULL);
-        vk_warp_table_staging_memory = VK_NULL_HANDLE;
     }
     if (vk_warp_table_buffer != VK_NULL_HANDLE) {
         if (vk_fn.DestroyBuffer)
@@ -7347,9 +6999,6 @@ backend_vk_destroy_resources(void)
         }
 
         /* Phase 5b-08 step 3b: upload fence teardown. */
-        if (vk_upload_fence != VK_NULL_HANDLE && vk_fn.DestroyFence)
-            vk_fn.DestroyFence(vk_device, vk_upload_fence, NULL);
-        vk_upload_fence = VK_NULL_HANDLE;
 
         /* DestroyCommandPool frees every buffer allocated
          * from it; no separate FreeCommandBuffers call
@@ -7615,7 +7264,7 @@ backend_vk_load_fn(void)
         LOAD_DEV(QueueWaitIdle);
         LOAD_DEV(CreateFence);
         LOAD_DEV(DestroyFence);
-        LOAD_DEV(WaitForFences);
+        LOAD_DEV(GetFenceStatus);
         LOAD_DEV(ResetFences);
         /* Phase 5b-08 step 3b: render-done semaphores. */
         LOAD_DEV(CreateSemaphore);
@@ -7839,7 +7488,7 @@ backend_vk_queue_2d_pic(int x, int y, const qpic_t *pic)
     struct overlay_draw *draw;
     int                  pw, ph;
 
-    if (!vk_resources_ready || !pic)
+    if (!vk_frame_live || !pic)
         return;
 
     pw = pic->width;
@@ -7999,7 +7648,7 @@ backend_vk_queue_2d_pic_scaled(int x, int y,
     int                  pw, ph;
     int                  dw, dh;
 
-    if (!vk_resources_ready || !pic)
+    if (!vk_frame_live || !pic)
         return;
     if (scale < 1)
         scale = 1;
@@ -8145,7 +7794,7 @@ backend_vk_queue_2d_pic_translate_scaled(int x, int y,
     static const qpic_t *held_pic;
     static byte          held_translation[256];
 
-    if (!vk_resources_ready || !pic || !translation)
+    if (!vk_frame_live || !pic || !translation)
         return;
     if (scale < 1)
         scale = 1;
@@ -8290,7 +7939,7 @@ backend_vk_queue_2d_fill(int x, int y, int w, int h, int c)
     unsigned             si;
     struct overlay_draw *draw;
 
-    if (!vk_resources_ready || w <= 0 || h <= 0)
+    if (!vk_frame_live || w <= 0 || h <= 0)
         return;
     if (c < 0 || c > 255)
         return;
@@ -8393,7 +8042,7 @@ backend_vk_queue_2d_fade_screen(void)
     unsigned             si;
     struct overlay_draw *draw;
 
-    if (!vk_resources_ready || width == 0 || height == 0)
+    if (!vk_frame_live || width == 0 || height == 0)
         return;
 
     slot_idx = OVERLAY_SLOT_MAX;
@@ -8523,7 +8172,7 @@ backend_vk_queue_2d_char(int x, int y, int num, int scale)
     int                  row, col;
     int                  w, h;
 
-    if (!vk_resources_ready || !draw_chars)
+    if (!vk_frame_live || !draw_chars)
         return;
     if (scale < 1)
         scale = 1;
@@ -8681,7 +8330,7 @@ backend_vk_queue_2d_console_background(int lines, const qpic_t *pic)
     int                  pw, ph;
     float                v0;
 
-    if (!vk_resources_ready || !pic || lines <= 0)
+    if (!vk_frame_live || !pic || lines <= 0)
         return;
 
     pw = pic->width;
@@ -8900,7 +8549,7 @@ backend_vk_dispatch_3d_particles_impl(struct particle_s *head)
     struct particle_s      *p;
     uint32_t                count;
 
-    if (!vk_resources_ready || !vk_particles_ptr[vk_active_slot])
+    if (!vk_frame_live || !vk_particles_ptr[vk_active_slot])
         return;
 
     dst   = (struct vk_gpu_particle *)vk_particles_ptr[vk_active_slot];
@@ -8981,7 +8630,7 @@ backend_vk_dispatch_3d_warp_screen_impl(void)
 #ifdef RHI_HAVE_VULKAN
     int phase;
 
-    if (!vk_resources_ready)
+    if (!vk_frame_live)
         return;
 
     /* TURB_SPEED == 20, TURB_CYCLE == 128.  phase wraps
@@ -9051,7 +8700,7 @@ backend_vk_dispatch_3d_sprite_impl(const rhi_sprite_vert_t *verts,
     int       bb_x_min, bb_y_min, bb_x_max, bb_y_max;
     size_t    tex_bytes;
 
-    if (!vk_resources_ready
+    if (!vk_frame_live
      || !vk_sprite_vertex_ptr[vk_active_slot]
      || !vk_sprite_texture_ptr[vk_active_slot])
         return;
@@ -9294,7 +8943,7 @@ backend_vk_dispatch_3d_alias_impl(const rhi_alias_vert_t *verts,
     int       all_min_x, all_min_y, all_max_x, all_max_y;
     size_t    skin_bytes;
 
-    if (!vk_resources_ready
+    if (!vk_frame_live
      || !vk_alias_vertex_ptr[vk_active_slot]
      || !vk_alias_triangle_ptr[vk_active_slot]
      || !vk_alias_skin_ptr[vk_active_slot]
@@ -9429,57 +9078,31 @@ static void
 backend_vk_begin_frame(void)
 {
 #ifdef RHI_HAVE_VULKAN
-    /* Phase 5b-08 step 1: rotate to the next ring slot.
-     * vk_active_slot advances (mod ring depth), and
-     * vk_cmd_buffer is reassigned to that slot's CB so
-     * record_frame + every one-shot recording path
-     * unconditionally targets the active slot's command
-     * buffer.
-     *
-     * Wait+reset on the slot's fence is the per-slot sync:
-     * the fence was signaled when the previous use of
-     * this slot completed on the GPU.  In THIS commit
-     * QueueWaitIdle in end_frame has already drained
-     * everything, so the wait is instant on the second
-     * frame and beyond.  Step 3 removes the QueueWaitIdle
-     * and makes this wait the actual cross-frame sync.
-     *
-     * The fences are created SIGNALED so the very first
-     * begin_frame after create_resources doesn't deadlock
-     * waiting on a never-submitted-into slot.
-     *
-     * Gated on vk_resources_ready -- if the backend's
-     * resources aren't up (e.g. very first begin_frame
-     * before create_resources has run, which the existing
-     * code already supports), skip the rotation entirely.
-     * That same code path will also skip end_frame, so the
-     * ring stays consistent. */
+    /* The frame takes the next slot of the ring if the GPU is done with
+     * what that slot last held, and is skipped if it is not: nothing is
+     * drawn or recorded, the frontend is handed the last frame again and
+     * the game carries on.  Nothing here waits for the GPU.  The fences
+     * are created signaled and reset only right before the submit that
+     * signals them, so a slot never submitted into reads as free. */
+    scr_skipupdate = false;
     if (vk_resources_ready) {
-        vk_active_slot = (vk_active_slot + 1) % VK_FRAME_RING_DEPTH;
-        /* Cross-frame backpressure wait.  After 3b removed
-         * end_frame's QueueWaitIdle, this fence wait is the
-         * only host-side sync the pipeline does.  In a
-         * properly pipelined N=2 ring with CPU outrunning
-         * GPU, this returns instantly because the slot's
-         * prior submission completed two frames ago; if GPU
-         * outruns CPU, this is where CPU yields.  Logged as
-         * "bw" so a regression to the pre-3b 3.71 ms cost is
-         * immediately visible. */
-        vk_fn.WaitForFences(vk_device, 1,
-                            &vk_frame_ctx[vk_active_slot].done_fence,
-                            VK_TRUE, UINT64_MAX);
-        /* Reset only right before the submit that signals it
-         * (end_frame): a frame that never submits leaves the
-         * fence signaled, so the next rotation onto this slot
-         * cannot wait forever on it. */
-        vk_cmd_buffer = vk_frame_ctx[vk_active_slot].cmd_buffer;
+        unsigned next = (vk_active_slot + 1) % VK_FRAME_RING_DEPTH;
 
-        /* The slot's uploads went out with its last frame, done
-         * now; one left open (a frame that never reached
-         * end_frame) is closed and dropped */
-        if (vk_upload_open)
-            vk_fn.EndCommandBuffer(vk_frame_ctx[vk_active_slot].upload_cb);
-        vk_upload_open           = false;
+        vk_upload_open = false;
+        if (vk_fn.GetFenceStatus(vk_device, vk_frame_ctx[next].done_fence)
+                != VK_SUCCESS) {
+            /* The SW renderer is kept off the staging the GPU may still
+             * be reading */
+            vk_in_frame    = false;
+            scr_skipupdate = true;
+            if (vid_buffer)
+                vid.buffer = vid.conbuffer = vid_buffer;
+            if (zbuffer)
+                D_SetZBuffer(zbuffer);
+            return;
+        }
+        vk_active_slot           = next;
+        vk_cmd_buffer            = vk_frame_ctx[next].cmd_buffer;
         vk_overlay_upload_offset = 0;
         vk_in_frame              = true;
 
@@ -10966,9 +10589,13 @@ backend_vk_end_frame(void)
     VkResult        r;
 
     /* Uploads made from here on are no part of a frame */
-    vk_in_frame = false;
-    if (!vk_iface || !vk_resources_ready)
+    /* A frame without a slot leaves did_flip alone: the last frame is
+     * shown again */
+    if (!vk_iface || !vk_frame_live) {
+        vk_in_frame = false;
         return;
+    }
+    vk_in_frame = false;
 
     /* The frame's overlay uploads go out ahead of it, in the
      * same submit (or alone, below, when there is no frame) */
@@ -11254,7 +10881,7 @@ backend_vk_dispatch_3d_sky_span(int u, int v, int count)
 #ifdef RHI_HAVE_VULKAN
     struct vk_sky_collected_span *entry;
 
-    if (!vk_resources_ready || count <= 0)
+    if (!vk_frame_live || count <= 0)
         return;
     if (vk_sky_collected_count >= VK_SKY_MAX_SPANS)
         return;
@@ -11328,7 +10955,7 @@ backend_vk_dispatch_3d_turb_surface(const void *spans_head,
     uint32_t *row_entries;
     uint32_t *span_entries;
 
-    if (!vk_resources_ready || !spans_head || !grad || !texture)
+    if (!vk_frame_live || !spans_head || !grad || !texture)
         return;
     if (vk_turb_surface_count >= VK_TURB_MAX_SURFACES)
         return;

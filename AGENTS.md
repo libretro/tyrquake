@@ -33,6 +33,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   for the GPU to go idle, no fences waited on. A frame's resources are
   released through the renderer's own frame slots once that slot's
   fence has signalled; a slot still busy means the frame is skipped.
+  `tools/headless.c` fails any run in which the core waits for the GPU
+  inside `retro_run`, and `HL_BUSY_FENCE=N` checks the skipped frame.
 - **The frontend's sync index is not a frame counter.** With threaded
   video it is the video thread's frame, not the core's: a renderer
   keeps its own ring and fences, and takes `lock_queue` for every

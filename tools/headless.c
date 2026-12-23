@@ -32,6 +32,13 @@
  *   HL_STUCK_SYNC=1 headless tyrquake_libretro.so id1/pak0.pak \
  *      --frames 300 --vulkan --validate --opt tyrquake_renderer=vulkan
  *
+ * The core is handed its Vulkan entry points through the frontend, which
+ * counts every wait for the GPU (vkWaitForFences, vkQueueWaitIdle,
+ * vkDeviceWaitIdle) made inside retro_run and fails the run on one.
+ * HL_BUSY_FENCE=N has vkGetFenceStatus answer "not ready" for three
+ * frames in every N, as a GPU that has fallen behind would: the core is
+ * to skip those frames and carry on.
+ *
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
  * touches each frame's depth and motion vectors a frame late.  A
@@ -295,6 +302,60 @@ static void vk_lock_queue(void *h) { (void)h; }
 static void vk_unlock_queue(void *h) { (void)h; }
 static void vk_set_signal_semaphore(void *h, VkSemaphore s) { (void)h; (void)s; }
 
+/* Waits for the GPU the core makes during play, and a GPU that is busy. */
+static int      in_run;
+static unsigned waits_in_run;
+static unsigned busy_answers;
+static int      frame_no_for_fence;
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_WaitForFences(VkDevice d, uint32_t n,
+      const VkFence *f, VkBool32 all, uint64_t t)
+{
+   if (in_run)
+      waits_in_run++;
+   return vkWaitForFences(d, n, f, all, t);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_QueueWaitIdle(VkQueue q)
+{
+   if (in_run)
+      waits_in_run++;
+   return vkQueueWaitIdle(q);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_DeviceWaitIdle(VkDevice d)
+{
+   if (in_run)
+      waits_in_run++;
+   return vkDeviceWaitIdle(d);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_GetFenceStatus(VkDevice d, VkFence f)
+{
+   const char *e = getenv("HL_BUSY_FENCE");
+   int         n = e ? atoi(e) : 0;
+   if (in_run && n > 3 && frame_no_for_fence % n < 3)
+   {
+      busy_answers++;
+      return VK_NOT_READY;
+   }
+   return vkGetFenceStatus(d, f);
+}
+
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hl_GetDeviceProcAddr(VkDevice d,
+      const char *name)
+{
+   if (!strcmp(name, "vkWaitForFences"))
+      return (PFN_vkVoidFunction)hl_WaitForFences;
+   if (!strcmp(name, "vkQueueWaitIdle"))
+      return (PFN_vkVoidFunction)hl_QueueWaitIdle;
+   if (!strcmp(name, "vkDeviceWaitIdle"))
+      return (PFN_vkVoidFunction)hl_DeviceWaitIdle;
+   if (!strcmp(name, "vkGetFenceStatus"))
+      return (PFN_vkVoidFunction)hl_GetFenceStatus;
+   return vkGetDeviceProcAddr(d, name);
+}
+
 static int vk_setup(int validation)
 {
    VkApplicationInfo app;
@@ -376,7 +437,7 @@ static int vk_setup(int validation)
    vk_if.instance = vk_inst;
    vk_if.gpu = vk_gpu;
    vk_if.device = vk_dev;
-   vk_if.get_device_proc_addr = vkGetDeviceProcAddr;
+   vk_if.get_device_proc_addr = hl_GetDeviceProcAddr;
    vk_if.get_instance_proc_addr = vkGetInstanceProcAddr;
    vk_if.queue = vk_q;
    vk_if.queue_index = vk_qfam;
@@ -943,7 +1004,12 @@ int main(int argc, char **argv)
    if (hw_active && hw.context_reset)
       hw.context_reset();
    for (frame_no = 0; frame_no < frames; frame_no++)
+   {
+      frame_no_for_fence = frame_no;
+      in_run = 1;
       core.run();
+      in_run = 0;
+   }
    resolution_option_at_end = resolution_option_visible;	/* (unloading shows it again) */
    if (wav_file)
    {
@@ -1002,6 +1068,17 @@ int main(int argc, char **argv)
       {
          fprintf(stderr, "expected the %s backend, it did not come up\n", expect_backend);
          return 4;
+      }
+      if (waits_in_run)
+      {
+         fprintf(stderr, "the core waited for the GPU %u times during play\n",
+               waits_in_run);
+         return 9;
+      }
+      if (getenv("HL_BUSY_FENCE") && !busy_answers)
+      {
+         fprintf(stderr, "the core never asked whether the GPU was done\n");
+         return 9;
       }
       if (up_w && (up_bad || !up_calls))
       {

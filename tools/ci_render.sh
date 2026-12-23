@@ -60,6 +60,12 @@ run "vulkan rasteriser, synchronization validation" "${SYNCVAL} HL_UPSCALE_TOGGL
     ${VK} ${UP} --expect "vulkan rasteriser"
 run "vulkan compute"                    "" --vulkan --validate \
     --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+# A GPU that has fallen behind: the frame is skipped, never waited for.
+# (Every Vulkan case also fails on any wait for the GPU inside retro_run.)
+run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
+    --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
+    ${VK} ${UP} --expect "vulkan rasteriser"
 run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=opengl \
     --expect opengl
 run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
