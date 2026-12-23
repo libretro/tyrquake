@@ -168,6 +168,53 @@ sndk_resample(const unsigned char *src, int width, int count, int after,
 
 #endif /* SNDK_LOADER */
 
+#if defined(SND_SMALL_HEAP)
+/* What sndk_resample would have put at out[start] to out[start + n - 1]
+ * of its `length` samples, to the bit, and nothing past them.  `both`
+ * is how many of the samples have both their neighbours in the file. */
+static void
+sndk_window(const unsigned char *src, int width, int count, int after,
+	    uint64_t step, int both, int length, int start, short *out, int n)
+{
+    uint64_t pos = (uint64_t)(unsigned)start * step;
+    int i = 0, live = length - start, whole;
+
+    if (live > n)
+	live = n;
+    whole = both - start;
+    if (whole > live)
+	whole = live;
+    if (width == 2) {
+	for (; i < whole; i++, pos += step) {
+	    const size_t k = (size_t)(pos >> 32);
+	    const int f = (int)(((uint32_t)pos) >> 17);
+	    const int a = SNDK_SRC16(src, k), b = SNDK_SRC16(src, k + 1);
+	    out[i] = (short)(a + (((b - a) * f) >> 15));
+	}
+    } else {
+	for (; i < whole; i++, pos += step) {
+	    const size_t k = (size_t)(pos >> 32);
+	    const int f = (int)(((uint32_t)pos) >> 17);
+	    const int a = src[k], b = src[k + 1];
+	    out[i] = (short)((a - 128) * 256 + (((b - a) * f) >> 7));
+	}
+    }
+    for (; i < live; i++, pos += step) {
+	const uint32_t k = (uint32_t)(pos >> 32);
+	const int f = (int)(((uint32_t)pos) >> 17);
+	int a;
+	if (k >= (uint32_t)count) {
+	    out[i] = (short)after;
+	    continue;
+	}
+	a = width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
+	out[i] = (short)(a + (((after - a) * f) >> 15));
+    }
+    for (; i < n; i++)
+	out[i] = 0;
+}
+#endif /* SND_SMALL_HEAP */
+
 #if defined(SNDK_MIXER)
 /* ------------------------------------------------------------------ */
 /* Mixing: a voice into the bus                                         */

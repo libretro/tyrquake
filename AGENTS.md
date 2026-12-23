@@ -110,6 +110,13 @@ The draw path is everything `retro_run` reaches while a level plays.
   level is, not while it plays. Do not resample in the mixing loop: at a
   rate that is not a whole multiple of the file's it costs several times
   the mix itself.
+- **Small heaps are the exception, and only they.** At the output rate
+  a level's sounds are eight times their files; GameCube's heap is
+  8 MB. Under `SND_SMALL_HEAP` (`common/sound.h`: GameCube, Wii, Xbox)
+  the cache has the files' samples and a voice's part of a frame is
+  made into one fixed window (`sndk_window`) before the same mix loop.
+  It must give the samples the others give, to the bit (`ci_render.sh`
+  with `CORE_SMALLHEAP`), and no other platform pays for it.
 - **Touch little.** A voice that is not heard is not visited
   (`channel_t.seen`); `S_Render` goes through `snd_heard` only; a static
   sound out of range is passed by on `snd_cull`. A voice's samples are

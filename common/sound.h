@@ -49,10 +49,23 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define DEFAULT_SOUND_PACKET_VOLUME 255
 #define DEFAULT_SOUND_PACKET_ATTENUATION 1.0
 
+/* Machines whose heap a level's sounds would fill at the output rate
+ * (eight times their files' size at 44100 Hz) keep them as their files
+ * have them, and the mixer makes each voice's part of a frame from that. */
+#if defined(HW_DOL) || (defined(HW_RVL) && !defined(WIIU)) || defined(_XBOX1)
+#define SND_SMALL_HEAP
+#endif
+
 typedef struct sfx_s {
     char name[MAX_QPATH];
     cache_user_t cache;	/* its samples: 16 bit, one channel, at snd_speed,
 			 * and SND_CACHE_PAD more that are nothing */
+#ifdef SND_SMALL_HEAP
+    /* (the cache has the file's samples instead, and these say how the
+     * ones above are made from them: see sndk_window) */
+    uint64_t step;
+    int count, width, after, both;
+#endif
     int length;		/* in samples */
     int loopstart;	/* in samples, -1 for a sound that plays once */
     int peak;		/* the largest magnitude among them */

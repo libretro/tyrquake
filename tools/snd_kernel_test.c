@@ -20,6 +20,7 @@
 
 #define SNDK_LOADER
 #define SNDK_MIXER
+#define SND_SMALL_HEAP
 #include "snd_kernel.h"
 
 static uint32_t rng_state = 12345;
@@ -294,6 +295,31 @@ static void check_resample(void)
          /* (the peak is the file's own, which the output cannot pass) */
          if (p1 < p2 || p1 > 32768)
             fail("resample peak", p1, p2);
+         /* Made a piece at a time from the file, as a small heap's
+          * mixer has them, they are the same, and nothing past them. */
+         {
+            int both = 0, at = 0;
+            if (count >= 2)
+            {
+               const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
+               both = fit < (uint64_t)n ? (int)fit : n;
+            }
+            memset(o2, 0x55, sizeof(o2));
+            while (at < n)
+            {
+               const int piece = 1 + (int)(rng() % 700);
+               sndk_window(src, w, count, after, step, both, n, at, o2 + at, piece);
+               at += piece;
+            }
+            if (memcmp(o1, o2, (size_t)n * sizeof(short)))
+               fail("window", n, r[0]);
+            for (i = n; i < at; i++)
+               if (o2[i])
+               {
+                  fail("window, past the end", n, i);
+                  break;
+               }
+         }
       }
 }
 

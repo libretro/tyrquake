@@ -35,6 +35,13 @@ jobs:
           make clean
           find . -name '*.o' -delete
 
+      - name: Build with the small heaps' sound
+        run: |
+          make -j"$(nproc)" CC="cc -DSND_SMALL_HEAP"
+          cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_smallheap.so"
+          make clean
+          find . -name '*.o' -delete
+
       - name: Build
         run: make -j"$(nproc)"
 
@@ -56,7 +63,7 @@ jobs:
           test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
 
       - name: Renderers
-        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
 
   windows-mingw:
     runs-on: ubuntu-24.04

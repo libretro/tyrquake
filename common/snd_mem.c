@@ -96,8 +96,13 @@ S_LoadSound(sfx_t *s)
     else if (n > (1 << 28))
 	n = 1 << 28;
 
+#ifdef SND_SMALL_HEAP
+    /* The file's samples as they are; the mixer has the rest to do. */
+    out = (short *)Cache_Alloc(&s->cache, count * info->width);
+#else
     /* (with room past the end for the mixer's loops to run into) */
     out = (short *)Cache_Alloc(&s->cache, (n + SND_CACHE_PAD) * (int)sizeof(short));
+#endif
     if (!out) {
 	if (mark >= 0)
 	    Hunk_FreeToLowMark(mark);
@@ -109,8 +114,33 @@ S_LoadSound(sfx_t *s)
 	after = SNDK_SRC16(data, loop >= 0 ? loop : count - 1);
     else
 	after = SNDK_SRC8(data, loop >= 0 ? loop : count - 1);
+#ifdef SND_SMALL_HEAP
+    {
+	int i, peak = after < 0 ? -after : after;
+	for (i = 0; i < count; i++) {
+	    int v = info->width == 2 ? SNDK_SRC16(data, i) : SNDK_SRC8(data, i);
+	    if (v < 0)
+		v = -v;
+	    if (v > peak)
+		peak = v;
+	}
+	memcpy(out, data, (size_t)count * info->width);
+	s->peak  = peak;
+	s->step  = step;
+	s->count = count;
+	s->width = info->width;
+	s->after = after;
+	/* (as sndk_resample counts them) */
+	s->both  = 0;
+	if (count >= 2 && step) {
+	    const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
+	    s->both = fit < (uint64_t)n ? (int)fit : n;
+	}
+    }
+#else
     s->peak   = sndk_resample(data, info->width, count, after, out, n, step);
     memset(out + n, 0, SND_CACHE_PAD * sizeof(short));
+#endif
     s->length = n;
     s->loopstart = -1;
     if (loop >= 0) {

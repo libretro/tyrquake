@@ -869,6 +869,32 @@ S_BusStep(int *l, int *r, int n, int sl, int sr)
     return m * SNDK_UNITY;
 }
 
+#ifdef SND_SMALL_HEAP
+/* A voice's samples for the frame, made from its file's (which is what
+ * `pcm` is here) where the others have them made already. */
+static short snd_win[SND_BUS_FRAMES + SND_BUS_SLACK + SND_CACHE_PAD];
+
+static const short *
+S_Window(const sfx_t *s, const short *pcm, int at, int n)
+{
+    sndk_window((const unsigned char *)pcm, s->width, s->count, s->after,
+		s->step, s->both, s->length, at, snd_win, n + SND_CACHE_PAD);
+    return snd_win;
+}
+
+static int
+S_Sample(const sfx_t *s, const short *pcm, int at)
+{
+    short v;
+    sndk_window((const unsigned char *)pcm, s->width, s->count, s->after,
+		s->step, s->both, s->length, at, &v, 1);
+    return v;
+}
+#else
+#define S_Window(s, pcm, at, n) ((pcm) + (at))
+#define S_Sample(s, pcm, at)    ((pcm)[at])
+#endif
+
 /* Mixes `frames` frames of a voice into the bus, its gains going from
  * where they are to (gl, gr).  False when its sound ended on the way. */
 static qboolean
@@ -884,7 +910,7 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
 	ch->gain_l = gl;
 	ch->gain_r = gr;
 	ch->fresh  = false;
-	v = pcm[ch->pos];
+	v = S_Sample(s, pcm, ch->pos);
 	if (v)
 	    *bound += (float)S_BusStep(l, r, frames, -v * gl, -v * gr);
     }
@@ -912,11 +938,11 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
 	 * too, and what is added there is never read) */
 	m = n == frames ? SNDK_ROUND(n) : n;
 	if (ramp) {
-	    sndk_mac_ramp(pcm + ch->pos, m, l, r, al, ar, dl, dr);
+	    sndk_mac_ramp(S_Window(s, pcm, ch->pos, m), m, l, r, al, ar, dl, dr);
 	    al += dl * (n / SNDK_RAMP);
 	    ar += dr * (n / SNDK_RAMP);
 	} else
-	    sndk_mac(pcm + ch->pos, m, l, r, gl, gr);
+	    sndk_mac(S_Window(s, pcm, ch->pos, m), m, l, r, gl, gr);
 	ch->pos += n;
 	l       += n;
 	r       += n;
@@ -924,7 +950,7 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
 	if (ch->pos >= s->length) {
 	    if (s->loopstart < 0) {
 		/* Over: the value it stopped on dies away from here. */
-		v = pcm[s->length - 1];
+		v = S_Sample(s, pcm, s->length - 1);
 		if (ramp)
 		    S_BusStep(l, r, frames, v * (al >> 16), v * (ar >> 16));
 		else
@@ -934,12 +960,12 @@ S_MixChannel(channel_t *ch, const sfx_t *s, const short *pcm, int *l, int *r,
 	    }
 	    ch->pos = s->loopstart;
 	    if (!frames) {
-		v = pcm[s->length - 1];
+		v = S_Sample(s, pcm, s->length - 1);
 		goto done;
 	    }
 	}
     }
-    v = pcm[ch->pos - 1];
+    v = S_Sample(s, pcm, ch->pos - 1);
 done:
     ch->gain_l = gl;
     ch->gain_r = gr;
@@ -1343,6 +1369,7 @@ S_Render(short *out16, int frames, qboolean silent)
 	    if (channels[i].sfx)
 		snd_heard[snd_heard_count++] = (unsigned short)i;
     }
+#ifndef SND_SMALL_HEAP
     /* Their samples are asked for before the first is mixed (see
      * SNDK_FETCH). */
     for (i = 0; i < snd_heard_count; i++) {
@@ -1356,6 +1383,7 @@ S_Render(short *out16, int frames, qboolean silent)
 		SNDK_FETCH(p + k);
 	}
     }
+#endif
     for (i = 0; i < snd_heard_count; i++)
 	S_Voice(&channels[snd_heard[i]], snd_heard[i], bl, br, frames, vol, &bound);
     snd_heard_valid = false;

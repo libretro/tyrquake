@@ -4,6 +4,8 @@
 #
 #   sh tools/ci_render.sh <core> <dir holding id1/pak0.pak>
 #
+# CORE_SMALLHEAP=<core built with -DSND_SMALL_HEAP> has its sound compared
+# with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0> runs the link cable
 # over that one as well.
 #
@@ -121,6 +123,25 @@ CFG='playdemo demo1\n'
 CFG='volume 0.2\nplaydemo demo3\n'
 run "sound, no steps in the effects"    "" --frames 1500 --float-audio --expect-smooth
 CFG='playdemo demo1\n'
+
+# A core built for a small heap (-DSND_SMALL_HEAP) keeps its sounds as
+# their files have them; what it plays is what the others play.
+if [ -n "${CORE_SMALLHEAP:-}" ]; then
+    for mode in "" "--float-audio"; do
+        rm -f "${OUT}/a.wav" "${OUT}/b.wav"
+        run "sound, small heap ${mode:-16 bit}, the reference" "" --frames 900 ${mode} \
+            --expect-audio --wav "${OUT}/a.wav"
+        rm -rf "${OUT}/save"
+        if env "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" --quiet \
+               --save "${OUT}/save" --frames 900 ${mode} --wav "${OUT}/b.wav" \
+               > "${OUT}/log" 2>&1 && cmp -s "${OUT}/a.wav" "${OUT}/b.wav"; then
+            echo "ok    sound, small heap ${mode:-16 bit}, the same samples"
+        else
+            echo "FAIL  sound, small heap ${mode:-16 bit}, the same samples"
+            fail=1
+        fi
+    done
+fi
 
 kernel_test() {
     label="$1"; shift
