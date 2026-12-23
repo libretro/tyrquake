@@ -478,16 +478,9 @@ const leafbits_t *Mod_LeafPVS(const model_t *model, const mleaf_t *leaf);
 const leafbits_t *Mod_FatPVS(const model_t *model, const vec3_t point);
 const leafbits_t *Mod_FatPVSThroughLiquid(const model_t *model, const vec3_t point);
 
-#ifdef _WIN32
-static INLINE int __ERRORLONGSIZE(void)
-{
-   fprintf(stderr, "Error occurred.\n");
-   return 0;
-}
-#else
-int __ERRORLONGSIZE(void); /* to generate an error at link time */
-#endif
-#define QBYTESHIFT(x) ((x) == 8 ? 6 : ((x) == 4 ? 5 : __ERRORLONGSIZE() ))
+/* A leaf block is 32 or 64 bits wide: anything else does not compile */
+typedef char leafblock_size_check[(sizeof(leafblock_t) == 4 || sizeof(leafblock_t) == 8) ? 1 : -1];
+#define QBYTESHIFT(x) ((x) == 8 ? 6 : 5)
 #define LEAFSHIFT QBYTESHIFT(sizeof(leafblock_t))
 #define LEAFMASK  ((sizeof(leafblock_t) << 3) - 1UL)
 

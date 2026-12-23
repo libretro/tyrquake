@@ -73,6 +73,26 @@ run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
     --expect opengl
 
 
+# A light that flickers (e1m1, style 10), filmed from one place by the
+# software renderer and by the rasteriser: the lightmaps must be rebuilt
+# on the same frames in both.
+W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
+CFG="map e1m1\n${W10}${W10}${W10}${W10}${W10}${W10}god\nnoclip\nnotarget\nsetpos 480 256 118 90 0 0\n"
+LIT=$(i=90; while [ $i -le 150 ]; do printf '%s,' $i; i=$((i+2)); done)
+rm -f "${OUT}"/lit_sw_*.ppm "${OUT}"/lit_vk_*.ppm
+run "flickering light, software"        "" --out "${OUT}/lit_sw" \
+    --dump "${LIT%,}" --frames 152 --expect software
+run "flickering light, vulkan rasteriser" "" ${VK} --out "${OUT}/lit_vk" \
+    --dump "${LIT%,}" --frames 152 --expect "vulkan rasteriser"
+if python3 tools/lit_compare.py "${OUT}/lit_sw" "${OUT}/lit_vk" > "${OUT}/log" 2>&1; then
+    echo "ok    flickering light, the same frames lit in both"
+else
+    echo "FAIL  flickering light, the same frames lit in both"
+    cat "${OUT}/log"
+    fail=1
+fi
+CFG='playdemo demo1\n'
+
 # Sound.  A battle's worth of effects must come out audible and under
 # full scale, through both callbacks; and the mixer's vector loops must
 # agree with its plain one.
