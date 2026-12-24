@@ -43,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* forward declarations */
 RFILE* rfopen(const char *path, const char *mode);
 int rfscanf(RFILE * stream, const char * format, ...);
+char *rfgets(char *buffer, int maxCount, RFILE* stream);
 int rfclose(RFILE* stream);
 
 extern void D_SetupFrame(void);
@@ -531,7 +532,9 @@ static void M_ScanSaves(void)
       if (!f)
          continue;
       rfscanf(f, "%i\n", &version);
-      rfscanf(f, "%79s\n", comment);
+      if (!rfgets(comment, sizeof(comment), f))
+         comment[0] = '\0';
+      comment[strcspn(comment, "\r\n")] = '\0';
       /* memcpy with explicit length avoids both -Wstringop-truncation
        * (which fires on strncpy(..., sizeof(dst)-1) as a known-truncate
        * idiom) and the missing-NUL footgun strncpy has when the source

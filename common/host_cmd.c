@@ -41,6 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* forward declarations */
 RFILE* rfopen(const char *path, const char *mode);
 int rfscanf(RFILE * stream, const char * format, ...);
+char *rfgets(char *buffer, int maxCount, RFILE* stream);
 int rfeof(RFILE* stream);
 int rfgetc(RFILE* stream);
 int rfclose(RFILE* stream);
@@ -504,8 +505,9 @@ static void Host_SavegameComment(char *text)
          cl.stats[STAT_TOTALMONSTERS]);
    memcpy(text + 22, kills, strlen(kills));
 
-   /* Sanitize: comment is written as "%s\n" by the writer,
-    * so any embedded newline (or other control char) breaks
+   /* Sanitize: comment is written as "%s\n" by the writer and
+    * read back as one word, so a space ends it too soon and
+    * any embedded newline (or other control char) breaks
     * the line-per-field savegame format and could be read
     * back as the next field.  Replace anything outside
     * printable ASCII with '_' -- defends against a
@@ -515,7 +517,7 @@ static void Host_SavegameComment(char *text)
     * BSPs are user-installed and may not be trusted. */
    for (i = 0; i < SAVEGAME_COMMENT_LENGTH; i++) {
       unsigned char c = (unsigned char)text[i];
-      if (c < 0x20 || c == 0x7f)
+      if (c <= 0x20 || c == 0x7f)
          text[i] = '_';
    }
 
@@ -695,7 +697,8 @@ void Host_Loadgame_f(void)
    /* Bound the %s reads.  Without a width modifier, scanf
     * reads until whitespace with no limit -- a corrupt or
     * hostile savegame can overflow the destination buffer. */
-   rfscanf(f, "%32767s\n", str);
+   /* (the whole line: some versions wrote the comment with its spaces) */
+   rfgets(str, 32768, f);
    for (i = 0; i < NUM_SPAWN_PARMS; i++)
       rfscanf(f, "%f\n", &spawn_parms[i]);
 
