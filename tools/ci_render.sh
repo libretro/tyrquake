@@ -11,8 +11,8 @@
 #   make CC="powerpc-linux-gnu-gcc -DMSB_FIRST -D__ppc__ -DHW_DOL -DHUNK_TEST_MB=8">
 # is run under qemu-ppc-static (BE_RUN to change that) and its picture
 # and sound compared with the core's.
-# CORE_NOSOCK=<core built with HAVE_NETWORKING=0> runs the link cable
-# over that one as well.
+# CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300">
+# runs the link cable and save states over that one as well.
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
 # and a software OpenGL driver (llvmpipe).  The sound checks and the link
@@ -303,6 +303,125 @@ for name in maps/e1m1.bsp progs/player.mdl progs/s_explod.spr progs.dat gfx.wad 
     fi
 done
 rm -rf "${OUT}/damaged"
+
+# Save states.  Run-ahead saves, runs on and loads after every frame, and
+# what is seen and heard has to be what a plain run shows: through a
+# fight, and through level changes, a saved game, demos and the console.
+same_hashes() {
+    python3 - "$@" <<'EOF'
+import sys
+first = int(sys.argv[3]) if len(sys.argv) > 3 else 0
+a = dict(l.split() for l in open(sys.argv[1]))
+b = dict(l.split() for l in open(sys.argv[2]))
+seen = [k for k in b if int(k) >= first]
+bad = [k for k in seen if a.get(k) != b[k]]
+print("%d frames, %d differ: %s" % (len(seen), len(bad), bad[:8]))
+sys.exit(1 if bad or len(seen) < 30 else 0)
+EOF
+}
+state_run() {
+    out="$1"; shift
+    rm -rf "${OUT}/save"
+    printf '%b' "${CFG}" > "${DATA}/id1/autoexec.cfg"
+    "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet --save "${OUT}/save" \
+        --hashes "${OUT}/${out}.hash" --wav "${OUT}/${out}.wav" "$@"
+}
+state_ok() {
+    if [ "$1" -eq 0 ]; then
+        echo "ok    save states, $2"
+    else
+        echo "FAIL  save states, $2"
+        tail -n 12 "${OUT}/log"
+        fail=1
+    fi
+}
+W50=$(i=0; while [ $i -lt 50 ]; do printf 'wait\\n'; i=$((i+1)); done)
+FIGHT="r_persistgibs 1\nskill 3\nmap e1m3\ngod\nimpulse 9\n${W50}impulse 7\n+attack\n+left\n"
+LEVELS="map e1m1\n${W50}changelevel e1m2\n${W50}save st1\n${W50}map e1m3\n${W50}load st1\n${W50}playdemo demo2\n${W50}menu_options\n${W50}disconnect\n${W50}"
+for what in fight levels vulkan opengl; do
+    ahead=2; frames=300; more="--hold 4:100:300 --hold 0:150:160"; CFG="${FIGHT}"
+    case ${what} in
+        levels) CFG="${LEVELS}"; frames=420; ahead=1; more="" ;;
+        vulkan) more="${VK}"; frames=150 ;;
+        opengl) more="--glcore --opt tyrquake_renderer=opengl"; frames=150 ;;
+    esac
+    { state_run plain --frames $((frames + ahead)) ${more} \
+      && state_run ahead --frames ${frames} --run-ahead ${ahead} --state-check 7 ${more} \
+      && same_hashes "${OUT}/plain.hash" "${OUT}/ahead.hash" \
+      && python3 -c "
+import sys
+a, b = (open(p, 'rb').read()[44:] for p in sys.argv[1:])
+sys.exit(0 if len(b) > 100000 and a[:len(b)] == b else 'the sound differs')
+" "${OUT}/plain.wav" "${OUT}/ahead.wav"; } > "${OUT}/log" 2>&1
+    state_ok $? "run-ahead, ${what}"
+done
+# (CORE_NOSOCK is built with room for so little that the level's state has
+# to be packed)
+if [ -n "${CORE_NOSOCK:-}" ]; then
+    CFG="${FIGHT}"
+    keep="${CORE}"; CORE="${CORE_NOSOCK}"
+    { state_run plain --frames 202 && state_run ahead --frames 200 --run-ahead 2 \
+      && same_hashes "${OUT}/plain.hash" "${OUT}/ahead.hash"; } > "${OUT}/log" 2>&1
+    state_ok $? "run-ahead, in little room"
+    CORE="${keep}"
+fi
+# A state loaded by a core that has only just started, or is playing
+# something else: the game goes on from it as it did.
+for from in fight demo; do
+    CFG="${FIGHT}"; [ ${from} = demo ] && CFG='playdemo demo1\n'
+    state_run plain --frames 260 --save-state "200:${OUT}/state_${from}" > "${OUT}/log" 2>&1
+    for into in 'disconnect' 'map e1m1' 'playdemo demo3'; do
+        CFG="${into}\n"
+        { state_run other --frames 118 --load-state "60:${OUT}/state_${from}" \
+          && same_hashes "${OUT}/plain.hash" "${OUT}/other.hash" 201; } > "${OUT}/log" 2>&1
+        state_ok $? "${from}, loaded over: ${into}"
+    done
+done
+# Damaged ones are refused, or loaded and survived.
+for from in fight demo; do
+    rm -f "${OUT}/dmg_"*
+    CFG='map e1m3\n'
+    { python3 tools/damaged_states.py "${OUT}/state_${from}" 200 "${OUT}/dmg_" \
+      && state_run dmg --frames 1250 --load-each "30:${OUT}/dmg_:200:6"; } > "${OUT}/log" 2>&1
+    state_ok $? "damaged, ${from}"
+done
+rm -f "${OUT}/dmg_"*
+# From one machine to another: a state of the other byte order's core is
+# loaded by this one, and the other way round.
+if [ -n "${CORE_BIGENDIAN:-}" ]; then
+    CFG='map e1m1\n'
+    state_run plain --frames 260 --save-state "200:${OUT}/state_le" \
+        --dump 250 --out "${OUT}/st_le" > "${OUT}/log" 2>&1
+    st_be() {
+        rm -rf "${OUT}/save"
+        ${BE_RUN} "${OUT}/headless_be" "${CORE_BIGENDIAN}" "${DATA}/id1/pak0.pak" \
+            --quiet --save "${OUT}/save" "$@"
+    }
+    printf '%b' 'map e1m2\n' > "${DATA}/id1/autoexec.cfg"
+    { st_be --frames 80 --load-state "20:${OUT}/state_le" --save-state "40:${OUT}/state_be" \
+          --dump 250 --out "${OUT}/st_be" \
+      && python3 tools/be_compare.py frame "${OUT}/st_be_00250.ppm" "${OUT}/st_le_00250.ppm"; } \
+        > "${OUT}/log" 2>&1
+    state_ok $? "little-endian into big-endian"
+    CFG='map e1m2\n'
+    { state_run other --frames 80 --load-state "20:${OUT}/state_be" \
+          --dump 250 --out "${OUT}/st_back" \
+      && python3 tools/be_compare.py frame "${OUT}/st_back_00250.ppm" "${OUT}/st_le_00250.ppm"; } \
+        > "${OUT}/log" 2>&1
+    state_ok $? "big-endian into little-endian"
+fi
+# A saved game of a level with a space in its name ("the Slipgate
+# Complex") loads: the state says what is being played after it.
+CFG="map e1m1\n${W50}save st1\n${W50}map e1m2\n${W50}load st1\n"
+{ state_run saved --frames 200 --save-state "199:${OUT}/state_sav" \
+  && python3 -c "
+import sys
+name = open(sys.argv[1], 'rb').read()[80:144].split(b'\0')[0]
+sys.exit(0 if name == b'e1m1' else 'playing %r' % name)
+" "${OUT}/state_sav"; } > "${OUT}/log" 2>&1
+state_ok $? "after a saved game was loaded"
+rm -f "${OUT}"/state_* "${OUT}"/st_*.ppm "${OUT}"/*.hash
+CFG='playdemo demo1\n'
 
 # The heap and the cache with too little of them (see the test).
 if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \

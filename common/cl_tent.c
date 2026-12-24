@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "sound.h"
 #include "sys.h"
+#include "savestate.h"
 
 #define	MAX_BEAMS	24
 typedef struct
@@ -165,10 +166,10 @@ CL_ParseTEnt(void)
 
          R_RunParticleEffect(pos, vec3_origin, 0, 10);
 
-         if (rand() % 5)
+         if (Q_rand() % 5)
             S_StartSound(-1, 0, cl_sfx_tink1, pos, 1, 1);
          else {
-            rnd = rand() & 3;
+            rnd = Q_rand() & 3;
             if (rnd == 1)
                S_StartSound(-1, 0, cl_sfx_ric1, pos, 1, 1);
             else if (rnd == 2)
@@ -183,10 +184,10 @@ CL_ParseTEnt(void)
          pos[2] = MSG_ReadCoord();
          R_RunParticleEffect(pos, vec3_origin, 0, 20);
 
-         if (rand() % 5)
+         if (Q_rand() % 5)
             S_StartSound(-1, 0, cl_sfx_tink1, pos, 1, 1);
          else {
-            rnd = rand() & 3;
+            rnd = Q_rand() & 3;
             if (rnd == 1)
                S_StartSound(-1, 0, cl_sfx_ric1, pos, 1, 1);
             else if (rnd == 2)
@@ -363,7 +364,7 @@ void CL_UpdateTEnts(void)
          ent->model = b->model;
          ent->angles[0] = pitch;
          ent->angles[1] = yaw;
-         ent->angles[2] = rand() % 360;
+         ent->angles[2] = Q_rand() % 360;
 
          VectorMA(org, 30, dist, org);
          d -= 30;
@@ -386,4 +387,21 @@ void CL_UpdateTEnts(void)
        * b->endtime) timeline exactly. */
       b->endtime -= host_frametime;
    }
+}
+
+void
+CL_TEntState(state_t *st)
+{
+    int i;
+    beam_t *b;
+
+    for (i = 0, b = cl_beams; i < MAX_BEAMS; i++, b++) {
+	if (!st->loading && b->endtime <= 0)
+	    memset(b, 0, sizeof(*b));	/* over: nothing of it counts */
+	State_Word(st, &b->entity);
+	State_Model(st, &b->model);
+	State_Word(st, &b->endtime);
+	State_Words(st, b->start, 3);
+	State_Words(st, b->end, 3);
+    }
 }

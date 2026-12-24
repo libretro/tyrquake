@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "host.h"
 #include "sound.h"
+#include "savestate.h"
 
 #define CON_TEXTSIZE 16384
 #define	NUM_CON_TIMES 4
@@ -766,4 +767,38 @@ Con_Init(void)
     Cmd_AddCommand("maplist", Con_Maplist_f);
 
     con_initialized = true;
+}
+
+/* Where it stands and the lines that can still be on the screen.  What
+ * scrolled off before that stays as it is. */
+void
+Con_State(state_t *st)
+{
+    char lines[NUM_CON_TIMES][256];
+    int width = con_linewidth, current = con_main.current;
+    int x = con_main.x, display = con_main.display;
+    int i, n;
+
+    memset(lines, ' ', sizeof(lines));
+    n = con_linewidth < (int)sizeof(lines[0]) ? con_linewidth
+					      : (int)sizeof(lines[0]);
+    if (!st->loading && con_totallines > 0)
+	for (i = 0; i < NUM_CON_TIMES && i <= current; i++)
+	    memcpy(lines[i], con_main.text
+		   + ((current - i) % con_totallines) * con_linewidth, n);
+    State_Word(st, &width);
+    State_Range(st, &current, 0, 0x7fffffff);
+    State_Word(st, &x);
+    State_Word(st, &display);
+    State_Bytes(st, lines, sizeof(lines));
+    State_Words(st, con_times, NUM_CON_TIMES);
+    if (!st->loading || width != con_linewidth || con_totallines <= 0
+	|| x < 0 || x > con_linewidth || display < 0 || display > current)
+	return;		/* (another size of screen has other lines) */
+    con_main.current = current;
+    con_main.x       = x;
+    con_main.display = display;
+    for (i = 0; i < NUM_CON_TIMES && i <= current; i++)
+	memcpy(con_main.text + ((current - i) % con_totallines) * con_linewidth,
+	       lines[i], n);
 }

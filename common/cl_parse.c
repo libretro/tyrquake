@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "bgmusic.h"
 #include "sys.h"
+#include "savestate.h"
 
 static const char *svc_strings[] = {
     "svc_bad",
@@ -363,6 +364,8 @@ CL_ParseServerInfo(void)
     }
 
     Con_DPrintf("Serverinfo packet received.\n");
+
+    cls.demolevel = cls.demomsg;
 
     /* wipe the client_state_t struct */
     CL_ClearState();
@@ -731,7 +734,7 @@ CL_ParseUpdate(unsigned int bits)
       /* or randomized */
       if (model) {
          if (model->synctype == ST_RAND)
-            ent->syncbase = (float)(rand() & 0x7fff) / 0x7fff;
+            ent->syncbase = (float)(Q_rand() & 0x7fff) / 0x7fff;
          else
             ent->syncbase = 0.0;
       } else
@@ -990,7 +993,7 @@ CL_ParseClientdata(void)
 CL_NewTranslation
 =====================
 */
-static void
+void
 CL_NewTranslation(int slot)
 {
    int i, j;
@@ -1353,6 +1356,7 @@ CL_ParseServerMessage(void)
             if (i <= cls.signon)
                Host_Error("Received signon %i when at %i", i, cls.signon);
             cls.signon = i;
+            cl.signon_seen = i;
             CL_SignonReply();
             break;
 

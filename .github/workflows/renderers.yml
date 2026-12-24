@@ -31,7 +31,7 @@ jobs:
       # still be there.
       - name: Build without sockets
         run: |
-          make -j"$(nproc)" HAVE_NETWORKING=0
+          make -j"$(nproc)" HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300"
           cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_nosock.so"
           make clean
           find . -name '*.o' -delete

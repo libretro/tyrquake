@@ -31,7 +31,9 @@
 #include "cdaudio.h"
 
 #include "snd_codec.h"
+#include <compat/strl.h>
 #include "bgmusic.h"
+#include "savestate.h"
 
 #define MUSIC_DIRNAME	"music"
 
@@ -82,6 +84,33 @@ static music_handler_t *music_handlers = NULL;
 
 static snd_stream_t *bgmstream = NULL;
 static const snd_stream_t *bgm_buf_stream;	/* whose samples the mix buffer holds */
+
+/* The music the game has asked for, and the one last started or stopped.
+ * They are brought together when a frame is heard (BGM_Update): a frame
+ * nobody hears, of which run-ahead makes many, opens and closes nothing. */
+enum { bgm_none = 0, bgm_track, bgm_file };
+typedef struct {
+	int      kind;
+	int      track;
+	qboolean looping;
+	char     name[MAX_QPATH];
+	unsigned serial;	/* times the game has asked so far */
+} bgm_ask_t;
+static bgm_ask_t bgm_want, bgm_now;
+static qboolean  bgm_paused;
+
+static void BGM_Close (void);
+
+static void BGM_Ask (int kind, int track, qboolean looping, const char *name)
+{
+	bgm_want.kind    = kind;
+	bgm_want.track   = track;
+	bgm_want.looping = looping;
+	memset(bgm_want.name, 0, sizeof(bgm_want.name));
+	strlcpy(bgm_want.name, name, sizeof(bgm_want.name));
+	bgm_want.serial++;
+	bgm_paused       = false;
+}
 
 static void BGM_Play_f (void)
 {
@@ -184,6 +213,8 @@ qboolean BGM_Init (void)
 void BGM_Shutdown (void)
 {
 	BGM_Stop();
+	BGM_Close();
+	bgm_now = bgm_want;
 /* sever our connections to
  * midi_drv and snd_codec */
 	music_handlers = NULL;
@@ -235,13 +266,11 @@ static void BGM_Play_noext (const char *filename, unsigned int allowed_types)
 	Con_Printf("Couldn't handle music file %s\n", filename);
 }
 
-void BGM_Play (const char *filename)
+static void BGM_OpenFile (const char *filename)
 {
 	char tmp[MAX_OSPATH];
 	const char *ext;
 	music_handler_t *handler;
-
-	BGM_Stop();
 
 	if (music_handlers == NULL)
 		return;
@@ -291,7 +320,7 @@ void BGM_Play (const char *filename)
 	Con_Printf("Couldn't handle music file %s\n", filename);
 }
 
-void BGM_PlayCDtrack (byte track, qboolean looping)
+static void BGM_OpenTrack (byte track, qboolean looping)
 {
 /* instead of searching by the order of music_handlers, do so by
  * the order of searchpath priority: the file from the searchpath
@@ -305,7 +334,6 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
 	unsigned int type;
 	music_handler_t *handler;
 
-	BGM_Stop();
 	if (CDAudio_Play(track, looping) == 0)
 		return;			/* success */
 	if (music_handlers == NULL)
@@ -341,7 +369,7 @@ void BGM_PlayCDtrack (byte track, qboolean looping)
 	}
 }
 
-void BGM_Stop (void)
+static void BGM_Close (void)
 {
 	if (bgmstream)
 	{
@@ -353,21 +381,47 @@ void BGM_Stop (void)
 	}
 }
 
+void BGM_Play (const char *filename)
+{
+	BGM_Ask(bgm_file, 0, false, filename ? filename : "");
+}
+
+void BGM_PlayCDtrack (byte track, qboolean looping)
+{
+	BGM_Ask(bgm_track, track, looping, "");
+}
+
+void BGM_Stop (void)
+{
+	BGM_Ask(bgm_none, 0, false, "");
+}
+
 void BGM_Pause (void)
 {
-	if (bgmstream)
-	{
-		if (bgmstream->status == STREAM_PLAY)
-			bgmstream->status = STREAM_PAUSE;
-	}
+	bgm_paused = true;
 }
 
 void BGM_Resume (void)
 {
-	if (bgmstream)
+	bgm_paused = false;
+}
+
+void BGM_State (state_t *st)
+{
+	State_Range(st, &bgm_want.kind, bgm_none, bgm_file);
+	State_Range(st, &bgm_want.track, 0, 255);
+	State_Word(st, &bgm_want.looping);
+	State_String(st, bgm_want.name, sizeof(bgm_want.name));
+	State_Word(st, &bgm_want.serial);
+	State_Word(st, &bgm_paused);
+	if (st->loading)
 	{
-		if (bgmstream->status == STREAM_PAUSE)
-			bgmstream->status = STREAM_PLAY;
+		/* Music that is playing already plays on. */
+		qboolean same = bgm_now.kind == bgm_want.kind
+			&& bgm_now.track == bgm_want.track
+			&& bgm_now.looping == bgm_want.looping
+			&& !strcmp(bgm_now.name, bgm_want.name);
+		bgm_now.serial = same ? bgm_want.serial : bgm_want.serial - 1;
 	}
 }
 
@@ -542,7 +596,7 @@ static qboolean BGM_Fill (int want)
 		}
 		just_rewound = true;
 	}
-	BGM_Stop();
+	BGM_Close();
 	return false;
 }
 
@@ -757,8 +811,20 @@ void BGM_Mix (float *out, int frames, int out_rate, float level)
 	bgm_gain = vol;
 }
 
-void BGM_Update (void)
+void BGM_Update (qboolean heard)
 {
+	if (heard && bgm_now.serial != bgm_want.serial)
+	{
+		BGM_Close();
+		bgm_now = bgm_want;
+		if (bgm_now.kind == bgm_track)
+			BGM_OpenTrack((byte)bgm_now.track, bgm_now.looping);
+		else if (bgm_now.kind == bgm_file)
+			BGM_OpenFile(bgm_now.name);
+	}
+	if (heard && bgmstream && bgmstream->status != STREAM_NONE)
+		bgmstream->status = bgm_paused ? STREAM_PAUSE : STREAM_PLAY;
+
 	/* NaN compares false with everything: test for it by name, or a
 	 * 'bgmvolume nan' from the console is never put right. */
 	if (old_volume != bgmvolume.value)

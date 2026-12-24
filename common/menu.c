@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "vid.h"
 #include "view.h"
+#include "savestate.h"
 
 #include <streams/file_stream.h>
 
@@ -2252,7 +2253,7 @@ M_Menu_Quit_f(void)
     m_quit_prevstate = m_state;
     m_state = m_quit;
     m_entersound = true;
-    msgNumber = rand() & 7;
+    msgNumber = Q_rand() & 7;
 }
 
 
@@ -3506,4 +3507,27 @@ M_ConfigureNetSubsystem(void)
     /* enable/disable net systems to match desired config */
     Cbuf_AddText("stopdemo\n");
     net_hostport = lanConfig_port;
+}
+
+void
+M_State(state_t *st)
+{
+    static int *const values[] = {
+	&m_return_state, &m_main_cursor, &m_singleplayer_cursor,
+	&load_cursor, &m_multiplayer_cursor, &setup_cursor, &setup_oldtop,
+	&setup_oldbottom, &setup_top, &setup_bottom, &optionsinput_cursor,
+	&optionsvideo_cursor, &optionsaudio_cursor, &optionsgame_cursor,
+	&options_cursor, &keys_cursor, &bind_grab, &help_page, &msgNumber,
+	&m_quit_prevstate, &m_save_demonum, &net_cursor, &lanConfig_cursor,
+	&startepisode, &startlevel, &gameoptions_cursor, &slist_cursor,
+	&maxplayers
+    };
+    int i;
+
+    State_Range(st, &m_state, m_none, m_net);
+    State_Word(st, &m_entersound);
+    State_Word(st, &m_return_onerror);
+    State_Word(st, &wasInMenus);
+    for (i = 0; i < (int)(sizeof(values) / sizeof(values[0])); i++)
+	State_Word(st, values[i]);
 }

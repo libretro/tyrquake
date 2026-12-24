@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "shell.h"
 #include "sys.h"
 #include "zone.h"
+#include "savestate.h"
 
 #if defined(_WIN32) && !defined(_XBOX)
 #include <windows.h>
@@ -947,4 +948,36 @@ Key_ClearTyping(void)
 {
     key_lines[edit_line][1] = 0;
     key_linepos = 1;
+}
+
+void
+Key_State(state_t *st)
+{
+    byte down[K_LAST];
+    int dest = (int)key_dest;
+    int i;
+
+    /* (how often a key has repeated counts up to two and then no more) */
+    if (!st->loading)
+	for (i = 0; i < K_LAST; i++)
+	    down[i] = (byte)((keydown[i] ? 128 : 0)
+			     | (key_repeats[i] > 127 ? 127 : key_repeats[i]));
+    State_Bytes(st, down, sizeof(down));
+    if (st->loading)
+	for (i = 0; i < K_LAST; i++) {
+	    keydown[i]     = down[i] >> 7;
+	    key_repeats[i] = down[i] & 127;
+	}
+    State_Range(st, &dest, key_game, key_menu);
+    key_dest = (keydest_t)dest;
+    State_Word(st, &lshift_down);
+    State_Word(st, &rshift_down);
+    State_Word(st, &key_lastpress);
+    State_Range(st, &edit_line, 0, 31);
+    State_Range(st, &history_line, 0, 31);
+    State_Range(st, &key_linepos, 0, MAXCMDLINE - 1);
+    State_String(st, key_lines[edit_line], MAXCMDLINE);
+    State_Word(st, &chat_team);
+    State_Range(st, &chat_bufferlen, 0, MAXCMDLINE - 1);
+    State_String(st, chat_buffer, sizeof(chat_buffer));
 }

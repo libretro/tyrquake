@@ -68,6 +68,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #define SNDK_MIXER
 #include "snd_kernel.h"
+#include "savestate.h"
 
 typedef struct {
     sfx_t *sfx;			/* NULL: free */
@@ -131,6 +132,8 @@ static sfx_t *known_sfx;	/* hunk allocated [MAX_SFX] */
 static int num_sfx;
 
 static sfx_t *ambient_sfx[NUM_AMBIENTS];
+static float ambient_vol_accum[NUM_AMBIENTS];
+static uint32_t snd_seed = 0x2545F491u;	/* where in a sound a voice starts */
 
 /* The bus voices are added into: 32 bit, left and right apart, the
  * frames kept back for the limiter to see ahead and then the newest. */
@@ -166,6 +169,10 @@ static short snd_decay[SND_DECAY_MAX + 8];
 static int   snd_decay_len[12];		/* samples worth adding, by bits in v */
 static int   snd_step_l, snd_step_r;
 #define SND_STEP_LIMIT (1 << 29)
+/* Where the output stands while frames go by that nobody hears: what the
+ * voices were putting out when the last one that was heard ended. */
+static int      snd_left_l, snd_left_r;
+static qboolean snd_unheard;
 /* The same for what the music leaves, in floats */
 static float snd_fstep_l, snd_fstep_r;
 static float snd_fdecay = 0.99f;
@@ -511,11 +518,10 @@ S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
 	    continue;
 	if (check->sfx == sfx && check->fresh && !check->pos) {
 	    /* (its own sequence: the game's rand() is left alone) */
-	    static uint32_t seed = 0x2545F491u;
 	    int span = snd_speed / 10;
 	    int skip;
-	    seed = seed * 1664525u + 1013904223u;
-	    skip = span > 0 ? (int)((seed >> 8) % (uint32_t)span) : 0;
+	    snd_seed = snd_seed * 1664525u + 1013904223u;
+	    skip = span > 0 ? (int)((snd_seed >> 8) % (uint32_t)span) : 0;
 	    if (skip >= sfx->length)
 		skip = sfx->length - 1;
 	    target_chan->pos = skip;
@@ -564,6 +570,18 @@ S_StopAllSoundsC(void)
     S_StopAllSounds(true);
 }
 
+/* What S_Update passes a static sound by with (see snd_cull). */
+static void
+S_CullEntry(int i)
+{
+    const channel_t *ch = &channels[i];
+    float *c = snd_cull[i];
+
+    VectorCopy(ch->origin, c);
+    c[3] = ch->dist_mult > 0.0f ? 1.0f / (ch->dist_mult * ch->dist_mult) : 3.0e38f;
+    snd_live[i] = 1;
+}
+
 void
 S_StaticSound(sfx_t *sfx, vec3_t origin, float vol, float attenuation)
 {
@@ -596,12 +614,7 @@ S_StaticSound(sfx_t *sfx, vec3_t origin, float vol, float attenuation)
     ss->fresh = true;
     ss->seen  = snd_clock;
     snd_heard_valid = false;
-    {
-	float *c = snd_cull[ss - channels];
-	VectorCopy(origin, c);
-	c[3] = ss->dist_mult > 0.0f ? 1.0f / (ss->dist_mult * ss->dist_mult) : 3.0e38f;
-	snd_live[ss - channels] = 1;
-    }
+    S_CullEntry((int)(ss - channels));
 
     SND_Spatialize(ss);
 }
@@ -611,7 +624,6 @@ S_UpdateAmbientSounds(void)
 {
     mleaf_t *leaf;
     int ambient_channel;
-    static float ambient_vol_accum[NUM_AMBIENTS];
 
     if (!cl.worldmodel)
 	return;
@@ -1296,6 +1308,30 @@ S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
 	ch->sfx = NULL;
 }
 
+static void
+S_LeaveOutput(void)
+{
+    int i;
+
+    if (snd_unheard)
+	return;
+    snd_unheard = true;
+    snd_left_l  = snd_step_l;
+    snd_left_r  = snd_step_r;
+    for (i = 0; i < total_channels; i++)
+	if (channels[i].sfx) {
+	    snd_left_l += channels[i].out_l;
+	    snd_left_r += channels[i].out_r;
+	}
+}
+
+static int
+S_ClampStep(int v)
+{
+    return v > SND_STEP_LIMIT ? SND_STEP_LIMIT
+	 : v < -SND_STEP_LIMIT ? -SND_STEP_LIMIT : v;
+}
+
 /*
 ============
 S_Render
@@ -1315,11 +1351,13 @@ S_Render(short *out16, int frames, qboolean silent)
     if (silent) {
 	/* Nothing is mixed and no voice is visited: they are moved on
 	 * when they are next heard. */
+	S_LeaveOutput();
 	snd_clock      += (unsigned)frames;
 	snd_step_l      = snd_step_r = 0;
 	snd_heard_valid = false;
 	return NULL;
     }
+    snd_unheard = false;
     if (!snd_bus_l)
 	S_BusInit();
     /* The frames kept back come to the front (a millisecond of samples;
@@ -1457,4 +1495,72 @@ void S_BeginPrecaching(void)
 
 void S_EndPrecaching(void)
 {
+}
+
+/* The voices.  What has been mixed already is on its way to the player and
+ * stays as it is: where the voices of a loaded state stand somewhere else
+ * than the output does, the difference is a step like any other. */
+void
+S_State(state_t *st)
+{
+    int i, count = sound_started ? total_channels : 0;
+    int rate = snd_speed;
+    channel_t ch;
+
+    State_Range(st, &count, 0, MAX_CHANNELS);
+    State_Range(st, &rate, 1000, 1000000);
+    if (st->loading && sound_started) {
+	S_LeaveOutput();
+	memset(channels, 0, sizeof(channels));
+	total_channels = NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS;
+	if (count > total_channels)
+	    total_channels = count;
+    }
+    State_Word(st, &snd_clock);
+    State_Word(st, &snd_seed);
+    State_Words(st, ambient_vol_accum, NUM_AMBIENTS);
+    for (i = 0; i < count && !st->failed; i++) {
+	memset(&ch, 0, sizeof(ch));
+	if (!st->loading && channels[i].sfx)
+	    ch = channels[i];
+	State_Sound(st, &ch.sfx);
+	State_Word(st, &ch.entnum);
+	State_Word(st, &ch.entchannel);
+	State_Words(st, ch.origin, 3);
+	State_Word(st, &ch.dist_mult);
+	State_Word(st, &ch.master_vol);
+	State_Word(st, &ch.leftvol);
+	State_Word(st, &ch.rightvol);
+	State_Range(st, &ch.pos, 0, 0x7fffffff);
+	State_Range(st, &ch.gain_l, 0, SNDK_UNITY);
+	State_Range(st, &ch.gain_r, 0, SNDK_UNITY);
+	State_Range(st, &ch.out_l, -SND_STEP_LIMIT, SND_STEP_LIMIT);
+	State_Range(st, &ch.out_r, -SND_STEP_LIMIT, SND_STEP_LIMIT);
+	State_Word(st, &ch.seen);
+	State_Word(st, &ch.fresh);
+	if (!st->loading || !sound_started || !ch.sfx || !S_LoadSound(ch.sfx))
+	    continue;
+	if (rate != snd_speed) {
+	    const double by = (double)snd_speed / rate;
+	    ch.pos  = (int)(ch.pos * by);
+	    ch.seen = snd_clock - (unsigned)((snd_clock - ch.seen) * by);
+	}
+	if (ch.pos > ch.sfx->length)
+	    ch.pos = ch.sfx->length;
+	channels[i] = ch;
+	if (i >= NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS)
+	    S_CullEntry(i);
+    }
+    if (!st->loading || !sound_started)
+	return;
+    snd_heard_valid = false;
+    snd_dyn_top     = NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS;
+    for (i = 0; i < total_channels; i++)
+	if (channels[i].sfx) {
+	    snd_left_l -= channels[i].out_l;
+	    snd_left_r -= channels[i].out_r;
+	}
+    snd_step_l  = S_ClampStep(snd_left_l);
+    snd_step_r  = S_ClampStep(snd_left_r);
+    snd_unheard = false;
 }

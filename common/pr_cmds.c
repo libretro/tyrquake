@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "protocol.h"
 #include "quakedef.h"
 #include "sys.h"
+#include "savestate.h"
 /* FIXME - quick hack to enable merging of NQ/QWSV shared code */
 #define SV_Error Host_Error
 
@@ -505,7 +506,7 @@ random()
 static void
 PF_random(void)
 {
-    float num = (rand() & 0x7fff) / ((float)0x7fff);
+    float num = (Q_rand() & 0x7fff) / ((float)0x7fff);
 
     G_FLOAT(OFS_RETURN) = num;
 }
@@ -1772,3 +1773,21 @@ builtin_t pr_builtin[] = {
 
 builtin_t *pr_builtins = pr_builtin;
 int pr_numbuiltins = sizeof(pr_builtin) / sizeof(pr_builtin[0]);
+
+void
+PR_TempState(state_t *st)
+{
+    State_String(st, pr_string_temp, sizeof(pr_string_temp));
+}
+
+qboolean
+PR_IsTempString(const char *s)
+{
+    return s == pr_string_temp;
+}
+
+const char *
+PR_TempString(void)
+{
+    return pr_string_temp;
+}

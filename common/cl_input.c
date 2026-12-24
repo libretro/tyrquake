@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "net.h"
 #include "protocol.h"
+#include "savestate.h"
 
 /*
 ===============================================================================
@@ -645,4 +646,23 @@ CL_InitInput(void)
     Cmd_AddCommand("+mlook", IN_MLookDown);
     Cmd_AddCommand("-mlook", IN_MLookUp);
 
+}
+
+void
+CL_InputState(state_t *st)
+{
+    static kbutton_t *const buttons[] = {
+	&in_klook, &in_mlook, &in_left, &in_right, &in_forward, &in_back,
+	&in_lookup, &in_lookdown, &in_moveleft, &in_moveright, &in_strafe,
+	&in_speed, &in_togglewalk, &in_use, &in_jump, &in_attack, &in_up,
+	&in_down
+    };
+    int i;
+
+    for (i = 0; i < (int)(sizeof(buttons) / sizeof(buttons[0])); i++) {
+	State_Words(st, buttons[i]->down, 2);
+	State_Word(st, &buttons[i]->state);
+    }
+    State_Word(st, &in_impulse);
+    State_Word(st, &walkstate);
 }

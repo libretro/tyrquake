@@ -35,6 +35,9 @@ typedef struct {
 
     double time;
 
+    unsigned seed;		/* the random numbers' state at the start of
+				 * the level (see savestate.c) */
+
     int lastcheck;		/* used by PF_checkclient */
     double lastchecktime;
     const mleaf_t *checkleaf;
@@ -195,6 +198,7 @@ extern cvar_t sv_aim;
 
 extern server_static_t svs;	/* persistant server info */
 extern server_t sv;		/* local server */
+extern int sv_protocol;		/* what the next level is played with */
 
 extern client_t *host_client;
 

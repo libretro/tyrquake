@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "model.h"
 #include "net.h"
+#include "net_loop.h"
 #include "protocol.h"
 #include "quakedef.h"
 #include "screen.h"
@@ -35,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "sys.h"
 #include "world.h"
+#include "savestate.h"
 
 server_t sv;
 server_static_t svs;
@@ -59,7 +61,7 @@ static sv_protocol_t sv_protocols[] = {
     {PROTOCOL_VERSION_BJP3, "bjp3", "BJP protocol (v3)"},
 };
 
-static int sv_protocol = PROTOCOL_VERSION_NQ;
+int sv_protocol = PROTOCOL_VERSION_NQ;
 
 static void SV_Protocol_f(void)
 {
@@ -790,9 +792,9 @@ void SV_WriteClientdataToMessage(edict_t *ent, sizebuf_t *msg)
    items = ent->v.items;
    items2 = GetEdictFieldValue(ent, "items2");
    if (items2)
-      items |= (int)items2->_float << 23;
+      items |= (int)((unsigned)(int)items2->_float << 23);
    else
-      items |= (int)pr_global_struct->serverflags << 28;
+      items |= (int)((unsigned)(int)pr_global_struct->serverflags << 28);
 
    bits |= SU_ITEMS;
 
@@ -1282,6 +1284,7 @@ void SV_SpawnServer(char *server)
    memset(&sv, 0, sizeof(sv));
 
    strlcpy(sv.name, server, sizeof(sv.name));
+   sv.seed = Q_RandState();
 
    sv.protocol = sv_protocol;
 
@@ -1390,4 +1393,91 @@ void SV_SpawnServer(char *server)
          SV_SendServerinfo(host_client);
 
    Con_DPrintf("Server spawned.\n");
+}
+
+int
+SV_IsClientName(const char *s)
+{
+   int i;
+
+   for (i = 0; i < svs.maxclients; i++)
+      if (s == svs.clients[i].name)
+         return i + 1;
+   return 0;
+}
+
+static void
+SV_ClientState(state_t *st, client_t *client, int num)
+{
+   int active = client->active;
+
+   State_Range(st, &active, 0, 1);
+   if (st->loading && active != client->active)
+   {
+      /* It joined, or left, between the state and now. */
+      net_activeconnections += active ? 1 : -1;
+      client->netconnection  = active ? Loop_Server() : NULL;
+      client->active         = active;
+   }
+   if (!client->active)
+      return;
+   State_Word(st, &client->spawned);
+   State_Word(st, &client->dropasap);
+   State_Word(st, &client->sendsignon);
+   State_Double(st, &client->last_message);
+   State_Words(st, client->cmd.viewangles, 3);
+   State_Word(st, &client->cmd.forwardmove);
+   State_Word(st, &client->cmd.sidemove);
+   State_Word(st, &client->cmd.upmove);
+   State_Words(st, client->wishdir, 3);
+   State_String(st, client->name, sizeof(client->name));
+   State_Word(st, &client->colors);
+   State_Words(st, client->ping_times, NUM_PING_TIMES);
+   State_Range(st, &client->num_pings, 0, 0x7fffffff);
+   State_Words(st, client->spawn_parms, NUM_SPAWN_PARMS);
+   State_Word(st, &client->old_frags);
+   State_Sizebuf(st, &client->message);
+   if (st->loading)
+   {
+      client->edict = EDICT_NUM(num + 1);
+      if (!client->netconnection)
+         st->failed = true;	/* nobody is there */
+   }
+}
+
+void
+SV_State(state_t *st)
+{
+   static char styles[MAX_LIGHTSTYLES][MAX_STYLESTRING];
+   char style[MAX_STYLESTRING];
+   int i, leaf;
+
+   State_Double(st, &sv.time);
+   State_Word(st, &sv.paused);
+   State_Word(st, &sv.loadgame);
+   State_Range(st, &sv.lastcheck, 0, sv.max_edicts - 1);
+   State_Double(st, &sv.lastchecktime);
+   leaf = sv.checkleaf ? (int)(sv.checkleaf - sv.worldmodel->leafs) : -1;
+   State_Range(st, &leaf, -1, sv.worldmodel->numleafs);
+   sv.checkleaf = leaf < 0 ? NULL : sv.worldmodel->leafs + leaf;
+   State_Word(st, &svs.serverflags);
+   State_Word(st, &svs.changelevel_issued);
+   for (i = 0; i < MAX_LIGHTSTYLES; i++)
+   {
+      const char *now = sv.lightstyles[i] ? sv.lightstyles[i] : "";
+      memset(style, 0, sizeof(style));
+      if (!st->loading)
+         strlcpy(style, now, sizeof(style));
+      State_String(st, style, sizeof(style));
+      if (st->loading && strcmp(style, now))
+      {
+         memcpy(styles[i], style, sizeof(style));
+         sv.lightstyles[i] = styles[i];
+      }
+   }
+   State_Sizebuf(st, &sv.signon);
+   for (i = 0; i < svs.maxclients; i++)
+      SV_ClientState(st, &svs.clients[i], i);
+   State_Sizebuf(st, &sv.datagram);
+   State_Sizebuf(st, &sv.reliable_datagram);
 }

@@ -42,6 +42,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "r_local.h"
 #include "render.h"
+#include "savestate.h"
 
 #include <streams/file_stream.h>
 
@@ -514,6 +515,27 @@ Host_ShutdownServer(qboolean crash)
 
 /*
 ================
+Host_Guarded
+
+Runs something that can end in Host_Error outside of a frame.  False if
+it did.
+================
+*/
+qboolean
+Host_Guarded(void (*run)(void *), void *arg)
+{
+    if (setjmp(host_abort)) {
+	host_abort_live = 0;
+	return false;
+    }
+    host_abort_live = 1;
+    run(arg);
+    host_abort_live = 0;
+    return true;
+}
+
+/*
+================
 Host_ClearMemory
 
 This clears all the memory used by both the client and server, but does
@@ -543,9 +565,10 @@ Host_ClearMemory(void)
 Host_FilterTime
 ===================
 */
+static double oldrealtime; /* last frame run */
+
 static void Host_FilterTime(float time)
 {
-    static double oldrealtime; /* last frame run */
     realtime += time;
 
     host_frametime = realtime - oldrealtime;
@@ -635,7 +658,7 @@ void Host_Frame(float time)
    host_abort_live = 1;
 
    /* keep the random time dependent */
-   rand();
+   Q_rand();
 
    /*
     * Decide the simulation time. Don't run too fast, or packets will flood
@@ -881,4 +904,15 @@ Host_Shutdown(void)
 
     host_memory_up = false;
     isdown = false;
+}
+
+void
+Host_State(state_t *st)
+{
+    State_Double(st, &realtime);
+    State_Double(st, &oldrealtime);
+    State_Double(st, &host_time);
+    State_Double(st, &host_frametime);
+    State_Range(st, &host_framecount, 0, 0x3fffffff);
+    State_Word(st, &noclip_anglehack);
 }

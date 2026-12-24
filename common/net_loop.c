@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "server.h"
 #include "console.h"
 #include "sys.h"
+#include "savestate.h"
 
 qboolean localconnectpending = false;
 qsocket_t *loop_client = NULL;
@@ -271,4 +272,42 @@ Loop_GetDefaultMTU(void)
      * The loop driver can send the maximum message size in one packet
      */
     return MAX_MSGLEN;
+}
+
+qboolean
+Loop_IsLocal(const qsocket_t *sock)
+{
+    return sock && (sock == loop_client || sock == loop_server);
+}
+
+qsocket_t *
+Loop_Server(void)
+{
+    return loop_server;
+}
+
+static void
+Loop_SocketState(state_t *st, qsocket_t *sock)
+{
+    State_Double(st, &sock->connecttime);
+    State_Double(st, &sock->lastMessageTime);
+    State_Double(st, &sock->lastSendTime);
+    State_Word(st, &sock->canSend);
+    State_Word(st, &sock->sendMessageLength);
+    State_Range(st, &sock->receiveMessageLength, 0, NET_MAXMESSAGE);
+    if (sock->receiveMessageLength)
+	State_Bytes(st, sock->receiveMessage, sock->receiveMessageLength);
+}
+
+void
+Loop_State(state_t *st)
+{
+    if (!loop_client || !loop_server) {
+	st->failed = true;
+	return;
+    }
+    State_Double(st, &net_time);
+    State_Word(st, &localconnectpending);
+    Loop_SocketState(st, loop_client);
+    Loop_SocketState(st, loop_server);
 }

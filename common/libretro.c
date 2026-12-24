@@ -60,6 +60,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "client.h"
 #include "host.h"
+#include "savestate.h"
+#include "screen.h"
 
 qboolean isDedicated;
 
@@ -674,9 +676,25 @@ void retro_reset(void)
    M_Game_StartNewGame();
 }
 
+/* The keyboard as the frontend last said it is.  Its keys come as events
+ * and not by polling: after a state was loaded, one that was held when
+ * the state was made and is not now has to be let go of, or the other way
+ * round. */
+static bool     kb_down[K_LAST];
+static qboolean kb_compare;
+
 void Sys_SendKeyEvents(void)
 {
    int port;
+
+   if (kb_compare)
+   {
+      int k;
+      kb_compare = false;
+      for (k = 0; k < K_MOUSE1; k++)
+         if (kb_down[k] != (keydown[k] != 0))
+            Key_Event((knum_t)k, kb_down[k]);
+   }
 
    if (!poll_cb)
       return;
@@ -804,6 +822,7 @@ static void keyboard_cb(bool down, unsigned keycode,
        * etc.). Reject anything outside the enum range. */
       if (keycode >= K_LAST)
          return;
+      kb_down[keycode] = down;
       if (down)
          Key_Event((knum_t) keycode, 1);
       else
@@ -1116,6 +1135,7 @@ short *finalimage;
 byte* surfcache;
 
 static void audio_step(void);
+static int av_enable;	/* what the frontend wants of this frame */
 
 /* While the frontend's upscaler takes the frames it is the upscaler that
  * says what size they are rendered at, and "Internal resolution" has no
@@ -1144,7 +1164,7 @@ bool did_flip;
 void retro_run(void)
 {
    bool updated = false;
-
+   qboolean hw_frame;
 
    did_flip = false;
 
@@ -1163,7 +1183,13 @@ void retro_run(void)
    /* The hardware backend takes its frame slot before Host_Frame, whose
     * drawing writes into the slot's mapped buffers.  A slot the GPU has
     * not finished with is not waited for: the frame is skipped. */
-   if (g_rhi && g_rhi->kind != RHI_BACKEND_SOFTWARE && g_rhi->begin_frame)
+   /* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE lets the frontend say that
+    * a frame will not be seen, or not be heard. */
+   av_enable = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
+   environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_enable);
+   scr_unseen = !(av_enable & RETRO_AV_ENABLE_VIDEO);
+   hw_frame   = g_rhi && g_rhi->kind != RHI_BACKEND_SOFTWARE && !scr_unseen;
+   if (hw_frame && g_rhi->begin_frame)
       g_rhi->begin_frame();
 
    Host_Frame(1.0 / framerate);
@@ -1198,7 +1224,7 @@ void retro_run(void)
     * suppressed.  The SW backend's end_frame is a no-op;
     * its present path runs inside VID_Update earlier in
     * SCR_UpdateScreen. */
-   if (g_rhi && g_rhi->kind != RHI_BACKEND_SOFTWARE && g_rhi->end_frame)
+   if (hw_frame && g_rhi->end_frame)
       g_rhi->end_frame();
 
    if (!did_flip)
@@ -1578,17 +1604,31 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info *info, 
 
 size_t retro_serialize_size(void)
 {
-   return 0;
+   return State_Size();
 }
 
-bool retro_serialize(void *data_, size_t size)
+bool retro_serialize(void *data, size_t size)
 {
-   return false;
+   return State_Save(data, size) != 0;
 }
 
-bool retro_unserialize(const void *data_, size_t size)
+bool retro_unserialize(const void *data, size_t size)
 {
-   return false;
+   return State_Load(data, size) != 0;
+}
+
+void Sys_State(state_t *st)
+{
+   int touch = rumble_touch_counter;
+
+   State_Word(st, &audio_frames_owed);
+   State_Word(st, &touch);
+   if (st->loading)
+   {
+      audio_frames_owed   %= 1000;
+      rumble_touch_counter = (int16_t)touch;
+      kb_compare           = true;
+   }
 }
 
 void *retro_get_memory_data(unsigned id)
@@ -1782,7 +1822,7 @@ void VID_Update(vrect_t *rects)
    uint16_t *dst               = (uint16_t*)finalimage;
    struct retro_framebuffer fb;
 
-   if (!video_cb || !rects || did_flip)
+   if (!video_cb || !rects || did_flip || scr_unseen)
       return;
 
    /* When a HW backend is active, the SW pixel buffer
@@ -1917,18 +1957,15 @@ static void audio_step(void)
 {
    unsigned frames, done = 0;
    const float *audio_mix;
-   int      av_flags = RETRO_AV_ENABLE_VIDEO | RETRO_AV_ENABLE_AUDIO;
    qboolean push_audio;
 
-   /* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE lets the frontend say when
-    * audio output is not wanted.  HARD_DISABLE (run-ahead's secondary
-    * core) is permanent for that instance: nothing is done at all.
-    * Without ENABLE_AUDIO (fast-forward and the like) the sounds still
-    * move on in time, but nothing is mixed. */
-   environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &av_flags);
-   if (av_flags & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO)
+   /* HARD_DISABLE (run-ahead's secondary core) is permanent for that
+    * instance: nothing is done at all.  Without ENABLE_AUDIO
+    * (fast-forward and the like) the sounds still move on in time, but
+    * nothing is mixed. */
+   if (av_enable & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO)
       return;
-   push_audio = (av_flags & RETRO_AV_ENABLE_AUDIO) != 0;
+   push_audio = (av_enable & RETRO_AV_ENABLE_AUDIO) != 0;
 
    /* rate / fps sample frames a video frame, the fraction carried. */
    {
@@ -1943,7 +1980,7 @@ static void audio_step(void)
       audio_frames_owed = owed % 1000;
    }
 
-   BGM_Update();
+   BGM_Update(push_audio);
    if (cls.state == ca_active)
       S_Update(r_origin, vpn, vright, vup);
    else

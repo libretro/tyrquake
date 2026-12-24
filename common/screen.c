@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 
 #include "host.h"
+#include "savestate.h"
 
 /*
 
@@ -114,6 +115,7 @@ static cvar_t scr_conspeed = { "scr_conspeed", "300" };
 cvar_t scr_uiscale = { "scr_uiscale", "0", true };
 static vrect_t *pconupdate;
 qboolean scr_skipupdate;
+qboolean scr_unseen;
 
 static const qpic_t *scr_ram;
 static const qpic_t *scr_net;
@@ -888,4 +890,26 @@ SCR_Init(void)
     scr_net = (qpic_t*)Draw_PicFromWad("net");
 
     scr_initialized = true;
+}
+
+void
+SCR_State(state_t *st)
+{
+    State_String(st, scr_centerstring, sizeof(scr_centerstring));
+    State_Word(st, &scr_centertime_start);
+    State_Word(st, &scr_centertime_off);
+    State_Word(st, &scr_center_lines);
+    State_Word(st, &scr_erase_lines);
+    State_Word(st, &scr_erase_center);
+    State_Word(st, &scr_drawloading);
+    State_Word(st, &scr_disabled_time);
+    State_Word(st, &scr_disabled_for_loading);
+    State_Word(st, &scr_con_current);
+    State_Word(st, &scr_conlines);
+    State_Word(st, &con_forcedup);
+    if (st->loading) {
+	/* draw all of it again */
+	clearconsole = clearnotify = 0;
+	Sbar_Changed();
+    }
 }

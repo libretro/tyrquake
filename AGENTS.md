@@ -150,6 +150,28 @@ The draw path is everything `retro_run` reaches while a level plays.
   is one part in 2048, not one in 255, and the 16 bit output is rounded
   and dithered, not truncated.
 
+## Save states
+
+`common/savestate.c` says what a state is made of; its header comment has
+the reasons.
+
+- **Every variable that outlives a frame is in it, or is there on purpose
+  not.** Each file has one `*_State` function over its own variables, used
+  for saving and loading alike. A new `static` that the next frame reads
+  goes into the file's; what is the frontend's, the sound output's or the
+  picture's does not. A changed layout takes a new `STATE_VERSION`.
+- **Nothing in a state is trusted, and none of it is a pointer or the size
+  of a structure.** An index or a count goes through `State_Range`. Words
+  are little-endian, so that a state goes from one machine to another.
+- **The size is constant** (`CORE_STATE_KB`): a frontend asks for it once.
+- **Random numbers come from `Q_rand()`**, whose state is saved.
+- **A frame nobody sees or hears changes the game and nothing else**
+  (`RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE`): nothing is drawn, and
+  music is not started, stopped or moved on.
+- `tools/ci_render.sh` compares run-ahead with a plain run, picture for
+  picture and sample for sample, and loads states over other levels, from
+  the other byte order, and damaged.
+
 ## Memory
 
 - **`Sys_Error` comes back.** It logs and returns, so the line after it

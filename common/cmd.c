@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "host.h"
 #include "protocol.h"
+#include "savestate.h"
 
 #define	MAX_ALIAS_NAME	32
 
@@ -860,4 +861,11 @@ const char *Cmd_CommandComplete(const char *buf)
     Z_Free(root);
 
     return ret;
+}
+
+void
+Cmd_State(state_t *st)
+{
+    State_Word(st, &cmd_wait);
+    State_Sizebuf(st, &cmd_text);
 }

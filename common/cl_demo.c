@@ -41,6 +41,8 @@ int64_t rfwrite(void const* buffer,
    size_t elem_size, size_t elem_count, RFILE* stream);
 int rfprintf(RFILE * stream, const char * format, ...);
 int rfgetc(RFILE* stream);
+int64_t rftell(RFILE* stream);
+int64_t rfseek(RFILE* stream, int64_t offset, int origin);
 
 static void CL_FinishTimeDemo(void);
 
@@ -119,6 +121,7 @@ CL_GetMessage(void)
          }
       }
       /* get the next message */
+      cls.demomsg = CL_DemoTell();
       rfread(&net_message.cursize, 4, 1, cls.demofile);
       VectorCopy(cl.mviewangles[0], cl.mviewangles[1]);
 
@@ -197,8 +200,6 @@ void
 CL_PlayDemo_f(void)
 {
     char name[256];
-    int c;
-    qboolean neg = false;
 
     if (cmd_source != src_command)
 	return;
@@ -219,12 +220,32 @@ CL_PlayDemo_f(void)
     COM_DefaultExtension(name, sizeof(name), ".dem");
 
     Con_Printf("Playing demo from %s.\n", name);
-    COM_FOpenFile(name, &cls.demofile);
-    if (!cls.demofile) {
+    if (!CL_OpenDemo(name)) {
 	Con_Printf("ERROR: couldn't open.\n");
 	cls.demonum = -1;	/* stop demo loop */
-	return;
     }
+}
+
+/*
+====================
+CL_OpenDemo
+
+Opens a demo to be played from its start.
+====================
+*/
+qboolean
+CL_OpenDemo(const char *name)
+{
+    int c;
+    qboolean neg = false;
+
+    cls.demofile = NULL;
+    COM_FOpenFile(name, &cls.demofile);
+    if (!cls.demofile)
+	return false;
+    strlcpy(cls.demoname, name, sizeof(cls.demoname));
+    cls.demostart = (int)rftell(cls.demofile);
+    cls.demomsg   = cls.demolevel = 0;
 
     cls.demoplayback = true;
     cls.state = ca_connected;
@@ -256,6 +277,21 @@ CL_PlayDemo_f(void)
 
     if (neg)
 	cls.forcetrack = -cls.forcetrack;
+    return true;
+}
+
+/* Places in the demo being played, from its start */
+int
+CL_DemoTell(void)
+{
+    return (int)rftell(cls.demofile) - cls.demostart;
+}
+
+qboolean
+CL_DemoSeek(int at)
+{
+    return at >= 0
+	&& rfseek(cls.demofile, (int64_t)cls.demostart + at, SEEK_SET) == 0;
 }
 
 struct stree_root *

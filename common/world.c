@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "quakedef.h"
 #include "sys.h"
+#include "savestate.h"
 /* FIXME - quick hack to enable merging of NQ/QWSV shared code */
 /* What is wrong here ends the server: nothing below is written to be
  * come back from (Sys_Error returns; Host_Error, with a frame or a
@@ -1019,4 +1020,63 @@ trace_t SV_Move(vec3_t start, vec3_t mins, vec3_t maxs, vec3_t end, int type,
    SV_ClipToLinks(sv_areanodes, &clip);
 
    return clip.trace;
+}
+
+/* Which edicts are linked where.  The order in a list is the order things
+ * are touched in, so the lists are kept as they are and not made anew.
+ * Comes after the edicts. */
+void
+SV_WorldState(state_t *st)
+{
+   int i, k, n;
+   edict_t *ent;
+
+   if (st->loading)
+   {
+      SV_ClearWorld();
+      for (i = 0; i < sv.max_edicts; i++)
+      {
+         ent = EDICT_NUM(i);
+         ent->area.prev = ent->area.next = NULL;
+      }
+      /* The leafs it touches follow from where it is. */
+      for (i = 0; i < sv.num_edicts; i++)
+      {
+         ent = EDICT_NUM(i);
+         if (ent->num_leafs)
+         {
+            ent->num_leafs = 0;
+            SV_FindTouchedLeafs(ent, sv.worldmodel->nodes);
+         }
+      }
+   }
+   for (i = 0; i < sv_numareanodes; i++)
+      for (k = 0; k < 2; k++)
+      {
+         link_t *list = k ? &sv_areanodes[i].solid_edicts
+                          : &sv_areanodes[i].trigger_edicts;
+         link_t *l    = list->next;
+         for (;;)
+         {
+            n = 0;
+            if (!st->loading && l != list)
+            {
+               n = NUM_FOR_EDICT(EDICT_FROM_AREA(l));
+               l = l->next;
+            }
+            State_Range(st, &n, 0, sv.num_edicts - 1);
+            if (!n)
+               break;
+            if (st->loading)
+            {
+               ent = EDICT_NUM(n);
+               if (ent->area.prev)
+               {
+                  st->failed = true;
+                  return;
+               }
+               InsertLinkBefore(&ent->area, list);
+            }
+         }
+      }
 }

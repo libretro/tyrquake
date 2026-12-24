@@ -153,6 +153,10 @@ eval_t *GetEdictFieldValue(edict_t *ed, const char *field);
  * PR Strings stuff
  */
 void PR_InitStringTable(void);
+qboolean PR_IsTempString(const char *s);
+const char *PR_TempString(void);
+/* 1 more than whose name it is, 0 for no client's */
+int SV_IsClientName(const char *s);
 const char *PR_GetString(int num);
 int PR_SetString(const char *s);
 

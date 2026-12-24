@@ -26,6 +26,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* net_loop.h */
 
 int Loop_Init(void);
+qboolean Loop_IsLocal(const qsocket_t *sock);
+qsocket_t *Loop_Server(void);
 void Loop_Listen(qboolean state);
 void Loop_SearchForHosts(qboolean xmit);
 qsocket_t *Loop_Connect(const char *host);

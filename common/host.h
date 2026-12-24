@@ -40,6 +40,7 @@ extern double realtime;		/* not bounded in any way, changed at */
 				/* start of every frame, never reset */
 
 void Host_ClearMemory(void);
+qboolean Host_Guarded(void (*run)(void *), void *arg);
 void Host_ServerFrame(void);
 void Host_InitCommands(void);
 bool Host_Init(quakeparms_t *parms);

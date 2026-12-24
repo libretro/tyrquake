@@ -35,6 +35,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "bgmusic.h"
 #include "cdaudio.h"
+#include "savestate.h"
 
 /* we need to declare some mouse variables here, 
  * because the menu system
@@ -89,6 +90,7 @@ entity_t cl_visedicts[MAX_VISEDICTS];
 entity_t cl_persist_gibs[MAX_PERSIST_GIBS];
 int      cl_persist_gib_count;     /* slots currently in use, <= MAX_PERSIST_GIBS */
 int      cl_persist_gib_next;      /* next slot index for ring eviction */
+static unsigned cl_persist_gib_seq; /* how many there have been in all */
 
 void
 CL_ClearPersistGibs(void)
@@ -138,6 +140,7 @@ CL_PersistGib(const vec3_t origin, const vec3_t angles,
 	R_RemoveEfrags(&cl_persist_gibs[slot]);
     }
 
+    cl_persist_gib_seq++;
     ent = &cl_persist_gibs[slot];
     memset(ent, 0, sizeof(*ent));
     ent->model    = mod;
@@ -250,7 +253,7 @@ void CL_Disconnect(void)
    for (i = 0; i < NUM_CSHIFTS; i++)
       cl.cshifts[i].percent = 0;
 
-   VID_SetPalette(host_basepal);
+   V_ResetPalette();
 
    /* if running a local server, shut it down */
    if (cls.demoplayback)
@@ -680,7 +683,7 @@ static void CL_RelinkEntities(void)
          AngleVectors(ent->angles, fv, rv, uv);
 
          VectorMA(dl->origin, 18, fv, dl->origin);
-         dl->radius = 200 + (rand() & 31);
+         dl->radius = 200 + (Q_rand() & 31);
          dl->minlight = 32;
          dl->die = 0.1;
          dl->color = dl_colors[DLIGHT_FLASH];
@@ -691,7 +694,7 @@ static void CL_RelinkEntities(void)
          dl = CL_AllocDlight(i);
          VectorCopy(ent->origin, dl->origin);
          dl->origin[2] += 16;
-         dl->radius = 400 + (rand() & 31);
+         dl->radius = 400 + (Q_rand() & 31);
          dl->die = 0.001;
          dl->color = dl_colors[DLIGHT_FLASH];
       }
@@ -700,7 +703,7 @@ static void CL_RelinkEntities(void)
       {
          dl = CL_AllocDlight(i);
          VectorCopy(ent->origin, dl->origin);
-         dl->radius = 200 + (rand() & 31);
+         dl->radius = 200 + (Q_rand() & 31);
          dl->die = 0.001;
          dl->color = dl_colors[DLIGHT_FLASH];
       }
@@ -709,19 +712,19 @@ static void CL_RelinkEntities(void)
       {
          dl = CL_AllocDlight(i);
          VectorCopy(ent->origin, dl->origin);
-         dl->radius = 200 + (rand() & 31);
+         dl->radius = 200 + (Q_rand() & 31);
          dl->die = 0.001;
          dl->color = dl_colors[DLIGHT_PURPLE];
       } else if (ent->effects & EF_BLUE) {
          dl = CL_AllocDlight(i);
          VectorCopy(ent->origin, dl->origin);
-         dl->radius = 200 + (rand() & 31);
+         dl->radius = 200 + (Q_rand() & 31);
          dl->die = 0.001;
          dl->color = dl_colors[DLIGHT_BLUE];
       } else if (ent->effects & EF_RED) {
          dl = CL_AllocDlight(i);
          VectorCopy(ent->origin, dl->origin);
-         dl->radius = 200 + (rand() & 31);
+         dl->radius = 200 + (Q_rand() & 31);
          dl->die = 0.001;
          dl->color = dl_colors[DLIGHT_RED];
       }
@@ -905,4 +908,208 @@ void CL_Init(void)
    Cmd_SetCompletion("timedemo", CL_Demo_Arg_f);
 
    Cmd_AddCommand("mcache", Mod_Print);
+}
+
+/* What a save state has of an entity: all but its baseline, which is the
+ * level's, and what drawing it writes there. */
+static void
+CL_EntityState(state_t *st, entity_t *ent)
+{
+   union { float f; int i; } u[42];
+   short pose[4];
+   int k = 0, colormap = 0;
+
+#define ENT_F(x) \
+   do { if (st->loading) (x) = u[k].f; else u[k].f = (x); k++; } while (0)
+#define ENT_I(x) \
+   do { if (st->loading) (x) = u[k].i; else u[k].i = (x); k++; } while (0)
+#define ENT_V(x) do { ENT_F((x)[0]); ENT_F((x)[1]); ENT_F((x)[2]); } while (0)
+   State_Double(st, &ent->msgtime);
+   State_Model(st, &ent->model);
+   if (!st->loading && ent->colormap && ent->colormap != vid.colormap)
+      for (colormap = cl.maxclients; colormap > 0; colormap--)
+         if (ent->colormap == cl.players[colormap - 1].translations)
+            break;
+   State_Range(st, &colormap, 0, cl.maxclients);
+   if (st->loading)
+   {
+      ent->colormap = colormap ? cl.players[colormap - 1].translations
+                               : vid.colormap;
+      State_Block(st, u, 42);
+   }
+   ENT_I(ent->forcelink);
+   ENT_I(ent->update_type);
+   ENT_V(ent->msg_origins[0]);
+   ENT_V(ent->msg_origins[1]);
+   ENT_V(ent->msg_angles[0]);
+   ENT_V(ent->msg_angles[1]);
+   ENT_V(ent->origin);
+   ENT_V(ent->angles);
+   ENT_I(ent->frame);
+   ENT_I(ent->skinnum);
+   ENT_F(ent->syncbase);
+   ENT_I(ent->effects);
+   ENT_V(ent->previousorigin);
+   ENT_V(ent->currentorigin);
+   ENT_V(ent->previousangles);
+   ENT_V(ent->currentangles);
+   ENT_F(ent->previousframetime);
+   ENT_F(ent->currentframetime);
+   ENT_F(ent->previousorigintime);
+   ENT_F(ent->currentorigintime);
+   ENT_F(ent->previousanglestime);
+   ENT_F(ent->currentanglestime);
+   if (!st->loading)
+      State_Block(st, u, 42);
+#undef ENT_F
+#undef ENT_I
+#undef ENT_V
+   pose[0] = ent->previouspose;
+   pose[1] = ent->currentpose;
+   pose[2] = ent->previousframe;
+   pose[3] = ent->currentframe;
+   State_Shorts(st, pose, 4);
+   ent->previouspose  = pose[0];
+   ent->currentpose   = pose[1];
+   ent->previousframe = pose[2];
+   ent->currentframe  = pose[3];
+}
+
+/* The torches and the gibs that stay: in the level's leafs by efrags,
+ * which are made again where there are other ones than there were. */
+static void
+CL_FixedState(state_t *st)
+{
+   const int was_statics = cl.num_statics, was_gibs = cl_persist_gib_count;
+   const unsigned was_seq = cl_persist_gib_seq;
+   int i, statics = cl.num_statics;
+   qboolean was_changed = false;
+
+   State_Range(st, &statics, 0, MAX_STATIC_ENTITIES);
+   State_Range(st, &cl_persist_gib_count, 0, MAX_PERSIST_GIBS);
+   State_Range(st, &cl_persist_gib_next, 0, MAX_PERSIST_GIBS - 1);
+   State_Word(st, &cl_persist_gib_seq);
+   if (st->loading && (was_gibs != cl_persist_gib_count
+                       || was_seq != cl_persist_gib_seq
+                       || statics < was_statics))
+   {
+      for (i = statics; i < was_statics; i++)
+         R_RemoveEfrags(&cl_static_entities[i]);
+      for (i = 0; i < was_gibs; i++)
+         R_RemoveEfrags(&cl_persist_gibs[i]);
+      memset(cl_persist_gibs, 0, sizeof(cl_persist_gibs));
+      was_changed = true;
+   }
+   if (st->loading && statics < was_statics)
+      cl.num_statics = statics;	/* (still on its way in) */
+   for (i = 0; i < cl_persist_gib_count && !st->failed; i++)
+   {
+      CL_EntityState(st, &cl_persist_gibs[i]);
+      if (st->loading && was_changed && cl_persist_gibs[i].model)
+         R_AddEfrags(&cl_persist_gibs[i]);
+   }
+}
+
+void
+CL_State(state_t *st)
+{
+   int i, color, count, top_was, bottom_was;
+   const int joined = cl.worldmodel != NULL;
+
+   State_Range(st, (int *)&cls.state, ca_connected, ca_active);
+   State_Range(st, &cls.signon, 0, SIGNONS);
+   State_String(st, cls.spawnparms, sizeof(cls.spawnparms));
+   State_Range(st, &cls.demonum, -1, MAX_DEMOS);
+   State_Word(st, &cls.timedemo);
+   State_Word(st, &cls.forcetrack);
+   State_Word(st, &cls.td_lastframe);
+   State_Range(st, &cls.td_startframe, 0, 0x7fffffff);
+   State_Word(st, &cls.td_starttime);
+
+   State_Word(st, &cl.movemessages);
+   State_Words(st, cl.cmd.viewangles, 3);
+   State_Word(st, &cl.cmd.forwardmove);
+   State_Word(st, &cl.cmd.sidemove);
+   State_Word(st, &cl.cmd.upmove);
+   State_Words(st, cl.item_gettime, 32);
+   State_Word(st, &cl.faceanimtime);
+   State_Words(st, cl.mviewangles[0], 3);
+   State_Words(st, cl.mviewangles[1], 3);
+   State_Words(st, cl.viewangles, 3);
+   State_Words(st, cl.mvelocity[0], 3);
+   State_Words(st, cl.mvelocity[1], 3);
+   State_Words(st, cl.velocity, 3);
+   State_Words(st, cl.punchangle, 3);
+   State_Word(st, &cl.idealpitch);
+   State_Word(st, &cl.pitchvel);
+   State_Word(st, &cl.nodrift);
+   State_Word(st, &cl.driftmove);
+   State_Double(st, &cl.laststop);
+   State_Word(st, &cl.viewheight);
+   State_Word(st, &cl.crouch);
+   State_Word(st, &cl.paused);
+   State_Word(st, &cl.onground);
+   State_Word(st, &cl.inwater);
+   State_Word(st, &cl.intermission);
+   State_Word(st, &cl.completed_time);
+   State_Double(st, &cl.mtime[0]);
+   State_Double(st, &cl.mtime[1]);
+   State_Double(st, &cl.time);
+   State_Double(st, &cl.oldtime);
+   State_Word(st, &cl.last_received_message);
+   State_Range(st, &cl.viewentity, 0, MAX_EDICTS - 1);
+   State_Word(st, &cl.cdtrack);
+   State_Word(st, &cl.looptrack);
+
+   for (i = 0; i < MAX_LIGHTSTYLES; i++)
+   {
+      State_Range(st, &cl_lightstyle[i].length, 0, MAX_STYLESTRING);
+      State_Bytes(st, cl_lightstyle[i].map, MAX_STYLESTRING);
+   }
+   for (i = 0; i < MAX_DLIGHTS; i++)
+   {
+      dlight_t *dl = &cl_dlights[i];
+      color = dl->color ? (int)((dl->color - dl_colors[0]) / 4) : 0;
+      State_Word(st, &dl->key);
+      State_Words(st, dl->origin, 3);
+      State_Word(st, &dl->radius);
+      State_Word(st, &dl->die);
+      State_Word(st, &dl->decay);
+      State_Word(st, &dl->minlight);
+      State_Range(st, &color, 0, 3);
+      dl->color = dl_colors[color];
+   }
+
+   /* (what follows is there when the level's serverinfo has been) */
+   if (joined)
+   {
+      for (i = 0; i < cl.maxclients; i++)
+      {
+         player_info_t *player = &cl.players[i];
+         top_was    = player->topcolor;
+         bottom_was = player->bottomcolor;
+         State_String(st, player->name, sizeof(player->name));
+         State_Word(st, &player->entertime);
+         State_Word(st, &player->frags);
+         color = player->topcolor << 8 | player->bottomcolor;
+         State_Range(st, &color, 0, 0xffff);
+         player->topcolor    = color >> 8;
+         player->bottomcolor = color & 255;
+         if (player->topcolor != top_was || player->bottomcolor != bottom_was)
+            CL_NewTranslation(i);
+      }
+      CL_EntityState(st, &cl.viewent);
+      CL_FixedState(st);
+      count = cl.num_entities;
+      State_Range(st, &count, 0, MAX_EDICTS);
+      if (st->loading)
+      {
+         for (i = count; i < cl.num_entities; i++)
+            memset(&cl_entities[i], 0, sizeof(cl_entities[i]));
+         cl.num_entities = count;
+      }
+      for (i = 0; i < count && !st->failed; i++)
+         CL_EntityState(st, &cl_entities[i]);
+   }
+   State_Sizebuf(st, &cls.message);
 }

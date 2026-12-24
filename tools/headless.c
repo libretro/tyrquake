@@ -44,6 +44,19 @@
  * fifty: with --expect-audio the run fails unless the core still gets
  * all of its audio across.
  *
+ * Save states: --run-ahead N runs the core as RetroArch's run-ahead does,
+ * every frame followed by a save, N frames that are not heard and of
+ * which the last is shown, and a load.  --hashes FILE writes the number
+ * of each frame shown and a hash of it: with --run-ahead they are to be
+ * those of a plain run, and so is the sound.  --save-state N:FILE writes
+ * the state after frame N, --load-state N:FILE loads one before frame N
+ * (and from then on frames are numbered on from the one it was saved
+ * after), and --state-check N saves, loads and saves every N frames and
+ * fails the run unless both states are the same.  --hold ID:FROM:TO
+ * holds a RetroPad button.  --load-each N:PREFIX:COUNT:GAP loads PREFIX000
+ * and on, one every GAP frames from frame N, whether they are refused or
+ * not.  --state-times prints what they cost.
+ *
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
  * touches each frame's depth and motion vectors a frame late.  A
@@ -56,6 +69,7 @@
 #include <stdarg.h>
 #include <stdint.h>
 #include <dlfcn.h>
+#include <time.h>
 #include <vulkan/vulkan.h>
 #include "libretro.h"
 #include "libretro_vulkan.h"
@@ -77,6 +91,9 @@ static struct {
    void (*set_input_poll)(retro_input_poll_t);
    void (*set_input_state)(retro_input_state_t);
    void (*get_system_av_info)(struct retro_system_av_info *);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
 } core;
 
 #define MAX_OPTS 64
@@ -88,6 +105,12 @@ static const char *save_dir = "/tmp/hl_save";
 static const char *out_prefix = "/tmp/frame";
 static int   want_vulkan;
 static int   frame_no;
+/* Which frame of the game this is: ahead of frame_no in run-ahead. */
+static int   tick;
+static int   av_enable = 3;	/* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE */
+static FILE *hash_file;
+#define MAX_HOLDS 16
+static int   hold_id[MAX_HOLDS], hold_from[MAX_HOLDS], hold_to[MAX_HOLDS], hold_count;
 static int   want_gl;      /* 1 compat, 2 core */
 static unsigned up_w, up_h, up_calls, up_bad;
 /* HL_UPSCALE_TOGGLE=N: the upscaler is off for N frames, on for N, and
@@ -471,10 +494,10 @@ static uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want)
 static int should_dump(void)
 {
    int i;
-   if (dump_every && (frame_no % dump_every) == 0)
+   if (dump_every && (tick % dump_every) == 0)
       return 1;
    for (i = 0; i < dump_count; i++)
-      if (dump_list[i] == frame_no)
+      if (dump_list[i] == tick)
          return 1;
    return 0;
 }
@@ -490,6 +513,11 @@ static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
 {
    char path[1024];
    FILE *f;
+   if (!(av_enable & 1))
+      return;
+   if (hash_file && in_run)
+      fprintf(hash_file, "%d %016llx\n", tick,
+            (unsigned long long)fnv(rgb, (size_t)w * h * 3, 1469598103934665603ull));
    frame_hash_acc = fnv(rgb, (size_t)w * h * 3, frame_hash_acc ? frame_hash_acc : 1469598103934665603ull);
    if (expect_backend)
    {
@@ -502,7 +530,7 @@ static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
    }
    if (!should_dump())
       return;
-   snprintf(path, sizeof(path), "%s_%05d.ppm", out_prefix, frame_no);
+   snprintf(path, sizeof(path), "%s_%05d.ppm", out_prefix, tick);
    f = fopen(path, "wb");
    if (!f) return;
    fprintf(f, "P6\n%u %u\n255\n", w, h);
@@ -847,7 +875,15 @@ static void wav_header(FILE *f, unsigned rate, unsigned long frames)
 }
 static void input_poll(void) {}
 static int16_t input_state(unsigned p, unsigned d, unsigned i, unsigned id)
-{ (void)p; (void)d; (void)i; (void)id; return 0; }
+{
+   int k;
+   (void)i;
+   if (!p && d == RETRO_DEVICE_JOYPAD)
+      for (k = 0; k < hold_count; k++)
+         if (hold_id[k] == (int)id && tick >= hold_from[k] && tick < hold_to[k])
+            return 1;
+   return 0;
+}
 
 static bool env_cb(unsigned cmd, void *data)
 {
@@ -927,6 +963,9 @@ static bool env_cb(unsigned cmd, void *data)
             return false;
          *(const struct retro_hw_render_upscaler_interface **)data = &up_if;
          return true;
+      case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+         *(int *)data = av_enable;
+         return true;
       case RETRO_ENVIRONMENT_GET_CAN_DUPE:
          *(bool *)data = true;
          return true;
@@ -938,8 +977,41 @@ static bool env_cb(unsigned cmd, void *data)
 #define SYM(n) do { *(void **)&core.n = dlsym(h, "retro_" #n); \
    if (!core.n) { fprintf(stderr, "missing retro_" #n "\n"); return 1; } } while (0)
 
+static double now_us(void)
+{
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return t.tv_sec * 1e6 + t.tv_nsec * 1e-3;
+}
+
+static void *read_file(const char *path, size_t *size)
+{
+   void *p = NULL;
+   FILE *f = fopen(path, "rb");
+   if (!f)
+      return NULL;
+   fseek(f, 0, SEEK_END);
+   *size = (size_t)ftell(f);
+   fseek(f, 0, SEEK_SET);
+   p = malloc(*size + 1);
+   if (fread(p, 1, *size, f) != *size)
+      *size = 0;
+   fclose(f);
+   return p;
+}
+
 int main(int argc, char **argv)
 {
+   int run_ahead = 0, state_check = 0, state_times = 0, refused = 0, k;
+   int save_at = -1, load_at = -1;
+   const char *save_path = NULL, *load_path = NULL;
+   char each_prefix[512] = "";
+   int each_at = 0, each_count = 0, each_ok = 0, each_gap = 2;
+   unsigned char *state_a = NULL, *state_b = NULL;
+   size_t state_size;
+   double us_save = 0, us_load = 0;
+   unsigned n_save = 0, n_load = 0;
+   int tick_ahead = 0, state_bad = 0;
    void *h;
    struct retro_game_info gi;
    struct retro_system_av_info av;
@@ -974,6 +1046,25 @@ int main(int argc, char **argv)
       }
       else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect_backend = argv[++i];
       else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+      else if (!strcmp(argv[i], "--run-ahead") && i + 1 < argc) run_ahead = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--state-check") && i + 1 < argc) state_check = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--state-times")) state_times = 1;
+      else if (!strcmp(argv[i], "--load-each") && i + 1 < argc)
+         sscanf(argv[++i], "%d:%511[^:]:%d:%d", &each_at, each_prefix, &each_count, &each_gap);
+      else if (!strcmp(argv[i], "--hashes") && i + 1 < argc) hash_file = fopen(argv[++i], "w");
+      else if ((!strcmp(argv[i], "--save-state") || !strcmp(argv[i], "--load-state")) && i + 1 < argc)
+      {
+         const char *colon = strchr(argv[i + 1], ':');
+         if (!colon) { fprintf(stderr, "%s N:FILE\n", argv[i]); return 2; }
+         if (argv[i][2] == 's') { save_at = atoi(argv[i + 1]); save_path = colon + 1; }
+         else { load_at = atoi(argv[i + 1]); load_path = colon + 1; }
+         i++;
+      }
+      else if (!strcmp(argv[i], "--hold") && i + 1 < argc && hold_count < MAX_HOLDS)
+      {
+         if (sscanf(argv[++i], "%d:%d:%d", &hold_id[hold_count], &hold_from[hold_count], &hold_to[hold_count]) == 3)
+            hold_count++;
+      }
       else if (!strcmp(argv[i], "--dump") && i + 1 < argc)
       {
          char *s = argv[++i];
@@ -1006,7 +1097,7 @@ int main(int argc, char **argv)
    SYM(init); SYM(deinit); SYM(run); SYM(load_game); SYM(unload_game);
    SYM(set_environment); SYM(set_video_refresh); SYM(set_audio_sample);
    SYM(set_audio_sample_batch); SYM(set_input_poll); SYM(set_input_state);
-   SYM(get_system_av_info);
+   SYM(get_system_av_info); SYM(serialize_size); SYM(serialize); SYM(unserialize);
 
    if (want_vulkan && !vk_setup(validation))
    {
@@ -1031,15 +1122,106 @@ int main(int argc, char **argv)
    core.get_system_av_info(&av);
    if (hw_active && hw.context_reset)
       hw.context_reset();
+   state_size = core.serialize_size();
+   state_a    = (unsigned char *)calloc(1, state_size + 1);
+   state_b    = (unsigned char *)calloc(1, state_size + 1);
    audio_lumpy     = getenv("HL_AUDIO_LUMPY") != NULL;
    audio_per_frame = av.timing.sample_rate / av.timing.fps;
    for (frame_no = 0; frame_no < frames; frame_no++)
    {
       frame_no_for_fence = frame_no;
-      in_run = 1;
+      if (frame_no == load_at)
+      {
+         /* its last eight bytes are ours: the frame it was saved after */
+         size_t size = 0;
+         unsigned char *p = (unsigned char *)read_file(load_path, &size);
+         bool ok = p && size > 8 && core.unserialize(p, size - 8);
+         printf("state loaded: %s\n", ok ? "yes" : "no");
+         if (ok)
+            tick_ahead = (p[size - 8] | p[size - 7] << 8 | p[size - 6] << 16) + 1 - frame_no;
+         free(p);
+      }
+      if (each_count && frame_no >= each_at && each_gap > 0
+            && !((frame_no - each_at) % each_gap)
+            && (frame_no - each_at) / each_gap < each_count)
+      {
+         char path[600];
+         size_t size = 0;
+         void *p;
+         snprintf(path, sizeof(path), "%s%03d", each_prefix, (frame_no - each_at) / each_gap);
+         p = read_file(path, &size);
+         if (p && core.unserialize(p, size))
+            each_ok++;
+         free(p);
+      }
+      tick      = frame_no + tick_ahead;
+      av_enable = run_ahead ? 2 : 3;
+      in_run    = 1;
       core.run();
-      in_run = 0;
+      in_run    = 0;
+      if (run_ahead)
+      {
+         double t = now_us();
+         bool saved = core.serialize(state_a, state_size);
+         us_save += now_us() - t; n_save++;
+         if (!saved)
+            refused++;
+         for (k = 1; k <= run_ahead; k++)
+         {
+            tick++;
+            av_enable = k == run_ahead ? 1 : 0;
+            in_run    = 1;
+            core.run();
+            in_run    = 0;
+         }
+         t = now_us();
+         if (saved && !core.unserialize(state_a, state_size))
+            refused++;
+         us_load += now_us() - t; n_load++;
+      }
+      if (state_check && !(frame_no % state_check))
+      {
+         if (!core.serialize(state_a, state_size)
+               || !core.unserialize(state_a, state_size)
+               || !core.serialize(state_b, state_size))
+            refused++;
+         else if (memcmp(state_a, state_b, state_size))
+         {
+            size_t at = 0;
+            while (state_a[at] == state_b[at])
+               at++;
+            fprintf(stderr, "frame %d: the state differs from itself at byte %lu\n",
+                  frame_no, (unsigned long)at);
+            state_bad++;
+         }
+      }
+      if (frame_no == save_at)
+      {
+         FILE *f = fopen(save_path, "wb");
+         unsigned char mark[8] = { 0 };
+         mark[0] = (unsigned char)tick;
+         mark[1] = (unsigned char)(tick >> 8);
+         mark[2] = (unsigned char)(tick >> 16);
+         if (!f || !core.serialize(state_a, state_size))
+            refused++;
+         else
+         {
+            fwrite(state_a, 1, state_size, f);
+            fwrite(mark, 1, 8, f);
+         }
+         if (f) fclose(f);
+      }
    }
+   if (state_times && n_save && n_load)
+      printf("state %lu bytes, %d used, save %.0f us, load %.0f us\n",
+            (unsigned long)state_size, ((int *)(void *)state_a)[2],
+            us_save / n_save, us_load / n_load);
+   if (each_count)
+      printf("damaged states loaded %d of %d\n", each_ok, each_count);
+   if (hash_file)
+      fclose(hash_file);
+   if (state_check || run_ahead)
+      printf("states refused %d, different %d\n", refused, state_bad);
    resolution_option_at_end = resolution_option_visible;	/* (unloading shows it again) */
    if (wav_file)
    {
@@ -1077,6 +1259,8 @@ int main(int argc, char **argv)
    }
    if (vk_validation_errors)
       return 3;
+   if (refused || state_bad)
+      return 10;
    if (expect_audio)
    {
       printf("audio frames %lu, samples heard %lu, at full scale %lu, steps %lu\n",

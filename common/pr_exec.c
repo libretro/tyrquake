@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "host.h"
 #include "quakedef.h"
+#include "savestate.h"
 
 typedef struct {
     int s;
@@ -380,7 +381,7 @@ PR_ExecuteProgram(func_t fnum)
     const unsigned edict_bytes = sv.max_edicts * pr_edict_size;
     const unsigned entityfields = progs->entityfields;
 
-    if (!fnum || fnum >= progs->numfunctions) {
+    if (!fnum || (unsigned)fnum >= (unsigned)progs->numfunctions) {
 	if (pr_global_struct->self)
 	    ED_Print(PROG_TO_EDICT(pr_global_struct->self));
 	Host_Error("PR_ExecuteProgram: NULL function");
@@ -741,6 +742,10 @@ PR_ExecuteProgram(func_t fnum)
 static const char **pr_strtbl = NULL;
 static int pr_strtbl_size;
 static int num_prstr;
+/* Strings a loaded state has that the level does not: ones out of a saved
+ * game that was loaded over it, mostly.  Kept for as long as the level. */
+static char pr_kept[16384];
+static int pr_kept_used;
 
 void
 PR_InitStringTable(void)
@@ -751,6 +756,7 @@ PR_InitStringTable(void)
     }
     pr_strtbl_size = 0;
     num_prstr = 0;
+    pr_kept_used = 0;
 }
 
 const char *
@@ -781,6 +787,13 @@ PR_GetString(int num)
     return s;
 }
 
+static void
+PR_GrowStringTable(void)
+{
+    pr_strtbl_size += PR_STRTBL_CHUNK;
+    pr_strtbl = (const char**)Z_Realloc(pr_strtbl, pr_strtbl_size * sizeof(char *));
+}
+
 int
 PR_SetString(const char *s)
 {
@@ -792,13 +805,97 @@ PR_SetString(const char *s)
 		break;
 	if (i < num_prstr)
 	    return -i - 1;
-	if (num_prstr == pr_strtbl_size) {
-	    pr_strtbl_size += PR_STRTBL_CHUNK;
-	    pr_strtbl = (const char**)Z_Realloc(pr_strtbl, pr_strtbl_size * sizeof(char *));
-	}
+	if (num_prstr == pr_strtbl_size)
+	    PR_GrowStringTable();
 	pr_strtbl[num_prstr] = s;
 	num_prstr++;
 	return -num_prstr;
     }
     return (int)(s - pr_strings);
+}
+
+/* Somewhere the text is that stays there as long as the level does. */
+static const char *
+PR_FindString(const char *text, int known)
+{
+    const char *s;
+    int i;
+
+    for (i = 0; i < known; i++) {
+	s = pr_strtbl[i];
+	if (s && !SV_IsClientName(s) && !PR_IsTempString(s)
+	    && !strcmp(s, text))
+	    return s;
+    }
+    for (i = 0; i < pr_kept_used; i += (int)strlen(pr_kept + i) + 1)
+	if (!strcmp(pr_kept + i, text))
+	    return pr_kept + i;
+    i = (int)strlen(text) + 1;
+    if (i > (int)sizeof(pr_kept) - pr_kept_used)
+	return NULL;
+    s = pr_kept + pr_kept_used;
+    memcpy(pr_kept + pr_kept_used, text, i);
+    pr_kept_used += i;
+    return s;
+}
+
+/* The table that the program's negative string numbers index.  A string
+ * goes in as its text, or as what it is where the text is not its own. */
+void
+PR_State(state_t *st)
+{
+    enum { is_text = 0, is_temp = 1, is_client = 2 };
+    char text[1024];
+    const char *s;
+    int i, kind, len, count = num_prstr;
+    const int known = num_prstr;
+
+    State_Range(st, &count, 0, 0x10000);
+    for (i = 0; i < count && !st->failed; i++) {
+	s = !st->loading ? pr_strtbl[i] : NULL;
+	if (!s)
+	    s = "";
+	kind = is_text;
+	if (!st->loading) {
+	    if (PR_IsTempString(s))
+		kind = is_temp;
+	    else if (SV_IsClientName(s))
+		kind = is_client + SV_IsClientName(s) - 1;
+	}
+	State_Range(st, &kind, 0, is_client + svs.maxclients - 1);
+	if (kind == is_text) {
+	    /* (nothing in the table is longer, but for a map's own texts) */
+	    len = (int)strlen(s);
+	    if (len > (int)sizeof(text) - 1)
+		len = (int)sizeof(text) - 1;
+	    State_Range(st, &len, 0, (int)sizeof(text) - 1);
+	    if (!st->loading)
+		memcpy(text, s, len);
+	    if (len)
+		State_Bytes(st, text, len);
+	    text[len] = '\0';
+	}
+	if (!st->loading || st->failed)
+	    continue;
+	if (kind == is_temp)
+	    s = PR_TempString();
+	else if (kind >= is_client)
+	    s = svs.clients[kind - is_client].name;
+	else if (i < known && pr_strtbl[i] && !PR_IsTempString(pr_strtbl[i])
+		 && !SV_IsClientName(pr_strtbl[i])
+		 && !strncmp(pr_strtbl[i], text, sizeof(text) - 1))
+	    continue;		/* as it is already */
+	else {
+	    s = PR_FindString(text, i < known ? known : i);
+	    if (!s) {
+		st->failed = true;
+		return;
+	    }
+	}
+	if (i == pr_strtbl_size)
+	    PR_GrowStringTable();
+	pr_strtbl[i] = s;
+    }
+    if (st->loading && !st->failed)
+	num_prstr = count;
 }

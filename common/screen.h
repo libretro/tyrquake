@@ -51,6 +51,9 @@ extern int scr_fullupdate;	/* set to 0 to force full redraw */
 extern int clearnotify;		/* set to 0 whenever notify text is drawn */
 extern qboolean scr_disabled_for_loading;
 extern qboolean scr_skipupdate;
+/* The frontend shows nobody this frame (run-ahead, fast-forward): all that
+ * drawing it moves on is moved on, and nothing is drawn. */
+extern qboolean scr_unseen;
 extern qboolean scr_block_drawing;
 extern cvar_t scr_viewsize;
 extern cvar_t scr_fov;

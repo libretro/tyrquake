@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "quakedef.h"
 #include "sys.h"
+#include "savestate.h"
 
 /* FIXME - quick hack to enable merging of NQ/QWSV shared code */
 /* What is wrong here ends the server: nothing below is written to be
@@ -1399,4 +1400,82 @@ NUM_FOR_EDICT(const edict_t *e)
     if (b < 0 || b >= sv.num_edicts)
 	SV_Error("%s: bad pointer", __func__);
     return b;
+}
+
+/* Entities are byte offsets in the program's variables, and how far they
+ * are apart depends on the machine: a state has their numbers. */
+static int
+ED_StateEntity(int v, qboolean loading)
+{
+    if (loading)
+	return v > 0 && v < sv.max_edicts ? v * pr_edict_size : 0;
+    return v > 0 && !(v % pr_edict_size) ? v / pr_edict_size : 0;
+}
+
+static void
+ED_StateGlobals(const byte *entities, qboolean loading)
+{
+    int *globals = (int *)pr_globals;
+    int i;
+
+    for (i = 0; i < progs->numglobals && i < 65536; i++)
+	if (entities[i >> 3] & (1 << (i & 7)))
+	    globals[i] = ED_StateEntity(globals[i], loading);
+}
+
+#define ED_STATE_FIELDS 128	/* entity fields; more are not known of */
+void
+ED_State(state_t *st)
+{
+    static int block[4096];	/* (the most fields there may be) */
+    static byte seen[65536 / 8];
+    int fields[ED_STATE_FIELDS];
+    int num_fields = 0, count = sv.num_edicts;
+    const int words = progs->entityfields;
+    int i, k, n, flags;
+    edict_t *ent;
+
+    /* The globals, those that are entities converted in place for as long
+     * as it takes.  (Two names may share one global.) */
+    memset(seen, 0, sizeof(seen));
+    for (i = 0; i < progs->numglobaldefs; i++)
+	if ((pr_globaldefs[i].type & ~DEF_SAVEGLOBAL) == ev_entity
+	    && pr_globaldefs[i].ofs < progs->numglobals)
+	    seen[pr_globaldefs[i].ofs >> 3] |= 1 << (pr_globaldefs[i].ofs & 7);
+    if (!st->loading)
+	ED_StateGlobals(seen, false);
+    State_Words(st, (int *)pr_globals, progs->numglobals);
+    ED_StateGlobals(seen, true);
+
+    for (i = 0; i < progs->numfielddefs && num_fields < ED_STATE_FIELDS; i++)
+	if ((pr_fielddefs[i].type & ~DEF_SAVEGLOBAL) == ev_entity
+	    && pr_fielddefs[i].ofs < words) {
+	    for (k = 0; k < num_fields; k++)
+		if (fields[k] == pr_fielddefs[i].ofs)
+		    break;
+	    if (k == num_fields)
+		fields[num_fields++] = pr_fielddefs[i].ofs;
+	}
+
+    State_Range(st, &count, svs.maxclients + 1, sv.max_edicts);
+    sv.num_edicts = count;
+    for (n = 0; n < count && !st->failed; n++) {
+	ent = EDICT_NUM(n);
+	flags = (ent->free ? 1 : 0) | (ent->num_leafs ? 2 : 0);
+	State_Word(st, &flags);
+	State_Word(st, &ent->freetime);
+	if (!st->loading) {
+	    memcpy(block, &ent->v, words * sizeof(int));
+	    for (i = 0; i < num_fields; i++)
+		block[fields[i]] = ED_StateEntity(block[fields[i]], false);
+	}
+	State_Block(st, block, words);
+	if (st->loading) {
+	    for (i = 0; i < num_fields; i++)
+		block[fields[i]] = ED_StateEntity(block[fields[i]], true);
+	    memcpy(&ent->v, block, words * sizeof(int));
+	    ent->free      = flags & 1;
+	    ent->num_leafs = flags >> 1 & 1;	/* found by SV_WorldState */
+	}
+    }
 }

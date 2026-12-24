@@ -116,6 +116,10 @@ typedef struct {
     qboolean timedemo;
     int forcetrack;		/* -1 = use normal cd track */
     RFILE *demofile;
+    char demoname[MAX_QPATH];	/* as it was opened */
+    int demostart;		/* where in demofile it begins, */
+    int demomsg;		/* where in it the message in hand does, */
+    int demolevel;		/* and the last serverinfo's */
     int td_lastframe;		/* to meter out one message a frame */
     int td_startframe;		/* host_framecount at start */
     float td_starttime;		/* realtime at second frame of timedemo */
@@ -146,7 +150,7 @@ typedef struct {
     float faceanimtime;		/* countdown: remaining sbar pain-frame duration (was: cl.time at which to stop showing); aged once per frame in CL_ReadFromServer */
 
     cshift_t cshifts[NUM_CSHIFTS];	/* color shifts for damage, powerups */
-    cshift_t prev_cshifts[NUM_CSHIFTS];	/* and content types */
+					/* and content types */
 
 /* the client maintains its own idea of view angles, which are */
 /* sent to the server each frame.  The server sets punchangle when */
@@ -205,6 +209,9 @@ typedef struct {
     struct efrag_s *free_efrags;
     int num_entities;		/* held in cl_entities array */
     int num_statics;		/* held in cl_staticentities array */
+    int signon_seen;		/* the last signon message that came: what
+				 * there is of the level so far (cls.signon
+				 * goes back when the server reconnects) */
     entity_t viewent;		/* the gun model */
 
     int cdtrack, looptrack;	/* cd audio */
@@ -334,6 +341,9 @@ void CL_BaseMove(usercmd_t *cmd);
 /* cl_demo.c */
 /**/
 void CL_StopPlayback(void);
+qboolean CL_OpenDemo(const char *name);
+int CL_DemoTell(void);
+qboolean CL_DemoSeek(int at);
 int CL_GetMessage(void);
 
 void CL_TimeDemo_f(void);
@@ -344,6 +354,7 @@ struct stree_root *CL_Demo_Arg_f(const char *arg);
 /* cl_parse.c */
 /**/
 void CL_ParseServerMessage(void);
+void CL_NewTranslation(int slot);
 
 /**/
 /* view.c */
@@ -353,6 +364,7 @@ void V_StopPitchDrift(void);
 
 void V_RenderView(void);
 void V_UpdatePalette(void);
+void V_ResetPalette(void);
 void V_Register(void);
 void V_ParseDamage(void);
 void V_SetContentsColor(int contents);

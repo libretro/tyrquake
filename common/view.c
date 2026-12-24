@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "rhi.h"
 #include "screen.h"
 #include "view.h"
+#include "savestate.h"
 
 /*
  * The view is allowed to move slightly from it's true position for bobbing,
@@ -84,6 +85,10 @@ float   v_step_elapsed;
 
 static int old_health = 100;
 static float old_velocity_z = 0.0;
+static float gun_oldyaw, gun_oldpitch;	/* the view model's, last frame */
+static cshift_t v_shown[NUM_CSHIFTS];	/* the shifts the palette was last
+					 * made with: not the client's, which
+					 * a new level clears */
 
 /*
 ===============
@@ -448,10 +453,10 @@ V_cshift_f
 */
 static void V_cshift_f(void)
 {
-    cshift_empty.destcolor[0] = atoi(Cmd_Argv(1));
-    cshift_empty.destcolor[1] = atoi(Cmd_Argv(2));
-    cshift_empty.destcolor[2] = atoi(Cmd_Argv(3));
-    cshift_empty.percent = atoi(Cmd_Argv(4));
+    cshift_empty.destcolor[0] = qclamp(atoi(Cmd_Argv(1)), 0, 255);
+    cshift_empty.destcolor[1] = qclamp(atoi(Cmd_Argv(2)), 0, 255);
+    cshift_empty.destcolor[2] = qclamp(atoi(Cmd_Argv(3)), 0, 255);
+    cshift_empty.percent = qclamp(atoi(Cmd_Argv(4)), 0, 256);
 }
 
 
@@ -540,11 +545,21 @@ static void V_DropCShift (cshift_t *cs, float droprate)
 {
    if (cs->time < 0)
       cs->percent = 0;
-   else if ((cs->percent = cs->initialpct - (cl.time - cs->time) * droprate) <= 0)
+   else if ((cs->percent = cs->initialpct - qmax(cl.time - cs->time, 0.0) * droprate) <= 0)
    {
       cs->percent = 0;
       cs->time = -1;
    }
+}
+
+/* The palette as it is with no shifts, until the next frame says */
+void V_ResetPalette(void)
+{
+   int i;
+
+   VID_SetPalette(host_basepal);
+   for (i = 0; i < NUM_CSHIFTS; i++)
+      v_shown[i].percent = -1;
 }
 
 /*
@@ -566,16 +581,16 @@ void V_UpdatePalette(void)
 
    for (i = 0; i < NUM_CSHIFTS; i++)
    {
-      if (cl.cshifts[i].percent != cl.prev_cshifts[i].percent)
+      if (cl.cshifts[i].percent != v_shown[i].percent)
       {
          newobj = true;
-         cl.prev_cshifts[i].percent = cl.cshifts[i].percent;
+         v_shown[i].percent = cl.cshifts[i].percent;
       }
       for (j = 0; j < 3; j++)
-         if (cl.cshifts[i].destcolor[j] != cl.prev_cshifts[i].destcolor[j])
+         if (cl.cshifts[i].destcolor[j] != v_shown[i].destcolor[j])
          {
             newobj = true;
-            cl.prev_cshifts[i].destcolor[j] = cl.cshifts[i].destcolor[j];
+            v_shown[i].destcolor[j] = cl.cshifts[i].destcolor[j];
          }
    }
 
@@ -640,8 +655,6 @@ CalcGunAngle
 static void CalcGunAngle(void)
 {
    float move;
-   static float oldyaw = 0;
-   static float oldpitch = 0;
    float yaw   = r_refdef.viewangles[YAW];
    float pitch = -r_refdef.viewangles[PITCH];
 
@@ -657,27 +670,27 @@ static void CalcGunAngle(void)
    if (pitch < -10)
       pitch = -10;
    move = host_frametime * 20;
-   if (yaw > oldyaw)
+   if (yaw > gun_oldyaw)
    {
-      if (oldyaw + move < yaw)
-         yaw = oldyaw + move;
+      if (gun_oldyaw + move < yaw)
+         yaw = gun_oldyaw + move;
    }
    else
    {
-      if (oldyaw - move > yaw)
-         yaw = oldyaw - move;
+      if (gun_oldyaw - move > yaw)
+         yaw = gun_oldyaw - move;
    }
 
-   if (pitch > oldpitch) {
-      if (oldpitch + move < pitch)
-         pitch = oldpitch + move;
+   if (pitch > gun_oldpitch) {
+      if (gun_oldpitch + move < pitch)
+         pitch = gun_oldpitch + move;
    } else {
-      if (oldpitch - move > pitch)
-         pitch = oldpitch - move;
+      if (gun_oldpitch - move > pitch)
+         pitch = gun_oldpitch - move;
    }
 
-   oldyaw = yaw;
-   oldpitch = pitch;
+   gun_oldyaw = yaw;
+   gun_oldpitch = pitch;
 
    cl.viewent.angles[YAW] = r_refdef.viewangles[YAW] + yaw;
    cl.viewent.angles[PITCH] = -(r_refdef.viewangles[PITCH] + pitch);
@@ -1000,6 +1013,9 @@ void V_RenderView(void)
     * HW backend became active. */
    R_PrepareFrame();
 
+   if (scr_unseen)
+      return;
+
    if (g_rhi && g_rhi->draw_view)
       g_rhi->draw_view(&r_refdef);
    else
@@ -1055,4 +1071,34 @@ void V_Init(void)
    Cvar_RegisterVariable(&v_gamma);
    Cvar_RegisterVariable(&v_contrast);
    Cvar_RegisterVariable(&v_brightness);
+}
+
+void
+V_State(state_t *st)
+{
+    int i, j;
+
+    /* What colors the screen, the console with no game behind it as
+     * well: the shifts, and the items some come from. */
+    for (i = 0; i < NUM_CSHIFTS; i++) {
+	for (j = 0; j < 3; j++)
+	    State_Range(st, &cl.cshifts[i].destcolor[j], 0, 255);
+	State_Range(st, &cl.cshifts[i].percent, 0, 256);
+	State_Double(st, &cl.cshifts[i].time);
+	State_Range(st, &cl.cshifts[i].initialpct, 0, 256);
+    }
+    State_Words(st, cl.stats, MAX_CL_STATS);
+    State_Word(st, &v_dmg_time);
+    State_Word(st, &v_dmg_roll);
+    State_Word(st, &v_dmg_pitch);
+    State_Word(st, &v_oldz);
+    State_Word(st, &v_stepz);
+    State_Word(st, &v_step_elapsed);
+    State_Word(st, &old_health);
+    State_Word(st, &old_velocity_z);
+    State_Word(st, &gun_oldyaw);
+    State_Word(st, &gun_oldpitch);
+    for (j = 0; j < 3; j++)
+	State_Range(st, &cshift_empty.destcolor[j], 0, 255);
+    State_Range(st, &cshift_empty.percent, 0, 256);
 }
