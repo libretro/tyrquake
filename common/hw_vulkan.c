@@ -23,6 +23,8 @@
 #include <libretro_vulkan.h>
 
 #include "shaders/generated/spv/hw_vs.h"
+#include "shaders/generated/spv/hw_model_vs.h"
+#include "shaders/generated/spv/hw_motion_model_vs.h"
 #include "shaders/generated/spv/hw_lit_fs.h"
 #include "shaders/generated/spv/hw_turb_fs.h"
 #include "shaders/generated/spv/hw_sky_fs.h"
@@ -137,9 +139,9 @@ static VkPipelineLayout vk_pipe_layout;
 static VkDescriptorPool vk_desc_pool;
 static VkSampler        vk_sampler_point, vk_sampler_linear;
 static VkPipeline       vk_pipes[HW_PIPE_COUNT], vk_mv_pipe;
-static VkPipeline       vk_motion_pipe;   /* entities that moved */
-static VkShaderModule   vk_vs, vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
-static VkShaderModule   vk_motion_vs, vk_motion_fs;
+static VkPipeline       vk_motion_pipe[2];   /* entities that moved; posed */
+static VkShaderModule   vk_vs[2], vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
+static VkShaderModule   vk_motion_vs[2], vk_motion_fs;
 
 static vk_slot_t       *vk_slots;
 #define VK_FRAME_SLOTS 4
@@ -920,6 +922,30 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     return true;
 }
 
+/* Binds what a draw reads its vertices from; *cur is the buffer that is
+ * bound now, -2 for none that another draw could go on with. */
+static void vk_bind_vertices(vk_slot_t *s, const hw_draw_t *d, int *cur)
+{
+    if (hw_pipe_desc[d->pipe].posed)
+    {
+        VkBuffer     buf[3];
+        VkDeviceSize at[3];
+        buf[0] = buf[1] = buf[2] = vk_vbs[d->vb].buf;
+        at[0]  = d->st;
+        at[1]  = d->pose[0];
+        at[2]  = d->pose[1];
+        vkf.CmdBindVertexBuffers(s->cmd, 0, 3, buf, at);
+        *cur = -2;
+    }
+    else if (d->vb != *cur)
+    {
+        const VkDeviceSize zero = 0;
+        vkf.CmdBindVertexBuffers(s->cmd, 0, 1,
+            d->vb == HW_VB_STREAM ? &s->verts.buf : &vk_vbs[d->vb].buf, &zero);
+        *cur = d->vb;
+    }
+}
+
 static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_verts, unsigned num_indices,
                            unsigned num_consts, const int *scissor)
@@ -930,7 +956,6 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     VkViewport vp;
     VkRect2D full, view;
     VkSubmitInfo si;
-    VkDeviceSize zero = 0;
     unsigned i;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
@@ -992,12 +1017,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
             vkf.CmdSetScissor(s->cmd, 0, 1, sc ? &view : &full);
             cur_sc = sc;
         }
-        if (d->vb != cur_vb)
-        {
-            vkf.CmdBindVertexBuffers(s->cmd, 0, 1,
-                d->vb == HW_VB_STREAM ? &s->verts.buf : &vk_vbs[d->vb].buf, &zero);
-            cur_vb = d->vb;
-        }
+        vk_bind_vertices(s, d, &cur_vb);
         if (d->consts != cur_consts)
         {
             uint32_t dyn = (uint32_t)(d->consts * vk_ubo_stride);
@@ -1049,7 +1069,8 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
 
         /* Entities that moved, over what the depth pass wrote. */
-        cur_pipe = cur_vb = -1;
+        cur_pipe = -1;
+        cur_vb   = -2;
         for (i = 0; i < num_draws; i++)
         {
             const hw_draw_t *d = &draws[i];
@@ -1059,18 +1080,14 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
             if (d->vb != HW_VB_STREAM && (d->vb < 0 || !vk_vbs[d->vb].buf))
                 continue;
             if (cur_pipe < 0)
-            {
                 vkf.CmdSetScissor(s->cmd, 0, 1, &view);
-                vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    vk_motion_pipe);
-                cur_pipe = 0;
-            }
-            if (d->vb != cur_vb)
+            if (cur_pipe != hw_pipe_desc[d->pipe].posed)
             {
-                vkf.CmdBindVertexBuffers(s->cmd, 0, 1,
-                    d->vb == HW_VB_STREAM ? &s->verts.buf : &vk_vbs[d->vb].buf, &zero);
-                cur_vb = d->vb;
+                cur_pipe = hw_pipe_desc[d->pipe].posed;
+                vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                    vk_motion_pipe[cur_pipe]);
             }
+            vk_bind_vertices(s, d, &cur_vb);
             dyn = (uint32_t)(d->motion * vk_ubo_stride);
             vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
@@ -1149,8 +1166,8 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
                               qboolean vertex_input)
 {
     VkPipelineShaderStageCreateInfo stages[2];
-    VkVertexInputBindingDescription bind;
-    VkVertexInputAttributeDescription attr[4];
+    VkVertexInputBindingDescription bind[3];
+    VkVertexInputAttributeDescription attr[5];
     VkPipelineVertexInputStateCreateInfo vi;
     VkPipelineInputAssemblyStateCreateInfo ia;
     VkPipelineViewportStateCreateInfo vps;
@@ -1163,6 +1180,7 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     VkDynamicState dyns[2];
     VkGraphicsPipelineCreateInfo ci;
     VkPipeline p = VK_NULL_HANDLE;
+    unsigned i;
 
     memset(stages, 0, sizeof(stages));
     stages[0].sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
@@ -1174,21 +1192,38 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     stages[1].module = fs;
     stages[1].pName  = "main";
 
-    bind.binding   = 0;
-    bind.stride    = sizeof(hw_vertex_t);
-    bind.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+    memset(bind, 0, sizeof(bind));
     memset(attr, 0, sizeof(attr));
+    bind[0].stride = sizeof(hw_vertex_t);
     attr[0].location = 0; attr[0].format = VK_FORMAT_R32G32B32_SFLOAT; attr[0].offset = 0;
     attr[1].location = 1; attr[1].format = VK_FORMAT_R32G32_SFLOAT;    attr[1].offset = 12;
     attr[2].location = 2; attr[2].format = VK_FORMAT_R32G32_SFLOAT;    attr[2].offset = 20;
     attr[3].location = 3; attr[3].format = VK_FORMAT_R8G8B8A8_UNORM;   attr[3].offset = 28;
+    if (desc->posed)
+    {
+        /* texture coordinates, then the two poses */
+        bind[0].stride  = 2 * sizeof(float);
+        bind[1].binding = 1;
+        bind[1].stride  = sizeof(hw_pose_t);
+        bind[2].binding = 2;
+        bind[2].stride  = sizeof(hw_pose_t);
+        for (i = 1; i < 5; i++)
+        {
+            attr[i].location = i;
+            attr[i].binding  = (i + 1) / 2;
+            attr[i].format   = VK_FORMAT_R8G8B8A8_UNORM;
+            attr[i].offset   = (i & 1) ? offsetof(hw_pose_t, pos)
+                                       : offsetof(hw_pose_t, normal);
+        }
+        attr[0].format = VK_FORMAT_R32G32_SFLOAT;
+    }
     memset(&vi, 0, sizeof(vi));
     vi.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO;
     if (vertex_input)
     {
-        vi.vertexBindingDescriptionCount   = 1;
-        vi.pVertexBindingDescriptions      = &bind;
-        vi.vertexAttributeDescriptionCount = 4;
+        vi.vertexBindingDescriptionCount   = desc->posed ? 3 : 1;
+        vi.pVertexBindingDescriptions      = bind;
+        vi.vertexAttributeDescriptionCount = desc->posed ? 5 : 4;
         vi.pVertexAttributeDescriptions    = attr;
     }
     memset(&ia, 0, sizeof(ia));
@@ -1326,8 +1361,10 @@ static qboolean vk_resources_create(void)
     VkPhysicalDeviceProperties      props;
     VkFormatProperties              fp;
     unsigned i, mask;
-    static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0 };
-    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 1, 0 };
+    static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0, 0 };
+    static const hw_pipe_desc_t motion_desc[2] = {
+        { 0, 0, 0, 1, 0, 0 }, { 0, 0, 0, 1, 0, 1 }
+    };
 
     vkf.GetPhysicalDeviceMemoryProperties(vk_gpu, &vk_memprops);
     vkf.GetPhysicalDeviceProperties(vk_gpu, &props);
@@ -1411,7 +1448,8 @@ static qboolean vk_resources_create(void)
     if (!vk_render_passes())
         return false;
 
-    vk_vs               = vk_module(spv_hw_vs, spv_hw_vs_size);
+    vk_vs[0]            = vk_module(spv_hw_vs, spv_hw_vs_size);
+    vk_vs[1]            = vk_module(spv_hw_model_vs, spv_hw_model_vs_size);
     vk_fs[HW_FS_LIT]    = vk_module(spv_hw_lit_fs, spv_hw_lit_fs_size);
     vk_fs[HW_FS_TURB]   = vk_module(spv_hw_turb_fs, spv_hw_turb_fs_size);
     vk_fs[HW_FS_SKY]    = vk_module(spv_hw_sky_fs, spv_hw_sky_fs_size);
@@ -1420,7 +1458,7 @@ static qboolean vk_resources_create(void)
     vk_mv_fs            = vk_module(spv_hw_mv_fs, spv_hw_mv_fs_size);
     for (i = 0; i < HW_PIPE_COUNT; i++)
     {
-        vk_pipes[i] = vk_pipeline(vk_vs, vk_fs[hw_pipe_desc[i].fs],
+        vk_pipes[i] = vk_pipeline(vk_vs[hw_pipe_desc[i].posed], vk_fs[hw_pipe_desc[i].fs],
                                   &hw_pipe_desc[i], vk_pass, true);
         if (!vk_pipes[i])
             return false;
@@ -1428,12 +1466,17 @@ static qboolean vk_resources_create(void)
     vk_mv_pipe = vk_pipeline(vk_mv_vs, vk_mv_fs, &mv_desc, vk_mv_pass, false);
     if (!vk_mv_pipe)
         return false;
-    vk_motion_vs = vk_module(spv_hw_motion_vs, spv_hw_motion_vs_size);
-    vk_motion_fs = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
-    vk_motion_pipe = vk_pipeline(vk_motion_vs, vk_motion_fs, &motion_desc,
-                                 vk_mv_pass, true);
-    if (!vk_motion_pipe)
-        return false;
+    vk_motion_vs[0] = vk_module(spv_hw_motion_vs, spv_hw_motion_vs_size);
+    vk_motion_vs[1] = vk_module(spv_hw_motion_model_vs, spv_hw_motion_model_vs_size);
+    vk_motion_fs    = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
+    for (i = 0; i < 2; i++)
+    {
+        vk_motion_pipe[i] = vk_pipeline(vk_motion_vs[i], vk_motion_fs,
+                                        &motion_desc[i], vk_mv_pass, true);
+        if (!vk_motion_pipe[i])
+            return false;
+    }
+    hw_gpu_poses = true;
 
     /* A fixed ring: the frame being drawn, and the three before it that
      * the frontend may still be showing or holding for its video thread. */
@@ -1535,13 +1578,18 @@ static void vk_resources_destroy(void)
             vkf.DestroyPipeline(vk_dev, vk_pipes[i], NULL);
     if (vk_mv_pipe)
         vkf.DestroyPipeline(vk_dev, vk_mv_pipe, NULL);
-    if (vk_vs)
-        vkf.DestroyShaderModule(vk_dev, vk_vs, NULL);
+    for (i = 0; i < 2; i++)
+    {
+        if (vk_vs[i])
+            vkf.DestroyShaderModule(vk_dev, vk_vs[i], NULL);
+        if (vk_motion_pipe[i])
+            vkf.DestroyPipeline(vk_dev, vk_motion_pipe[i], NULL);
+        if (vk_motion_vs[i])
+            vkf.DestroyShaderModule(vk_dev, vk_motion_vs[i], NULL);
+    }
     for (i = 0; i < HW_FS_COUNT; i++)
         if (vk_fs[i])
             vkf.DestroyShaderModule(vk_dev, vk_fs[i], NULL);
-    if (vk_motion_pipe) vkf.DestroyPipeline(vk_dev, vk_motion_pipe, NULL);
-    if (vk_motion_vs) vkf.DestroyShaderModule(vk_dev, vk_motion_vs, NULL);
     if (vk_motion_fs) vkf.DestroyShaderModule(vk_dev, vk_motion_fs, NULL);
     if (vk_mv_vs) vkf.DestroyShaderModule(vk_dev, vk_mv_vs, NULL);
     if (vk_mv_fs) vkf.DestroyShaderModule(vk_dev, vk_mv_fs, NULL);
@@ -1557,13 +1605,13 @@ static void vk_resources_destroy(void)
             vkf.DestroyDescriptorSetLayout(vk_dev, vk_layout_tex[i], NULL);
     if (vk_pool) vkf.DestroyCommandPool(vk_dev, vk_pool, NULL);
     memset(vk_pipes, 0, sizeof(vk_pipes));
-    vk_vs = VK_NULL_HANDLE;
+    memset(vk_vs, 0, sizeof(vk_vs));
     memset(vk_fs, 0, sizeof(vk_fs));
     memset(vk_tex, 0, sizeof(vk_tex));
     vk_mv_pipe = VK_NULL_HANDLE;
     vk_mv_vs = vk_mv_fs = VK_NULL_HANDLE;
-    vk_motion_pipe = VK_NULL_HANDLE;
-    vk_motion_vs   = VK_NULL_HANDLE;
+    memset(vk_motion_pipe, 0, sizeof(vk_motion_pipe));
+    memset(vk_motion_vs, 0, sizeof(vk_motion_vs));
     vk_motion_fs = VK_NULL_HANDLE;
     vk_pass = vk_mv_pass = VK_NULL_HANDLE;
     vk_sampler_point = vk_sampler_linear = VK_NULL_HANDLE;

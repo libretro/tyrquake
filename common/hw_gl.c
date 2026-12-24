@@ -220,7 +220,7 @@ static qboolean  gl_core, gl_have_vbo, gl_have_combine, gl_have_multitex;
 static gl_tex_t  gl_tex[HW_MAX_TEXTURES];
 static gl_vb_t   gl_vbs[GL_MAX_VBS];
 static GLuint    gl_stream_vb, gl_stream_ib, gl_vao;
-static GLuint    gl_arb_vp, gl_arb_fp[HW_FS_COUNT];
+static GLuint    gl_arb_vp[2], gl_arb_fp[HW_FS_COUNT];
 static gl_glsl_t gl_glsl[HW_PIPE_COUNT];
 static int       gl_w, gl_h;
 static qboolean  gl_in_frame;
@@ -248,6 +248,30 @@ static const char arb_vp[] =
     "MOV result.texcoord[0].zw, vertex.attrib[2].xyxy;\n"
     "MUL result.texcoord[1], vertex.attrib[3], tint;\n"
     "MOV result.texcoord[2], pos;\n"
+    "END\n";
+
+static const char arb_vp_model[] =
+    "!!ARBvp1.0\n"
+    "ATTRIB st = vertex.attrib[0];\n"
+    "ATTRIB pa = vertex.attrib[1];\nATTRIB na = vertex.attrib[2];\n"
+    "ATTRIB pb = vertex.attrib[3];\nATTRIB nb = vertex.attrib[4];\n"
+    "PARAM c0 = program.local[0];\nPARAM c1 = program.local[1];\n"
+    "PARAM c2 = program.local[2];\nPARAM c3 = program.local[3];\n"
+    "PARAM light = program.local[4];\nPARAM par = program.local[5];\n"
+    "PARAM tint = program.local[7];\n"
+    "PARAM k = { 2.0, 1.0, 0.5, 0.0 };\n"
+    "PARAM q = { 16128.0, 0.0000306372549, 0.0, 0.0 };\n"
+    "TEMP p, n, r;\n"
+    "SUB p, pb, pa;\nMAD p, p, par.y, pa;\n"
+    "SGE r.x, par.y, k.z;\nSUB n, nb, na;\nMAD n, n, r.x, na;\nMAD n, n, k.x, -k.y;\n"
+    "DP3 r.x, n, light;\nMIN r.x, r.x, k.w;\nMAD r.x, r.x, par.x, light.w;\n"
+    "MAX r.x, r.x, k.w;\nSUB r.x, q.x, r.x;\nMUL r.x, r.x, q.y;\n"
+    "MAX r.x, r.x, k.w;\nMIN r.x, r.x, k.y;\n"
+    "MOV n, r.x;\nMOV n.w, k.y;\nMUL result.texcoord[1], n, tint;\n"
+    "MUL r, c0, p.x;\nMAD r, c1, p.y, r;\nMAD r, c2, p.z, r;\n"
+    "ADD result.position, r, c3;\n"
+    "MOV result.texcoord[0], k.z;\nMOV result.texcoord[0].xy, st;\n"
+    "MOV result.texcoord[2], p;\n"
     "END\n";
 
 #define ARB_TONE \
@@ -332,6 +356,17 @@ static const char glsl_vs[] =
     "   v_uv = vec4(a_st, a_lm);\n   v_color = a_color * u_color;\n"
     "   v_pos = vec4(a_pos, 1.0);\n   gl_Position = u_mvp * vec4(a_pos, 1.0);\n}\n";
 
+static const char glsl_vs_model[] =
+    "IN vec2 a_st;\nIN vec4 a_pos0;\nIN vec4 a_normal0;\nIN vec4 a_pos1;\nIN vec4 a_normal1;\n"
+    "OUT vec4 v_uv;\nOUT vec4 v_color;\nOUT vec4 v_pos;\n"
+    "void main() {\n"
+    "   vec4 p = vec4(mix(a_pos0.xyz, a_pos1.xyz, u_params.y), 1.0);\n"
+    "   vec3 n = mix(a_normal0.xyz, a_normal1.xyz, step(0.5, u_params.y)) * 2.0 - 1.0;\n"
+    "   float row = max(u_eye_time.w + min(dot(n, u_eye_time.xyz), 0.0) * u_params.x, 0.0);\n"
+    "   float l = clamp((16128.0 - row) / 32640.0, 0.0, 1.0);\n"
+    "   v_uv = vec4(a_st, 0.5, 0.5);\n   v_color = vec4(l, l, l, 1.0) * u_color;\n"
+    "   v_pos = p;\n   gl_Position = u_mvp * p;\n}\n";
+
 static const char glsl_fs_common[] =
     "uniform sampler2D tex0;\nuniform sampler2D tex1;\n"
     "IN vec4 v_uv;\nIN vec4 v_color;\nIN vec4 v_pos;\n"
@@ -392,17 +427,22 @@ static GLuint gl_compile(GLenum type, const char *head, const char *a, const cha
 
 static qboolean gl_glsl_create(void)
 {
+    static const char *const attribs[2][5] = {
+        { "a_pos", "a_st", "a_lm", "a_color", NULL },
+        { "a_st", "a_pos0", "a_normal0", "a_pos1", "a_normal1" }
+    };
     const char *fs_src[HW_FS_COUNT];
     const char *vh = gl_core ? glsl_vs_head_330 : glsl_vs_head_110;
     const char *fh = gl_core ? glsl_fs_head_330 : glsl_fs_head_110;
-    GLuint vs, fs[HW_FS_COUNT];
-    int i;
+    GLuint vs[2], fs[HW_FS_COUNT];
+    int i, j;
 
     fs_src[HW_FS_LIT]    = glsl_fs_lit;
     fs_src[HW_FS_TURB]   = glsl_fs_turb;
     fs_src[HW_FS_SKY]    = glsl_fs_sky;
     fs_src[HW_FS_FLAT]   = glsl_fs_flat;
-    if (!(vs = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, "")))
+    if (   !(vs[0] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, ""))
+        || !(vs[1] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_model, "")))
         return false;
     for (i = 0; i < HW_FS_COUNT; i++)
         if (!(fs[i] = gl_compile(GL_FRAGMENT_SHADER, fh, glsl_fs_common, fs_src[i])))
@@ -412,12 +452,11 @@ static qboolean gl_glsl_create(void)
         gl_glsl_t *g = &gl_glsl[i];
         GLint ok = 0;
         g->prog = gl.CreateProgram();
-        gl.AttachShader(g->prog, vs);
+        gl.AttachShader(g->prog, vs[hw_pipe_desc[i].posed]);
         gl.AttachShader(g->prog, fs[hw_pipe_desc[i].fs]);
-        gl.BindAttribLocation(g->prog, 0, "a_pos");
-        gl.BindAttribLocation(g->prog, 1, "a_st");
-        gl.BindAttribLocation(g->prog, 2, "a_lm");
-        gl.BindAttribLocation(g->prog, 3, "a_color");
+        for (j = 0; j < 5; j++)
+            if (attribs[hw_pipe_desc[i].posed][j])
+                gl.BindAttribLocation(g->prog, (GLuint)j, attribs[hw_pipe_desc[i].posed][j]);
         gl.LinkProgram(g->prog);
         gl.GetProgramiv(g->prog, GL_LINK_STATUS, &ok);
         if (!ok)
@@ -432,7 +471,8 @@ static qboolean gl_glsl_create(void)
         gl.Uniform1i(gl.GetUniformLocation(g->prog, "tex1"), 1);
     }
     gl.UseProgram(0);
-    gl.DeleteShader(vs);
+    gl.DeleteShader(vs[0]);
+    gl.DeleteShader(vs[1]);
     for (i = 0; i < HW_FS_COUNT; i++)
         gl.DeleteShader(fs[i]);
     return true;
@@ -457,7 +497,8 @@ static qboolean gl_arb_load(GLenum target, GLuint *id, const char *text)
 static qboolean gl_arb_create(void)
 {
     qboolean ok =
-           gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp, arb_vp)
+           gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp[0], arb_vp)
+        && gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp[1], arb_vp_model)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIT], arb_fp_lit)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_TURB], arb_fp_turb)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_SKY], arb_fp_sky)
@@ -631,6 +672,20 @@ static void gl_set_arrays(const hw_vertex_t *base)
     }
 }
 
+/* The same for a posed draw: texture coordinates, then the two poses */
+static void gl_set_pose_arrays(const hw_draw_t *d, const char *base)
+{
+    gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, 2 * sizeof(float), base + d->st);
+    gl.VertexAttribPointer(1, 4, GL_UNSIGNED_BYTE, 1, sizeof(hw_pose_t),
+                           base + d->pose[0] + offsetof(hw_pose_t, pos));
+    gl.VertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, sizeof(hw_pose_t),
+                           base + d->pose[0] + offsetof(hw_pose_t, normal));
+    gl.VertexAttribPointer(3, 4, GL_UNSIGNED_BYTE, 1, sizeof(hw_pose_t),
+                           base + d->pose[1] + offsetof(hw_pose_t, pos));
+    gl.VertexAttribPointer(4, 4, GL_UNSIGNED_BYTE, 1, sizeof(hw_pose_t),
+                           base + d->pose[1] + offsetof(hw_pose_t, normal));
+}
+
 /* The constants as GL wants them: clip depth runs -1..1 here. */
 static void gl_set_consts(const hw_consts_t *in, int pipe)
 {
@@ -694,7 +749,7 @@ static void gl_set_pipe(int pipe)
         gl.UseProgram(gl_glsl[pipe].prog);
     else if (gl_mode == GLM_ARB2)
     {
-        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp);
+        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp[p->posed]);
         gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl_arb_fp[p->fs]);
     }
     else
@@ -750,6 +805,7 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_consts, const int *scissor)
 {
     unsigned i;
+    int posed = 0, cur_buf = -2;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
     const unsigned *index_base = gl_indices;
@@ -818,6 +874,15 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->pipe != cur_pipe)
         {
             gl_set_pipe(d->pipe);
+            /* The fifth array is the posed draws' alone. */
+            if (hw_pipe_desc[d->pipe].posed != posed)
+            {
+                posed = hw_pipe_desc[d->pipe].posed;
+                if (posed)
+                    gl.EnableVertexAttribArray(4);
+                else
+                    gl.DisableVertexAttribArray(4);
+            }
             cur_pipe   = d->pipe;
             cur_consts = ~0u;
         }
@@ -829,7 +894,15 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                 gl.Scissor(0, 0, gl_w, gl_h);
             cur_sc = sc;
         }
-        if (d->vb != cur_vb)
+        if (posed)
+        {
+            if (gl_have_vbo && d->vb != cur_buf)
+                gl.BindBuffer(GL_ARRAY_BUFFER, gl_vbs[d->vb].buf);
+            gl_set_pose_arrays(d, (const char *)gl_vbs[d->vb].mem);
+            cur_buf = d->vb;
+            cur_vb  = -2;
+        }
+        else if (d->vb != cur_vb)
         {
             if (gl_have_vbo)
             {
@@ -839,7 +912,7 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             }
             else
                 gl_set_arrays(d->vb == HW_VB_STREAM ? gl_verts : gl_vbs[d->vb].mem);
-            cur_vb = d->vb;
+            cur_vb = cur_buf = d->vb;
         }
         if (d->consts != cur_consts)
         {
@@ -913,7 +986,7 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
     }
     else
     {
-        for (i = 0; i < 4; i++)
+        for (i = 0; i < 5; i++)
             gl.DisableVertexAttribArray(i);
         if (gl_mode == GLM_ARB2)
         {
@@ -1002,12 +1075,12 @@ static void gl_resources_destroy(void)
                 gl.DeleteProgram(gl_glsl[i].prog);
     if (gl_mode == GLM_ARB2 && gl.DeleteProgramsARB)
     {
-        gl.DeleteProgramsARB(1, &gl_arb_vp);
+        gl.DeleteProgramsARB(2, gl_arb_vp);
         gl.DeleteProgramsARB(HW_FS_COUNT, gl_arb_fp);
     }
     gl_stream_vb = gl_stream_ib = gl_vao = 0;
     memset(gl_glsl, 0, sizeof(gl_glsl));
-    gl_arb_vp = 0;
+    gl_arb_vp[0] = gl_arb_vp[1] = 0;
     memset(gl_arb_fp, 0, sizeof(gl_arb_fp));
     free(gl_verts);
     free(gl_indices);
@@ -1109,6 +1182,7 @@ static void hwgl_context_reset(void)
             log_cb(RETRO_LOG_ERROR, "hw-gl: could not build the programs\n");
         return;
     }
+    hw_gpu_poses = (gl_mode != GLM_FIXED);
     gl_generation = ++gl_counter;
     if (log_cb)
         log_cb(RETRO_LOG_INFO, "hw-gl: context up, OpenGL %d.%d, %s\n", major, minor,

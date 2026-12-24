@@ -69,12 +69,13 @@ The draw path is everything `retro_run` reaches while a level plays.
   `hw_draw_t.motion`; anything that draws a moving, depth-writing
   entity goes through `hw_motion_consts`. `HL_SHOW_MOTION=8` with
   `tools/headless.c --upscale` writes the motion image to look at.
-- **Entities arrive in world space** (`hw_entity.h`). The CPU blends a
-  model's two poses and moves it into the world, once, into memory the
-  device lends (`hw_kernel.h`); projecting, clipping and back-face
-  culling are the GPU's, with the matrix and the one vertex shader the
-  level has. A shadow is the same vertices again with a matrix that
-  flattens them. Nothing entity-shaped is projected on the CPU.
+- **Models live on the GPU.** Every pose of a level's alias models goes
+  into one static buffer when the level loads; a draw names two of them
+  and `hw_model.vert` blends, lights, projects and, for a shadow,
+  flattens them. Sprites and particles arrive in world space
+  (`hw_entity.h`). `hw_kernel.h` does a model on the CPU for fixed
+  function OpenGL and for what does not fit; the two paths give the
+  same picture, which `ci_render.sh` checks with `CORE_CPUPOSES`.
 - **Shaders ship as bytecode.** One GLSL source per stage in
   `common/shaders/src`, compiled offline by `tools/shaders_regen.sh`
   into SPIR-V, DXBC and DXIL headers. The core links no shader compiler

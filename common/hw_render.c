@@ -45,19 +45,22 @@ void R_RenderViewHW(void (*draw_world)(void));
 void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch);
 
 const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
-    /* fs          test write blend cull */
-    { HW_FS_LIT,   1,   1,    0,    0 },   /* WORLD */
-    { HW_FS_TURB,  1,   1,    0,    0 },   /* TURB */
-    { HW_FS_TURB,  1,   0,    1,    0 },   /* TURB_BLEND */
-    { HW_FS_SKY,   1,   1,    0,    0 },   /* SKY */
-    { HW_FS_LIT,   1,   1,    0,    1 },   /* ALIAS */
-    { HW_FS_FLAT,  1,   1,    0,    0 },   /* SPRITE */
-    { HW_FS_FLAT,  0,   0,    1,    0 },   /* 2D */
-    { HW_FS_FLAT,  1,   0,    1,    0 }    /* SHADOW */
+    /* fs          test write blend cull posed */
+    { HW_FS_LIT,   1,   1,    0,    0,   0 },   /* WORLD */
+    { HW_FS_TURB,  1,   1,    0,    0,   0 },   /* TURB */
+    { HW_FS_TURB,  1,   0,    1,    0,   0 },   /* TURB_BLEND */
+    { HW_FS_SKY,   1,   1,    0,    0,   0 },   /* SKY */
+    { HW_FS_LIT,   1,   1,    0,    1,   0 },   /* ALIAS */
+    { HW_FS_FLAT,  1,   1,    0,    0,   0 },   /* SPRITE */
+    { HW_FS_FLAT,  0,   0,    1,    0,   0 },   /* 2D */
+    { HW_FS_FLAT,  1,   0,    1,    0,   0 },   /* SHADOW */
+    { HW_FS_LIT,   1,   1,    0,    1,   1 },   /* MODEL */
+    { HW_FS_FLAT,  1,   0,    1,    0,   1 }    /* MODEL_SHADOW */
 };
 
 hw_view_t hw_view;
 qboolean  hw_upscale_active;
+qboolean  hw_gpu_poses;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
@@ -284,6 +287,7 @@ static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
     d->vb     = (short)vb;
     d->pipe   = (unsigned char)pipe;
     d->flags  = (unsigned char)flags;
+    d->pose[0] = d->pose[1] = d->st = d->verts = 0;
 }
 
 static qboolean hw_room(unsigned verts, unsigned indices)
@@ -451,6 +455,7 @@ static void hw_free_textures(qboolean level_only)
 /* ------------------------------------------------------------------ */
 
 static void hw_mesh_free_all(void);
+static int  hw_pose_vb = -1;    /* every pose of the level's models */
 
 static void hw_level_free(void)
 {
@@ -463,11 +468,14 @@ static void hw_level_free(void)
     {
         if (hw_level_vb >= 0)
             hw_dev->vb_destroy(hw_level_vb);
+        if (hw_pose_vb >= 0)
+            hw_dev->vb_destroy(hw_pose_vb);
         for (i = 0; i < hw_lm_pages; i++)
             if (hw_lm_tex[i] >= 0)
                 hw_dev->tex_destroy(hw_lm_tex[i]);
     }
     hw_level_vb = -1;
+    hw_pose_vb  = -1;
     hw_lm_pages = 0;
     for (i = 0; i < hw_num_models; i++)
         free(hw_models[i].surfs);
@@ -887,12 +895,13 @@ static void hw_preload_pic(const qpic_t *pic)
     hw_pic_make(pic);
 }
 
-static void hw_preload_mesh(const model_t *m, aliashdr_t *hdr);
+static void hw_preload_poses(void);
 
 static void hw_preload(void)
 {
     int i, j, k;
 
+    hw_preload_poses();
     Draw_PrecachePics(hw_preload_pic);
 
     if (wad_base && wad_lumps)
@@ -916,7 +925,6 @@ static void hw_preload(void)
             int frames = 0, bytes;
             if (!hdr || hdr->skinwidth <= 0 || hdr->skinheight <= 0)
                 continue;
-            hw_preload_mesh(m, hdr);
             sd    = (maliasskindesc_t *)((byte *)hdr + hdr->skindesc);
             bytes = hdr->skinwidth * hdr->skinheight;
             for (j = 0; j < hdr->numskins; j++)
@@ -992,6 +1000,7 @@ void hw_render_context_lost(void)
     memset(hw_texrefs, 0, sizeof(hw_texrefs));
     hw_tex_white = hw_tex_chars = hw_tex_translate = -1;
     hw_level_vb  = -1;
+    hw_pose_vb   = -1;
     hw_lm_pages  = 0;
     for (i = 0; i < hw_num_models; i++)
         free(hw_models[i].surfs);
@@ -1520,6 +1529,9 @@ typedef struct hw_mesh_s {
     unsigned short *src;       /* [num_verts]: which of the pose's it is */
     float         (*st)[2];    /* [num_verts] */
     unsigned       *indices;   /* [num_tris * 3] */
+    qboolean        posed;     /* in hw_pose_vb, all of it: */
+    unsigned        pose_at;   /* the poses, one after the other, */
+    unsigned        st_at;     /* and st */
 } hw_mesh_t;
 #define HW_NORMALS 162         /* r_avertexnormals has that many */
 #define HW_MESH_SLOTS 4096
@@ -1571,6 +1583,7 @@ static hw_mesh_t *hw_mesh_make(const model_t *m, aliashdr_t *hdr)
     mesh->pose_verts = hdr->numverts;
     mesh->num_tris   = hdr->numtris;
     mesh->num_verts  = n;
+    mesh->posed      = false;
     mesh->st         = (float (*)[2])((char *)mesh + st_at);
     mesh->indices    = (unsigned *)((char *)mesh + idx_at);
     mesh->src        = (unsigned short *)(mesh->indices + hdr->numtris * 3);
@@ -1618,9 +1631,96 @@ static hw_mesh_t *hw_mesh(const model_t *m, aliashdr_t *hdr)
     return NULL;
 }
 
-static void hw_preload_mesh(const model_t *m, aliashdr_t *hdr)
+/* What the poses of a level may take in the GPU's memory.  A model that
+ * does not fit (r_polysubdiv can make one many times its size) is
+ * blended on the CPU. */
+#ifndef HW_POSE_MAX_BYTES
+#define HW_POSE_MAX_BYTES (64u * 1024u * 1024u)
+#endif
+
+static hw_mesh_t *hw_precached_mesh(int i, aliashdr_t **hdr)
 {
-    hw_mesh(m, hdr);
+    model_t *m = cl.model_precache[i];
+    if (m->type != mod_alias)
+        return NULL;
+    *hdr = (aliashdr_t *)Mod_Extradata(m);
+    return *hdr ? hw_mesh(m, *hdr) : NULL;
+}
+
+/* Every pose of every model of the level, into one static buffer */
+static void hw_preload_poses(void)
+{
+    hw_pose_t normal[256];
+    unsigned char *mem;
+    unsigned bytes = 0, count;
+    int i, j, k, lent = -1;
+
+    for (i = 1; i < MAX_MODELS && cl.model_precache[i]; i++)
+    {
+        aliashdr_t *hdr;
+        hw_mesh_t *mesh = hw_precached_mesh(i, &hdr);
+        double need;
+        if (!mesh || mesh->posed || !hw_gpu_poses || hdr->numposes < 1)
+            continue;
+        need = (double)mesh->num_verts
+             * ((double)hdr->numposes * sizeof(hw_pose_t) + sizeof(mesh->st[0]));
+        if (bytes + need > (double)HW_POSE_MAX_BYTES)
+            continue;
+        mesh->posed   = true;
+        mesh->pose_at = bytes;
+        mesh->st_at   = bytes + (unsigned)hdr->numposes
+                      * (unsigned)mesh->num_verts * (unsigned)sizeof(hw_pose_t);
+        bytes        += (unsigned)need;
+    }
+    if (!bytes)
+        return;
+
+    /* Devices count their buffers in hw_vertex_t. */
+    count = (bytes + (unsigned)sizeof(hw_vertex_t) - 1) / (unsigned)sizeof(hw_vertex_t);
+    mem   = hw_dev->vb_lend ? (unsigned char *)hw_dev->vb_lend(count, &lent) : NULL;
+    if (!mem)
+    {
+        lent = -1;
+        mem  = (unsigned char *)malloc((size_t)count * sizeof(hw_vertex_t));
+        if (!mem)
+            return;
+    }
+    memset(normal, 0, sizeof(normal));
+    for (i = 0; i < HW_NORMALS; i++)
+        for (j = 0; j < 3; j++)
+            normal[i].normal[j] = (byte)((r_avertexnormals[i][j] + 1.0f) * 127.5f + 0.5f);
+    for (; i < 256; i++)
+        normal[i].normal[0] = normal[i].normal[1] = normal[i].normal[2] = 128;
+
+    for (i = 1; i < MAX_MODELS && cl.model_precache[i]; i++)
+    {
+        aliashdr_t *hdr;
+        const hw_mesh_t *mesh = hw_precached_mesh(i, &hdr);
+        const trivertx_t *pose;
+        hw_pose_t *out;
+        if (!mesh || !mesh->posed)
+            continue;
+        pose = (const trivertx_t *)((const byte *)hdr + hdr->posedata);
+        out  = (hw_pose_t *)(mem + mesh->pose_at);
+        for (j = 0; j < hdr->numposes; j++, pose += hdr->numverts)
+            for (k = 0; k < mesh->num_verts; k++, out++)
+            {
+                const trivertx_t *v = &pose[mesh->src[k]];
+                hw_pose_t p = normal[v->lightnormalindex];
+                p.pos[0] = v->v[0];
+                p.pos[1] = v->v[1];
+                p.pos[2] = v->v[2];
+                *out = p;
+            }
+        memcpy(mem + mesh->st_at, mesh->st, (size_t)mesh->num_verts * sizeof(mesh->st[0]));
+    }
+    if (lent >= 0)
+        hw_pose_vb = hw_dev->vb_done(lent, count);
+    else
+    {
+        hw_pose_vb = hw_dev->vb_create((const hw_vertex_t *)mem, count);
+        free(mem);
+    }
 }
 
 /* The light of a vertex by its normal: a colormap row in 8.8, 0 the
@@ -1644,14 +1744,101 @@ static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
     }
 }
 
-void hw_render_alias(const hw_alias_t *a)
+static void hw_add_posed(int pipe, int tex0, const hw_mesh_t *mesh,
+                               const hw_alias_t *a, unsigned consts, unsigned first)
+{
+    const trivertx_t *poses = (const trivertx_t *)((const byte *)a->hdr + a->hdr->posedata);
+    const unsigned size = (unsigned)mesh->num_verts * (unsigned)sizeof(hw_pose_t);
+    const unsigned before = hw_num_draws;
+    hw_draw_t *d;
+    int i;
+
+    hw_add_draw(pipe, hw_pose_vb, tex0, hw_tex_white, consts, first,
+                (unsigned)mesh->num_tris * 3, HW_DRAW_SCISSOR);
+    if (hw_num_draws == before)
+        return;
+    d = &hw_draws[before];
+    for (i = 0; i < 2; i++)
+        d->pose[i] = mesh->pose_at
+                   + (unsigned)((a->pose[i] - poses) / a->hdr->numverts) * size;
+    d->st    = mesh->st_at;
+    d->verts = (unsigned)mesh->num_verts;
+}
+
+/* model takes the bytes of a pose to the world; the shader has them as
+ * 0..1. */
+static void hw_posed_mvp(float *out, const float *viewproj, const float (*model)[3])
+{
+    float m[16];
+    int i, j;
+    for (i = 0; i < 4; i++)
+    {
+        for (j = 0; j < 3; j++)
+            m[i * 4 + j] = i < 3 ? model[i][j] * 255.0f : model[i][j];
+        m[i * 4 + 3] = i < 3 ? 0.0f : 1.0f;
+    }
+    hw_mat_mul(out, viewproj, m);
+}
+
+/* The constants of a posed draw (hw_model.vert) */
+static hw_consts_t *hw_posed_consts(const hw_alias_t *a, const float *mvp, unsigned *ci)
+{
+    hw_consts_t *c = hw_new_consts(ci);
+    memcpy(c->mvp, mvp, sizeof(c->mvp));
+    c->eye_time[0] = a->plightvec[0];
+    c->eye_time[1] = a->plightvec[1];
+    c->eye_time[2] = a->plightvec[2];
+    c->eye_time[3] = (float)a->ambient;
+    c->params[0]   = a->shade;
+    c->params[1]   = a->blend;
+    return c;
+}
+
+/* The matrix that draws the world flattened along the light onto the
+ * floor under the model */
+static void hw_shadow_viewproj(float *out, const hw_alias_t *a)
+{
+    const float sx = -a->shadow_dir[0] / a->shadow_dir[2];
+    const float sy = -a->shadow_dir[1] / a->shadow_dir[2];
+    float flat[16];
+    memset(flat, 0, sizeof(flat));
+    flat[0]  = flat[5] = flat[15] = 1.0f;
+    flat[8]  = sx;
+    flat[9]  = sy;
+    flat[12] = -sx * a->floor_z;
+    flat[13] = -sy * a->floor_z;
+    flat[14] = a->floor_z;
+    hw_mat_mul(out, hw_viewproj, flat);
+}
+
+static void hw_shadow_color(hw_consts_t *c)
+{
+    c->color[0] = c->color[1] = c->color[2] = 0.0f;
+    c->color[3] = 0.5f;
+}
+
+/* Blends the model into the frame's vertices, and returns the first */
+static unsigned hw_alias_vertices(const hw_alias_t *a, const hw_mesh_t *mesh,
+                                  const float (*m)[3])
 {
     static byte light[256][4];
+    const unsigned base = hw_num_verts;
+    hw_alias_light(light, a);
+    hwk_alias(&hw_frame.verts[base], mesh->num_verts, mesh->src,
+              (const float (*)[2])mesh->st, a->pose[0], a->pose[1], a->blend,
+              m, (const byte (*)[4])light);
+    hw_num_verts += (unsigned)mesh->num_verts;
+    return base;
+}
+
+void hw_render_alias(const hw_alias_t *a)
+{
     const hw_mesh_t *mesh;
     hw_texref_t *r;
-    float m[4][3];
-    unsigned *idx;
-    unsigned base, first, n, k;
+    hw_consts_t *c;
+    float m[4][3], shadow[16], mvp[16];
+    unsigned first, n, k, ci = hw_consts_world;
+    qboolean posed;
     int i;
 
     if (hw_consts_world == ~0u)
@@ -1659,8 +1846,10 @@ void hw_render_alias(const hw_alias_t *a)
     mesh = hw_mesh(a->model, a->hdr);
     if (!mesh)
         return;
+    /* A shadow, the model and its motion */
+    posed = mesh->posed && hw_pose_vb >= 0 && hw_num_consts + 3 <= HW_MAX_CONSTS;
     n = (unsigned)mesh->num_tris * 3;
-    if (!hw_room((unsigned)mesh->num_verts, n))
+    if (!hw_room(posed ? 0 : (unsigned)mesh->num_verts, n))
         return;
     r = hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
     if (!r || r->tex < 0)
@@ -1686,42 +1875,47 @@ void hw_render_alias(const hw_alias_t *a)
             m[3][i]  = r_origin[i] + (m[3][i] - r_origin[i]) / 3.0f;
         }
 
-    hw_alias_light(light, a);
-    base = hw_num_verts;
-    hwk_alias(&hw_frame.verts[base], mesh->num_verts, mesh->src,
-              (const float (*)[2])mesh->st, a->pose[0], a->pose[1], a->blend,
-              (const float (*)[3])m, (const byte (*)[4])light);
-    hw_num_verts += (unsigned)mesh->num_verts;
-
     first = hw_num_indices;
-    idx   = &hw_frame.indices[first];
-    for (k = 0; k < n; k++)
-        idx[k] = mesh->indices[k] + base;
+    if (posed)
+        memcpy(&hw_frame.indices[first], mesh->indices, n * sizeof(unsigned));
+    else
+    {
+        const unsigned base = hw_alias_vertices(a, mesh, (const float (*)[3])m);
+        unsigned *idx = &hw_frame.indices[first];
+        for (k = 0; k < n; k++)
+            idx[k] = mesh->indices[k] + base;
+    }
     hw_num_indices += n;
 
+    /* The shadow is the same vertices through another matrix.  It goes
+     * first: what stands on the floor covers it. */
     if (a->shadow && hw_num_consts < HW_MAX_CONSTS)
     {
-        /* The same vertices, along the light onto the floor.  It goes
-         * first: what stands on the floor covers it. */
-        const float sx = -a->shadow_dir[0] / a->shadow_dir[2];
-        const float sy = -a->shadow_dir[1] / a->shadow_dir[2];
-        float flat[16];
-        unsigned ci;
-        hw_consts_t *c = hw_new_consts(&ci);
-        memset(flat, 0, sizeof(flat));
-        flat[0]  = flat[5] = flat[15] = 1.0f;
-        flat[8]  = sx;
-        flat[9]  = sy;
-        flat[12] = -sx * a->floor_z;
-        flat[13] = -sy * a->floor_z;
-        flat[14] = a->floor_z;
-        hw_mat_mul(c->mvp, hw_viewproj, flat);
-        c->color[0] = c->color[1] = c->color[2] = 0.0f;
-        c->color[3] = 0.5f;
-        hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, hw_tex_white, hw_tex_white,
-                    ci, first, n, HW_DRAW_SCISSOR);
+        unsigned si;
+        hw_shadow_viewproj(shadow, a);
+        if (posed)
+        {
+            hw_posed_mvp(mvp, shadow, (const float (*)[3])m);
+            hw_shadow_color(hw_posed_consts(a, mvp, &si));
+            hw_add_posed(HW_PIPE_MODEL_SHADOW, hw_tex_white, mesh, a, si, first);
+        }
+        else
+        {
+            c = hw_new_consts(&si);
+            memcpy(c->mvp, shadow, sizeof(c->mvp));
+            hw_shadow_color(c);
+            hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, hw_tex_white, hw_tex_white,
+                        si, first, n, HW_DRAW_SCISSOR);
+        }
     }
 
+    if (posed)
+    {
+        hw_posed_mvp(mvp, hw_viewproj, (const float (*)[3])m);
+        hw_posed_consts(a, mvp, &ci);
+    }
+    else
+        memcpy(mvp, hw_viewproj, sizeof(mvp));
     if (hw_reproject_ok)
     {
         float model[16];
@@ -1735,10 +1929,15 @@ void hw_render_alias(const hw_alias_t *a)
         model[3]  = model[7] = model[11] = 0.0f;
         model[15] = 1.0f;
         hw_draw_motion = hw_motion_consts(a->viewmodel ? -1 : a->motion_id, model,
-                                          hw_viewproj, a->viewmodel);
+                                          mvp, a->viewmodel);
+        if (posed && hw_draw_motion != HW_NO_MOTION)
+            HW_CONSTS(hw_draw_motion)->params[2] = a->blend;
     }
-    hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
-                hw_consts_world, first, n, HW_DRAW_SCISSOR);
+    if (posed)
+        hw_add_posed(HW_PIPE_MODEL, r->tex, mesh, a, ci, first);
+    else
+        hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
+                    ci, first, n, HW_DRAW_SCISSOR);
     hw_draw_motion = HW_NO_MOTION;
 }
 

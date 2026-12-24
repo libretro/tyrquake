@@ -2,10 +2,12 @@
 """be_compare.py: a big-endian run against a little-endian one.
 
   be_compare.py frame A.ppm B.ppm     pictures alike (floats round apart)
+  be_compare.py shade A.ppm B.ppm     the same but for how a colour rounds
   be_compare.py wav   BE.wav LE.wav   16-bit sound alike, BE's samples swapped
 
 Exit 0 when at most one pixel in a hundred differs, or one sample in a
-thousand and none by more than 2.
+thousand and none by more than 2; for shade, when at most one pixel in ten
+thousand is off by more than 16.
 """
 import struct
 import sys
@@ -22,6 +24,18 @@ def frame(a, b):
     bad = sum(1 for i in range(0, n * 3, 3) if pa[i:i + 3] != pb[i:i + 3])
     print("%d of %d pixels differ" % (bad, n))
     return 0 if bad * 100 <= n else 1
+
+
+def shade(a, b):
+    da = open(a, "rb").read().split(b"\n", 3)
+    db = open(b, "rb").read().split(b"\n", 3)
+    if da[1] != db[1] or len(da[3]) != len(db[3]):
+        print("sizes differ")
+        return 1
+    n = len(da[3]) // 3
+    bad = len({i // 3 for i, (x, y) in enumerate(zip(da[3], db[3])) if abs(x - y) > 16})
+    print("%d of %d pixels are off by more than 16" % (bad, n))
+    return 0 if bad * 10000 <= n else 1
 
 
 def wav(be, le):
@@ -44,8 +58,8 @@ def wav(be, le):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4 or sys.argv[1] not in ("frame", "wav"):
+    checks = {"frame": frame, "shade": shade, "wav": wav}
+    if len(sys.argv) != 4 or sys.argv[1] not in checks:
         print(__doc__)
         sys.exit(2)
-    sys.exit(frame(sys.argv[2], sys.argv[3]) if sys.argv[1] == "frame"
-             else wav(sys.argv[2], sys.argv[3]))
+    sys.exit(checks[sys.argv[1]](sys.argv[2], sys.argv[3]))

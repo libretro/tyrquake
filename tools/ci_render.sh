@@ -11,6 +11,8 @@
 #   make CC="powerpc-linux-gnu-gcc -DMSB_FIRST -D__ppc__ -DHW_DOL -DHUNK_TEST_MB=8">
 # is run under qemu-ppc-static (BE_RUN to change that) and its picture
 # and sound compared with the core's.
+# CORE_CPUPOSES=<core built with CC="cc -DHW_POSE_MAX_BYTES=0", which
+# blends every model on the CPU> has its picture compared with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300">
 # runs the link cable and save states over that one as well.
 #
@@ -81,6 +83,36 @@ run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=open
     --expect opengl
 run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
     --expect opengl
+
+# Models blended, lit and flattened by the GPU against the same done on
+# the CPU, in every kind of vertex shader there is a driver for.
+poses() {
+    label="$1"; shift
+    for c in "${CORE_CPUPOSES}" "${CORE}"; do
+        rm -rf "${OUT}/save"
+        printf 'r_shadows 1\nplaydemo demo1\n' > "${DATA}/id1/autoexec.cfg"
+        out="${OUT}/poses_gpu"
+        [ "${c}" = "${CORE}" ] || out="${OUT}/poses_cpu"
+        "${HL}" "${c}" "${DATA}/id1/pak0.pak" --quiet --save "${OUT}/save" \
+            --opt tyrquake_resolution=640x480 --frames 301 --dump 220,300 \
+            --out "${out}" "$@" > "${OUT}/log" 2>&1
+    done
+    for f in 00220 00300; do
+        if python3 tools/be_compare.py shade "${OUT}/poses_cpu_${f}.ppm" \
+               "${OUT}/poses_gpu_${f}.ppm" > "${OUT}/log" 2>&1; then
+            echo "ok    models on the GPU as on the CPU, ${label}, frame ${f}"
+        else
+            echo "FAIL  models on the GPU as on the CPU, ${label}, frame ${f}"
+            tail -n 3 "${OUT}/log"
+            fail=1
+        fi
+    done
+}
+if [ -n "${CORE_CPUPOSES:-}" ]; then
+    poses "vulkan"      ${VK}
+    poses "opengl core" --glcore --opt tyrquake_renderer=opengl
+    poses "opengl arb2" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+fi
 
 
 # A light that flickers (e1m1, style 10), filmed from one place by the

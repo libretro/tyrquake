@@ -25,6 +25,15 @@ typedef struct hw_vertex_s {
     unsigned char color[4];
 } hw_vertex_t;
 
+/* One vertex of one pose of an alias model, 8 bytes.  A draw with a posed
+ * pipeline reads two of its model's poses at once, and a third array of
+ * two floats a vertex with the texture coordinates; the vertex shader
+ * (hw_model.vert) blends, lights and places them. */
+typedef struct hw_pose_s {
+    unsigned char pos[4];       /* as in the model file */
+    unsigned char normal[4];    /* 0..255 for -1..1 */
+} hw_pose_t;
+
 /* The shaders' uniform block (std140), 128 bytes. */
 typedef struct hw_consts_s {
     float mvp[16];
@@ -43,17 +52,20 @@ enum {
     HW_PIPE_SPRITE,      /* flat fs, depth test + write */
     HW_PIPE_2D,          /* flat fs, alpha blended, no depth */
     HW_PIPE_SHADOW,      /* flat fs, alpha blended, depth test */
+    HW_PIPE_MODEL,       /* as ALIAS, posed */
+    HW_PIPE_MODEL_SHADOW,/* as SHADOW, posed */
     HW_PIPE_COUNT
 };
 
-/* Fragment shaders, for the devices' tables.  There is one vertex
- * shader, hw.vert. */
+/* Fragment shaders, for the devices' tables.  There are two vertex
+ * shaders, hw.vert and, for the posed pipelines, hw_model.vert. */
 enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT, HW_FS_COUNT };
 
 typedef struct hw_pipe_desc_s {
     unsigned char fs;
     unsigned char depth_test, depth_write, blend;
     unsigned char cull;      /* front faces go clockwise in the picture */
+    unsigned char posed;     /* vertices are hw_pose_t */
 } hw_pipe_desc_t;
 
 extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
@@ -65,7 +77,7 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 /* Sized for a view full of tessellated alias models. */
 #define HW_MAX_VERTS    (512 * 1024)
 #define HW_MAX_INDICES  (2 * 1024 * 1024)
-#define HW_MAX_CONSTS   2048
+#define HW_MAX_CONSTS   4096
 #define HW_MAX_DRAWS    8192
 
 #define HW_VB_STREAM (-1)
@@ -87,6 +99,9 @@ typedef struct hw_draw_s {
     short          vb;       /* static buffer, or HW_VB_STREAM */
     unsigned char  pipe;
     unsigned char  flags;
+    /* For a posed pipeline: where in vb, in bytes, the two poses and the
+     * texture coordinates are, and how many vertices they have. */
+    unsigned       pose[2], st, verts;
 } hw_draw_t;
 
 /* Storage the device lends for one frame, write only. */
@@ -161,6 +176,10 @@ typedef struct hw_view_s {
 } hw_view_t;
 
 extern hw_view_t hw_view;
+
+/* Set by a device while its context comes up: whether it takes the posed
+ * pipelines.  Without them models are blended and lit on the CPU. */
+extern qboolean hw_gpu_poses;
 
 /* Set by a device before frame_begin returns when the frontend's
  * upscaler takes this frame. */
