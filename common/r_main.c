@@ -300,6 +300,9 @@ R_Init(void)
     /* get stack position so we can guess if we are going to overflow */
     r_stack_start = (byte *)&dummy;
 
+    /* The sky of the game before went with its memory */
+    skyoverlay = skyunderlay = NULL;
+
     R_InitTurb();
 
     Cvar_RegisterVariable(&r_draworder);

@@ -48,17 +48,14 @@ void R_InitSky (texture_t *mt)
    skyoverlay = (byte *)mt + mt->offsets[0]; /* Manoel Kasimier - smooth sky */
    skyunderlay = skyoverlay+128; /* Manoel Kasimier - smooth sky */
 
-   /* Phase 5b-07a: push the sky texture to the backend.  The
-    * Vulkan backend caches the data and uploads it to a pair
-    * of 128x128 R8_UINT storage images that sky.comp samples
-    * (the SW backend's hook is NULL -- skyoverlay /
-    * skyunderlay are all it needs, since d_sky.c reads them
-    * directly).  Called from model.c at level load whenever
-    * a sky surface texture is encountered; the same texture
-    * stays live for the whole level, so this fires once per
-    * level (twice on the rare maps with multiple sky
-    * textures -- the last one wins, matching SW). */
-   if (g_rhi && g_rhi->notify_sky_texture)
+   R_SkyToBackend();
+}
+
+/* The sky for a renderer that keeps its own copy: with each level that has
+ * one, and once when a renderer comes up after a level was loaded */
+void R_SkyToBackend (void)
+{
+   if (skyoverlay && g_rhi && g_rhi->notify_sky_texture)
        g_rhi->notify_sky_texture(skyoverlay, skyunderlay);
 }
 

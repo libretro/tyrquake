@@ -9057,7 +9057,7 @@ backend_vk_dispatch_3d_alias_impl(const rhi_alias_vert_t *verts,
         pc->skin_info[0]     = skin_w;
         pc->skin_info[1]     = skin_h;
         pc->skin_info[2]     = (int32_t)cmap_off;
-        pc->skin_info[3]     = 0;
+        pc->skin_info[3]     = r_lightdither.value != 0.0f;
     }
 
     vk_alias_vertex_cursor   += (uint32_t)num_verts;

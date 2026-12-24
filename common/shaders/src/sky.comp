@@ -134,24 +134,27 @@ layout(set = 0, binding = 5, std430) readonly buffer SkySpans {
     uvec2 spans[];
 };
 
-/* vk_zbuffer (R32_UINT storage view shared with alias /
- * particle / sprite compute paths).  We unconditionally
- * imageStore the far-Z constant 0 at every sky pixel so
- * the downstream Z-tested compute passes (atomicMax-
- * against this buffer) correctly see "infinity" at sky
- * locations and any closer geometry wins.  Lets d_edge.c
- * skip its SW D_DrawZSpans call for SURF_DRAWSKY -- sky
- * is the only world-surface case that doesn't need its
- * actual per-pixel 1/z, since (a) all visible geometry
- * is closer than sky and (b) the only SW reader of the
- * sky pixel's d_pzbuffer entry is the pass-2 translucent
- * raster, where the sky+water overlap case is too rare
- * to chase. */
-layout(set = 0, binding = 6, r32ui) uniform writeonly uimage2D u_zbuffer;
+/* vk_zbuffer: d_edge.c clears the Z under every sky span,
+ * which is as far as it gets, so nothing is written here. */
+layout(set = 0, binding = 6, r32ui) uniform readonly uimage2D u_zbuffer;
 
 /* 6 * (SKYSIZE/2 - 1) = 6 * 63.  Matches d_sky.c::D_Sky_uv_-
  * To_st's 6*(SKYSIZE/2-1) coefficient exactly. */
 const float SKY_UV_SCALE = 378.0;
+
+/* D_Sky_uv_To_st: 16.16 s and t of the back layer, then of the front */
+ivec4 sky_at(int u, int v)
+{
+    precise float wu = (float(u) - u_xcenter) / u_xscale;
+    precise float wv = (u_ycenter - float(v)) / u_yscale;
+    precise vec3  e  = u_vpn + wu * u_vright + wv * u_vup;
+    e.z *= 3.0;
+    precise float inv = 1.0 / sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+    precise vec2  at  = SKY_UV_SCALE * (e.xy * inv);
+    precise vec4  st  = (vec4(u_timespeed1, u_timespeed1,
+                              u_timespeed2, u_timespeed2) + at.xyxy) * 65536.0;
+    return ivec4(st);
+}
 
 void main()
 {
@@ -170,71 +173,44 @@ void main()
     uint  first = rinfo.x;
     uint  cnt   = rinfo.y;
     bool  inside = false;
+    uvec2 found;
     uint  i;
     for (i = 0u; i < cnt; i++) {
         uvec2 span = spans[first + i];
         if (uint(pos.x) >= span.x && uint(pos.x) < span.x + span.y) {
             inside = true;
+            found  = span;
             break;
         }
     }
     if (!inside)
         return;
 
-    /* Per-pixel screen-to-world direction.  Matches the SW
-     * D_Sky_uv_To_st block exactly, including the end.z *= 3
-     * vertical squash that keeps the sky sphere from pinching
-     * near the horizon (Quake's sky is sampled cylindrically
-     * but the projection has this 3x vertical stretch baked
-     * in to balance the cylinder's pole density). */
-    float wu = (float(pos.x) - u_xcenter) / u_xscale;
-    float wv = (u_ycenter - float(pos.y)) / u_yscale;
-    vec3 e;
-    e.x = u_vpn.x + wu * u_vright.x + wv * u_vup.x;
-    e.y = u_vpn.y + wu * u_vright.y + wv * u_vup.y;
-    e.z = (u_vpn.z + wu * u_vright.z + wv * u_vup.z) * 3.0;
-    e   = normalize(e);
+    /* The span's Z was cleared; what is there now the software
+     * renderer drew in front of the sky */
+    if (imageLoad(u_zbuffer, pos).r != 0u)
+        return;
 
-    /* Two-layer UVs, integer-truncated then masked to the
-     * 128x128 sky atlas.  The SW path stores these in 16.16
-     * fixed point and extracts the integer column / row via
-     *   ((t & 0x7F0000) >> 8) + ((s & 0x7F0000) >> 16)
-     * with a 256-byte row stride.  Our GPU atlases are
-     * tightly-packed 128x128, so the equivalent index is
-     *   imageLoad(atlas, ivec2(int(s) & 127, int(t) & 127))
-     * and the 0x10000 fixed-point multiplier drops out
-     * entirely -- the integer column = floor(s_value) & 127
-     * regardless of whether s_value is stored as an int
-     * shifted left 16 or as a float truncated to int.
-     *
-     * GLSL int(float) truncates toward zero (matching C's
-     * (int) cast on the SW side); for negative values the
-     * mask & 127 wraps around in the same direction as the
-     * SW bit-and, so the sample point is identical. */
-    int s_back  = int(u_timespeed1 + SKY_UV_SCALE * e.x);
-    int t_back  = int(u_timespeed1 + SKY_UV_SCALE * e.y);
-    int s_front = int(u_timespeed2 + SKY_UV_SCALE * e.x);
-    int t_front = int(u_timespeed2 + SKY_UV_SCALE * e.y);
+    /* As D_DrawSkyScans8 has it: right at every 32nd pixel of the
+     * span, and in even whole steps between */
+    int along = pos.x - int(found.x);
+    int run   = along & ~31;
+    int left  = int(found.y) - run;
+    int x0    = int(found.x) + run;
+    ivec4 st  = sky_at(x0, pos.y);
+    ivec4 st_step;
 
-    uint back  = imageLoad(u_sky_back,
-                           ivec2(s_back  & 127, t_back  & 127)).r;
-    uint front = imageLoad(u_sky_front,
-                           ivec2(s_front & 127, t_front & 127)).r;
+    if (left > 32)
+        st_step = (sky_at(x0 + 32, pos.y) - st) >> 5;
+    else if (left > 1)
+        st_step = (sky_at(x0 + left - 1, pos.y) - st) / (left - 1);
+    else
+        st_step = ivec4(0);
+    st = ((st + (along - run) * st_step) >> 16) & 127;
+
+    uint back  = imageLoad(u_sky_back,  st.xy).r;
+    uint front = imageLoad(u_sky_front, st.zw).r;
     uint final = (front != 0u) ? front : back;
 
     imageStore(u_output, pos, uvec4(final, 0u, 0u, 0u));
-
-    /* Sky's far-Z = 0 in the 16.16-fixed-point-shifted-by-
-     * 15 representation vk_zbuffer holds.  The SW path's
-     * D_DrawZSpans would write the actual per-pixel 1/z of
-     * the sky surface plane (a small positive integer); we
-     * write 0 instead because (a) downstream atomicMax-Z
-     * tests in alias / particle / sprite compute always
-     * have alias_z / particle_z / sprite_z > 0 (any finite-
-     * distance geometry has a non-zero 1/z), so 0 acts as
-     * the correct "infinity" sentinel, and (b) using a
-     * constant lets us skip passing per-surface Z parameters
-     * (d_zistepu, d_zistepv, d_ziorigin) through the
-     * dispatch_3d_sky_span boundary. */
-    imageStore(u_zbuffer, pos, uvec4(0u, 0u, 0u, 0u));
 }

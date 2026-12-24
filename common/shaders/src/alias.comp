@@ -31,22 +31,12 @@
  *
  * Per pixel inside the dispatch's screen-space bounding
  * box:
- *   - Walk this dispatch's triangle list.  For each
- *     triangle (a, b, c): edge-equation point-in-triangle
- *     test on integer v[0], v[1] coordinates.  First
- *     triangle that contains the pixel is the one we
- *     interpolate from.
- *   - Interpolate v[2..5] AFFINE in screen space via
- *     barycentric coordinates.  Quake's SW alias raster
- *     is itself affine within a triangle (the spans-and-
- *     subdivide infrastructure in d_polyse.c subdivides
- *     only to limit affine drift across long spans, not
- *     to do per-pixel perspective division); a per-pixel
- *     barycentric interpolation matches the SW non-
- *     subdivided path D_DrawNonSubdiv exactly modulo
- *     fixed-point rounding, and is closer to perspective-
- *     correct than the subdivided path D_DrawSubdiv for
- *     large triangles.
+ *   - Walk this dispatch's triangle list and take the
+ *     nearest triangle that covers the pixel, the last of
+ *     those equally near.
+ *   - Interpolate v[2..5] as the software rasteriser does:
+ *     whole steps in x and y from the upper end of the
+ *     triangle's left edge.
  *   - Z-test via imageAtomicMax against vk_zbuffer.
  *     One invocation has a pixel to itself; between one
  *     dispatch and the next there is a barrier.
@@ -66,7 +56,7 @@
  * Push constants (48 bytes):
  *   ivec4 bbox          (x_min, y_min, x_max, y_max)
  *   ivec4 dispatch_info (vert_offset, tri_offset, tri_count, skin_offset)
- *   ivec4 skin_info     (skin_width, skin_height, colormap_offset, pad)
+ *   ivec4 skin_info     (skin_width, skin_height, colormap_offset, dither)
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 The libretro team
@@ -118,7 +108,7 @@ layout(set = 0, binding = 5, std430) readonly buffer Colormaps {
 layout(push_constant, std430) uniform PC {
     ivec4 bbox;
     ivec4 dispatch_info;  /* vert_off, tri_off, tri_count, skin_off */
-    ivec4 skin_info;      /* skin_w, skin_h, cmap_off, _pad */
+    ivec4 skin_info;      /* skin_w, skin_h, cmap_off, dither */
 } pc;
 
 /* 4x4 Bayer dither matrix.  Copied from d_polyse.c's
@@ -136,11 +126,8 @@ layout(push_constant, std430) uniform PC {
  * gaps and, at low-light positions where most of the
  * model's pixels were affected, entire-model invisibility.
  *
- * The shader applies dither unconditionally; SW gates it
- * on r_lightdither (defaulting to off, with a zero
- * matrix), but the SW values are small enough that the
- * always-on version is visually indistinguishable from
- * always-off for typical content. */
+ * Only with r_lightdither (skin_info.w).
+ */
 const int dither_bayer4[16] = int[16](
     -120,    8,  -88,   40,
       72,  -56,  104,  -24,
@@ -178,10 +165,48 @@ uint sample_cmap(int byte_off)
     return (packed >> (lane * 8u)) & 0xffu;
 }
 
+/* The software rasteriser's spans are half open: a pixel right on a left
+ * or a top edge is drawn, one on a right or a bottom edge is not. */
 bool covers(int w, ivec2 a, ivec2 b)
 {
-    int lean = (b.x - a.x) - (b.y - a.y);
-    return w > 0 || (w == 0 && (lean > 0 || (lean == 0 && b.y < a.y)));
+    return w > 0 || (w == 0 && (b.y < a.y || (b.y == a.y && b.x > a.x)));
+}
+
+/* The whole steps in x and y of a value given at the corners
+ * (D_PolysetCalcGradients; the light's are rounded up). */
+ivec2 gradient(ivec2 a, ivec2 b, ivec2 c, int va, int vb, int vc, bool up)
+{
+    ivec2 ac = a - c;
+    ivec2 bc = b - c;
+    precise float inv = 1.0 / float((a.y - b.y) * ac.x - (a.x - b.x) * ac.y);
+    precise float p00 = float(ac.x) * -inv;
+    precise float p01 = float(ac.y) * inv;
+    precise float p10 = float(bc.x) * -inv;
+    precise float p11 = float(bc.y) * inv;
+    precise float t0  = float(va - vc);
+    precise float t1  = float(vb - vc);
+    precise float gx  = t1 * p01 - t0 * p11;
+    precise float gy  = t1 * p00 - t0 * p10;
+
+    return up ? ivec2(int(ceil(gx)), int(ceil(gy))) : ivec2(int(gx), int(gy));
+}
+
+/* The triangle's left edge at the row @y, where its spans start */
+struct LeftEdge {
+    ivec2 at;       /* its upper end */
+    int   top;      /* the corner that is, 0 to 2 */
+    ivec2 slope;    /* from there to the lower end */
+    bool  lower;    /* the second of two left edges */
+};
+
+LeftEdge left_edge(ivec2 a, ivec2 b, ivec2 c, int y)
+{
+    /* Of a triangle that faces us the left edges go up */
+    if (a.y > b.y && y >= b.y && y < a.y)
+        return LeftEdge(b, 1, a - b, c.y < b.y);
+    if (b.y > c.y && y >= c.y && y < b.y)
+        return LeftEdge(c, 2, b - c, a.y < c.y);
+    return LeftEdge(a, 0, c - a, b.y < a.y);
 }
 
 void main()
@@ -204,169 +229,86 @@ void main()
 
     ivec2 p = pos;
 
-    bool hit = false;
-    float iv2 = 0.0, iv3 = 0.0, iv4 = 0.0, iv5 = 0.0;
-    float best_v5 = -1.0e30;
+    int best   = -1;
+    int best_z = -1;
 
-    /* Per-pixel, walk the dispatch's triangle list and
-     * pick the triangle with the highest interpolated 1/z
-     * (= closest to camera).
-     *
-     * SW Quake's D_PolysetDrawSpans8 doesn't need this
-     * search: it rasterises each triangle in mesh order
-     * directly into d_viewbuffer / d_pzbuffer, and its
-     * per-pixel test `if ((lzi >> 16) >= *lpz) { write
-     * pixel; *lpz = lzi >> 16; }` is what resolves multi-
-     * triangle overlap -- whichever triangle wins the z-
-     * test last is the one visible.  An alias model whose
-     * 3D pose puts one front-facing triangle behind
-     * another front-facing triangle (e.g. a dead enemy
-     * collapsed face-down with an arm draped over the
-     * torso, or any geometry that folds onto itself --
-     * pretty common at death frames) relies on that per-
-     * triangle z-test to keep the closer triangle on top.
-     *
-     * Our compute path can't lean on that.  vk_zbuffer's
-     * atomicMax is the right mechanism between dispatches
-     * (one entity vs. another) and between subsystems
-     * (alias vs. particle vs. sprite vs. world), but
-     * within a single dispatch every invocation that
-     * lands on a given pixel executes in parallel and
-     * sees the same pre-dispatch vk_zbuffer state.  We
-     * have to do the within-entity ordering ourselves,
-     * here, before the atomic.
-     *
-     * An earlier iteration of this shader broke on first-
-     * hit and emitted that triangle's (uvs, light, z)
-     * unconditionally.  That worked for entities whose
-     * front-facing triangles don't overlap in screen
-     * space (the common case: a standing monster viewed
-     * from outside its silhouette, where each pixel is
-     * covered by exactly one front-facing triangle).
-     * Death poses break the assumption -- arm and torso
-     * fold into the same screen region, both pass the
-     * front-face test, and whichever sat earlier in mesh
-     * order won regardless of depth.  The visible result
-     * was the farther triangle's UVs and lighting
-     * stamped over the closer one in arm-over-torso
-     * regions, plus -- because the farther triangle's
-     * lower z then went into the atomicMax -- a torch
-     * sprite or world surface behind the body
-     * occasionally winning the inter-dispatch z-test and
-     * bleeding through what should have been an opaque
-     * model.
-     *
-     * Iterating every triangle and keeping the highest
-     * v5 (= 1/z, larger is closer) is the literal
-     * translation of SW's per-pixel resolution and the
-     * minimum correct behaviour.  Cost: t_count edge-
-     * tests per pixel without the early break.  For a
-     * stock Quake monster (~200 tris) on a typical
-     * bounding-box footprint this lands within the same
-     * order of magnitude as the SW spans-and-edges
-     * inner loop the shader replaced. */
+    /* The software renderer draws the triangles one after the other,
+     * each pixel over what is not nearer: the nearest shows, and of the
+     * equally near the last. Here a pixel looks at them all. */
     for (int ti = 0; ti < t_count; ti++) {
-        AliasTri tri = tris.t[t_off + ti];
-        AliasVert va = verts.v[v_off + tri.a];
-        AliasVert vb = verts.v[v_off + tri.b];
-        AliasVert vc = verts.v[v_off + tri.c];
+        AliasTri  tri = tris.t[t_off + ti];
+        AliasVert va  = verts.v[v_off + tri.a];
+        AliasVert vb  = verts.v[v_off + tri.b];
+        AliasVert vc  = verts.v[v_off + tri.c];
+        ivec2     a   = ivec2(va.v0, va.v1);
+        ivec2     b   = ivec2(vb.v0, vb.v1);
+        ivec2     c   = ivec2(vc.v0, vc.v1);
+        int       w0  = edge(b, c, p);
+        int       w1  = edge(c, a, p);
+        int       w2  = edge(a, b, p);
 
-        ivec2 a = ivec2(va.v0, va.v1);
-        ivec2 b = ivec2(vb.v0, vb.v1);
-        ivec2 c = ivec2(vc.v0, vc.v1);
-
-        int w0 = edge(b, c, p);
-        int w1 = edge(c, a, p);
-        int w2 = edge(a, b, p);
-        int area = w0 + w1 + w2;
-
-        /* Back-face / degenerate cull, matching SW's
-         * d_polyse.c::D_DrawNonSubdiv:
-         *
-         *     d_xdenom =
-         *         (y0 - y1)(x0 - x2) - (x0 - x1)(y0 - y2);
-         *     if (d_xdenom >= 0) continue;
-         *
-         * which is the signed 2x area in screen space with
-         * y-down convention.  SW keeps d_xdenom < 0
-         * (screen-CW = visible front-facing).  Our edge()
-         * computes (b - a) x (c - a), which is the
-         * NEGATION of SW's d_xdenom for the same vertex
-         * order -- so SW's d_xdenom < 0 corresponds to our
-         * area > 0.  Worked example with screen-CW
-         * triangle a=(0,0), b=(10,0), c=(5,10):
-         *
-         *     SW d_xdenom = -100  (< 0, kept)
-         *     our area    = +100  (> 0, kept here)
-         *
-         * Cull when area <= 0 (back-facing or degenerate).
-         * The inside test for area > 0 then uses all w_i
-         * non-negative. */
-        if (area <= 0)
+        /* Turned away, or no area (D_DrawNonSubdiv: d_xdenom >= 0) */
+        if (w0 + w1 + w2 <= 0)
+            continue;
+        if (!covers(w0, b, c) || !covers(w1, c, a) || !covers(w2, a, b))
             continue;
 
-        /* The software rasteriser's spans are half open: a pixel on
-         * a left or top edge is drawn, one on a right or bottom edge
-         * is not.  That is the edge function a hair down and right
-         * of the pixel. */
-        bool inside = covers(w0, b, c) && covers(w1, c, a) && covers(w2, a, b);
-        if (!inside)
+        ivec2 grad = gradient(a, b, c, va.v5, vb.v5, vc.v5, false);
+        LeftEdge l = left_edge(a, b, c, p.y);
+        int   from = l.top == 0 ? va.v5 : l.top == 1 ? vb.v5 : vc.v5;
+        int   z    = (from + grad.x * (p.x - l.at.x)
+                           + grad.y * (p.y - l.at.y)) >> 16;
+        if (z < best_z)
             continue;
-
-        float ia = 1.0 / float(area);
-        float b0 = float(w0) * ia;
-        float b1 = float(w1) * ia;
-        float b2 = float(w2) * ia;
-
-        float cand_v5 = b0 * float(va.v5)
-                      + b1 * float(vb.v5)
-                      + b2 * float(vc.v5);
-
-        if (cand_v5 <= best_v5)
-            continue;
-
-        best_v5 = cand_v5;
-        iv2 = b0 * float(va.v2) + b1 * float(vb.v2) + b2 * float(vc.v2);
-        iv3 = b0 * float(va.v3) + b1 * float(vb.v3) + b2 * float(vc.v3);
-        iv4 = b0 * float(va.v4) + b1 * float(vb.v4) + b2 * float(vc.v4);
-        iv5 = cand_v5;
-        hit = true;
+        best_z = z;
+        best   = ti;
     }
 
-    if (!hit)
+    if (best < 0)
         return;
 
-    /* Convert back from float-interpolated 16.16 to the
-     * integer indices the SW path uses. */
-    int s    = int(iv2) >> 16;
-    int t    = int(iv3) >> 16;
-    int light = int(iv4);
-    int z    = int(iv5) >> 16;  /* zi * 0x8000 == vk_zbuffer units */
+    AliasTri  tri = tris.t[t_off + best];
+    AliasVert va  = verts.v[v_off + tri.a];
+    AliasVert vb  = verts.v[v_off + tri.b];
+    AliasVert vc  = verts.v[v_off + tri.c];
+    ivec2     a   = ivec2(va.v0, va.v1);
+    ivec2     b   = ivec2(vb.v0, vb.v1);
+    ivec2     c   = ivec2(vc.v0, vc.v1);
+    ivec2 sgrad   = gradient(a, b, c, va.v2, vb.v2, vc.v2, false);
+    ivec2 tgrad   = gradient(a, b, c, va.v3, vb.v3, vc.v3, false);
+    ivec2 lgrad   = gradient(a, b, c, va.v4, vb.v4, vc.v4, true);
+    LeftEdge l    = left_edge(a, b, c, p.y);
+    AliasVert vt  = l.top == 0 ? va : l.top == 1 ? vb : vc;
+    ivec2 d       = p - l.at;
+    ivec2 st      = ivec2(vt.v2, vt.v3);
 
-    /* Clamp skin coords -- the SW path's skintable is
-     * sized to skinwidth * skinheight; out-of-range
-     * indices would walk off the end.  Triangle vertices
-     * should already be in range modulo affine rounding;
-     * clamp for safety. */
-    if (s < 0) s = 0;
-    if (s >= skin_w) s = skin_w - 1;
-    if (t < 0) t = 0;
-    if (t >= skin_h) t = skin_h - 1;
+    /* (D_RasterizeAliasPolySmooth starts the lower part of a left edge
+     * at a whole texel) */
+    if (l.lower)
+        st &= ~0xffff;
+    st += ivec2(sgrad.x, tgrad.x) * d.x + ivec2(sgrad.y, tgrad.y) * d.y;
 
-    /* Apply Bayer dither to the light value (matches
-     * D_PolysetDrawSpans8's `llight + drow[span_x & 3]`
-     * with drow = dither_bayer4[span_y & 3]). */
-    int dither = dither_bayer4[((pos.y & 3) << 2) | (pos.x & 3)];
-    int dlight = (light + dither) & 0xff00;
+    /* The light goes a little darker with each step to the left down
+     * the edge (working_lstepx) */
+    int light = vt.v4 + lgrad.x * d.x + lgrad.y * d.y;
+    if (l.slope.x < 0) {
+        int rows = l.slope.y;
+        int base = (l.slope.x - (rows - 1)) / rows;     /* floor */
+        int rem  = l.slope.x - base * rows;
+        light   -= base * d.y + (rem * d.y + rows - 1) / rows;
+    }
 
-    /* Sample skin, then look up in colormap. */
-    uint skin_pix = sample_skin(s_off + t * skin_w + s);
-    uint final_pix = sample_cmap(cmap_off + int(skin_pix) + dlight);
+    /* r_lightdither */
+    if (pc.skin_info.w != 0)
+        light += dither_bayer4[((pos.y & 3) << 2) | (pos.x & 3)];
+
+    int  texel     = clamp((st.y >> 16) * skin_w + (st.x >> 16),
+                           0, skin_w * skin_h - 1);
+    uint skin_pix  = sample_skin(s_off + texel);
+    uint final_pix = sample_cmap(cmap_off + int(skin_pix) + (light & 0xff00));
 
     /* Nothing else is at this pixel until the next barrier */
-    if (z < 0)
-        return;
-    uint uz = uint(z);
+    uint uz  = uint(best_z);
     uint old = imageAtomicMax(u_zbuffer, pos, uz);
 
     if (old <= uz)

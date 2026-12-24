@@ -27,21 +27,15 @@
  *         clamp s to [0, bbextents]
  *         clamp t to [0, bbextentt]
  *
- *       The SW path subdivides into 16-pixel runs with affine
- *       UV inside each run and recomputes the perspective at
- *       run boundaries.  We compute the full perspective at
- *       every pixel: ~one fdiv per pixel is cheap on modern
- *       GPUs, and the parallel-by-pixel mapping makes the SW
- *       loop's affine subdivision pointless here.
+ *       at every 16th pixel of a span, with even whole
+ *       steps between, which is done here as well.
  *
  *   (2) Sintable warp on the truncated integer UV.  The SW
  *       path indexes a 16.16-fixed-point sintable[2*TURB_-
  *       CYCLE] at base = cl.time * TURB_SPEED & (TURB_CYCLE-1)
  *       and adds sintable[base + (t>>16) & (TURB_CYCLE-1)]
- *       to s before extracting the texel column.  We compute
- *       the same warp inline (TURB_SURF_AMP + sin(i*2pi/
- *       TURB_CYCLE)*TURB_SURF_AMP) -- no sintable upload
- *       needed.  The result is identical within rounding.
+ *       to s before extracting the texel column.  The table
+ *       is a constant here.
  *         sturb = (s + turb(t & (TURB_CYCLE-1))) & (TURB_TEX_SIZE-1)
  *         tturb = (t + turb(s & (TURB_CYCLE-1))) & (TURB_TEX_SIZE-1)
  *
@@ -159,19 +153,38 @@ layout(push_constant) uniform PushConsts {
  * 8*0x10000 (so in pixel-space float we use 8.0). */
 const int   TURB_TEX_SIZE = 64;
 const int   TURB_CYCLE    = 128;
-const float TURB_SURF_AMP = 8.0;
-const float TURB_TWO_PI   = 6.28318530718;
 
-/* Sintable warp offset, in pixels.  SW path:
- *   sintable[i] = TURB_SURF_AMP + sin(i*2pi/TURB_CYCLE)*TURB_SURF_AMP
- * (in 16.16 fixed-point).  We compute the same in pixel-space
- * float; (s + warp) >> 16 in the SW path corresponds to
- * int(s + warp) here. */
-float turb_warp(int i)
+/* sintable[] of r_main.c's R_InitTurb, 16.16 */
+const int sintable[TURB_CYCLE] = int[TURB_CYCLE](
+     524288,  550013,  575677,  601217,  626571,  651679,  676480,  700915,
+     724924,  748449,  771435,  793825,  815566,  836605,  856892,  876378,
+     895015,  912759,  929567,  945399,  960217,  973984,  986668,  998238,
+    1008666, 1017928, 1026000, 1032863, 1038501, 1042901, 1046051, 1047944,
+    1048576, 1047944, 1046051, 1042901, 1038502, 1032863, 1026000, 1017928,
+    1008667,  998239,  986669,  973985,  960218,  945400,  929568,  912760,
+     895016,  876379,  856893,  836606,  815567,  793826,  771436,  748451,
+     724925,  700916,  676482,  651680,  626572,  601218,  575678,  550014,
+     524289,  498563,  472900,  447360,  422005,  396897,  372096,  347662,
+     323653,  300127,  277141,  254751,  233010,  211971,  191684,  172198,
+     153561,  135817,  119009,  103176,   88359,   74592,   61908,   50338,
+      39909,   30648,   22576,   15712,   10074,    5674,    2524,     631,
+          0,     631,    2524,    5674,   10073,   15711,   22575,   30647,
+      39908,   50336,   61906,   74590,   88357,  103174,  119006,  135814,
+     153558,  172196,  191681,  211968,  233007,  254748,  277138,  300123,
+     323649,  347658,  372092,  396893,  422002,  447356,  472896,  498559
+);
+
+/* 16.16 texture coordinate of the pixel du, dv, with d_scan.c's guard
+ * at the far ends of a run: s and t no less than @least */
+ivec2 texel_at(float du, float dv, int least)
 {
-    float a = float(i & (TURB_CYCLE - 1)) * TURB_TWO_PI
-              / float(TURB_CYCLE);
-    return TURB_SURF_AMP + sin(a) * TURB_SURF_AMP;
+    precise float sdivz = u_grad0.x + dv * u_grad0.z + du * u_grad0.y;
+    precise float tdivz = u_grad1.x + dv * u_grad1.z + du * u_grad1.y;
+    precise float zi    = u_grad2.x + dv * u_grad2.z + du * u_grad2.y;
+    precise float z     = 65536.0 / zi;
+
+    return clamp(ivec2(int(sdivz * z), int(tdivz * z)) + u_adj.xy,
+                 ivec2(least), u_adj.zw);
 }
 
 void main()
@@ -192,51 +205,45 @@ void main()
     uint  first   = u_range.z + rinfo.x;
     uint  cnt     = rinfo.y;
     bool  inside  = false;
+    uvec2 found;
     uint  i;
     for (i = 0u; i < cnt; i++) {
         uvec2 span = spans[first + i];
         if (uint(pos.x) >= span.x && uint(pos.x) < span.x + span.y) {
             inside = true;
+            found  = span;
             break;
         }
     }
     if (!inside)
         return;
 
-    /* Perspective-correct UV at this pixel.  Matches SW
-     * Turbulent8's per-pixel head-of-span block, with the
-     * 16-pixel affine subdivision unrolled away. */
-    float du = float(pos.x);
-    float dv = float(pos.y);
-    float sdivz = u_grad0.x + dv * u_grad0.z + du * u_grad0.y;
-    float tdivz = u_grad1.x + dv * u_grad1.z + du * u_grad1.y;
-    float zi    = u_grad2.x + dv * u_grad2.z + du * u_grad2.y;
+    /* As Turbulent8 has it: right in perspective at every 16th
+     * pixel of the span, and in even whole steps between */
+    int  along = pos.x - int(found.x);
+    int  run   = along & ~15;
+    int  left  = int(found.y) - run;
+    float dv   = float(pos.y);
+    ivec2 st   = texel_at(float(int(found.x) + run), dv, run == 0 ? 0 : 16);
+    ivec2 far_st, st_step;
 
-    /* z = 0x10000 / zi.  SW uses fixed-point but the integer
-     * cast below works equivalently on pixel-space floats. */
-    float z = 65536.0 / zi;
+    if (left > 16) {
+        far_st  = texel_at(float(int(found.x) + run + 16), dv, 16);
+        st_step = (far_st - st) >> 4;
+    } else {
+        far_st  = texel_at(float(int(found.x) + run + left - 1), dv, 16);
+        st_step = left > 1 ? (far_st - st) / (left - 1) : ivec2(0);
+    }
+    st += (along - run) * st_step;
 
-    int s_int = int(sdivz * z) + u_adj.x;
-    int t_int = int(tdivz * z) + u_adj.y;
+    float zi = u_grad2.x + dv * u_grad2.z + float(pos.x) * u_grad2.y;
 
-    /* Clamp to surface UV extents.  Matches SW lines:
-     *   if (r_turb_s > bbextents) r_turb_s = bbextents;
-     *   else if (r_turb_s < 0)    r_turb_s = 0;  (etc.)  */
-    if (s_int > u_adj.z) s_int = u_adj.z;
-    else if (s_int < 0)  s_int = 0;
-    if (t_int > u_adj.w) t_int = u_adj.w;
-    else if (t_int < 0)  t_int = 0;
-
-    /* Sintable warp.  SW indexes sintable at base+(s>>16)&127
-     * and base+(t>>16)&127; in pixel-space the >>16 is gone
-     * and we drop directly into the cycle modulo. */
-    int s_pix = s_int >> 16;
-    int t_pix = t_int >> 16;
-    float warp_s = turb_warp(int(u_range.y) + t_pix);
-    float warp_t = turb_warp(int(u_range.y) + s_pix);
-
-    int sturb = (s_pix + int(warp_s)) & (TURB_TEX_SIZE - 1);
-    int tturb = (t_pix + int(warp_t)) & (TURB_TEX_SIZE - 1);
+    /* The wave is added before the fraction goes */
+    int phase = int(u_range.y);
+    int sturb = ((st.x + sintable[(phase + (st.y >> 16)) & (TURB_CYCLE - 1)])
+                 >> 16) & (TURB_TEX_SIZE - 1);
+    int tturb = ((st.y + sintable[(phase + (st.x >> 16)) & (TURB_CYCLE - 1)])
+                 >> 16) & (TURB_TEX_SIZE - 1);
 
     /* Atlas fetch: this surface's 64x64 tile starts at
      * y = tex_slot * 64. */

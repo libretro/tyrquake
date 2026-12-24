@@ -112,6 +112,37 @@ if python3 tools/particle_demo.py "${DATA}/id1/pak0.pak" "${DATA}/id1/piles.dem"
 else
     fail=1
 fi
+# The compute renderer's picture is the software renderer's: models, water
+# and lava, the sky of the level a session starts with, a view from under
+# water, Phong shading.  Two sums in single precision that round the other
+# way are a few pixels.
+same() {
+    CFG="$2"
+    SEEN="--opt tyrquake_resolution=320x240 --frames $3 --dump $4"
+    run "$1, software"       "" ${SEEN} --out "${OUT}/same_sw" --expect software
+    run "$1, vulkan compute" "" --vulkan --validate \
+        --opt tyrquake_compute_rendering=enabled ${SEEN} \
+        --out "${OUT}/same_vk" --expect "vulkan compute"
+    rm -f "${OUT}"/same_*_00000.ppm
+    if python3 tools/frames_same.py "${OUT}/same_sw" "${OUT}/same_vk" 12 > "${OUT}/log" 2>&1; then
+        echo "ok    $1, the same picture"
+    else
+        echo "FAIL  $1, the same picture"
+        tail -5 "${OUT}/log"
+        fail=1
+    fi
+    rm -f "${OUT}"/same_*
+    CFG='playdemo demo1\n'
+}
+WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
+same "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
+same "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
+same "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
+same "sky"         'map start\n' 160 60,100,159
+same "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285
+same "Phong"       'r_phongshading 1\nplaydemo demo1\n' 450 200,438
+same "under water" "r_waterwarp_scale 1\\nmap e1m4\\n${WAIT}god\\nnoclip\\nnotarget\\nsetpos 580 1332 700 5 90 0\\n" 160 100,130,159
+
 run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
     ${VK} ${UP} --expect "vulkan rasteriser"
 run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=opengl \

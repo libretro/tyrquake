@@ -42,8 +42,9 @@
  *         -- horizontal offset that depends on the row
  *       t_u = intsintable[(phase + (u_rel & 127)) & 255]
  *         -- vertical offset that depends on the column
- *       Sample u_index at (x + t_v, y + t_u), clamped to
- *       image bounds.  Palette-map, write.
+ *       Sample u_index at (u_rel + t_v, v_rel + t_u) of
+ *       the view squeezed by 1 / (1 + 2 * TURB_SCREEN_AMP
+ *       / size).  Palette-map, write.
  *
  * Note that the two offsets are swapped vs the naive
  * intuition: t_v (sin-of-row-phase) shifts horizontally,
@@ -56,20 +57,10 @@
  * of Quake's water exactly because it preserves the SW
  * arithmetic.
  *
- * Edge handling: SW's downscale formula
- *     src = vrect_origin + floor(idx * dim * dim
- *           / (scr_dim * (dim + 2 * TURB_SCREEN_AMP)))
- * applies a slight inward compression (the
- * dim / (dim + 2*TURB_SCREEN_AMP) factor, ~0.994 at
- * 1080p) to keep edge pixels from sampling past the
- * rendered area in r_warpbuffer.  We don't have an
- * r_warpbuffer -- u_index is the full-resolution
- * rendered view -- so we just clamp the sin-offset
- * sample position to image bounds.  Visually the
- * difference is a few pixels of edge stability that
- * are imperceptible in motion (the warp is a
- * continuously-cycling sin offset, the edges are
- * always moving anyway).
+ * Edge handling: the offsets reach 2 * TURB_SCREEN_AMP
+ * pixels right and down.  As in the software renderer the
+ * view is squeezed by that much, or its edges would show
+ * the status bar.
  *
  * Phase increments as ((int)(cl.time * TURB_SPEED) &
  * (TURB_CYCLE - 1)) where TURB_SPEED = 20 and TURB_
@@ -125,6 +116,7 @@ layout(push_constant, std430) uniform PC {
 } pc;
 
 #define TURB_CYCLE 128
+#define TURB_SCREEN_AMP 3.0
 
 int sin_at(int i)
 {
@@ -149,10 +141,12 @@ void main()
         int t_v = sin_at((pc.phase + (v_rel & (TURB_CYCLE - 1))) & 255);
         int t_u = sin_at((pc.phase + (u_rel & (TURB_CYCLE - 1))) & 255);
 
-        sample_pos = ivec2(pos.x + t_v, pos.y + t_u);
-        sample_pos = clamp(sample_pos,
-                           ivec2(0),
-                           outSize - ivec2(1));
+        /* The view squeezed by the reach of the wave, so that no
+         * pixel is fetched from beyond it (D_WarpScreen) */
+        ivec2 at   = ivec2(u_rel + t_v, v_rel + t_u);
+        vec2  size = vec2(pc.scr_w, pc.scr_h);
+        sample_pos = ivec2(pc.scr_x, pc.scr_y)
+                   + ivec2(vec2(at) * size / (size + 2.0 * TURB_SCREEN_AMP));
     } else {
         sample_pos = pos;
     }

@@ -98,7 +98,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   in the change that edits a source.
 - **The software renderer is the reference.** The Vulkan compute
   renderer is compared against it pixel for pixel; a threaded or GPU
-  path that changes the software image is a defect.
+  path that changes the software image is a defect.  Its shaders do the
+  software renderer's own arithmetic, whole steps between the same
+  points; what they cannot do is drawn by the software renderer, whose
+  Z they respect.
 - **No picture depends on which thread comes first.** A compute pass that
   tests the Z and then stores a colour does two things: either one
   invocation has the pixel to itself until the next barrier (models,

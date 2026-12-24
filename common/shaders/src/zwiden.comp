@@ -37,6 +37,12 @@ layout(push_constant) uniform PC {
     uint height;
 } pc;
 
+/* A negative Z is the background's: behind everything */
+uint widen(uint z)
+{
+    return (z & 0x8000u) != 0u ? 0u : z;
+}
+
 void main()
 {
     uint i = gl_GlobalInvocationID.x * 2u; /* the word's first pixel */
@@ -48,11 +54,11 @@ void main()
     y = i / pc.width;
     x = i - y * pc.width;
     w = u_z16.words[gl_GlobalInvocationID.x];
-    imageStore(u_z32, ivec2(x, y), uvec4(w & 0xffffu, 0u, 0u, 0u));
+    imageStore(u_z32, ivec2(x, y), uvec4(widen(w & 0xffffu), 0u, 0u, 0u));
     /* The second pixel: next in the row, or the next row's first
      * when the width is odd */
     if (x + 1u < pc.width)
-        imageStore(u_z32, ivec2(x + 1u, y), uvec4(w >> 16, 0u, 0u, 0u));
+        imageStore(u_z32, ivec2(x + 1u, y), uvec4(widen(w >> 16), 0u, 0u, 0u));
     else if (y + 1u < pc.height)
-        imageStore(u_z32, ivec2(0, y + 1u), uvec4(w >> 16, 0u, 0u, 0u));
+        imageStore(u_z32, ivec2(0, y + 1u), uvec4(widen(w >> 16), 0u, 0u, 0u));
 }

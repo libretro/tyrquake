@@ -1493,6 +1493,8 @@ bool retro_load_game(const struct retro_game_info *info)
    if (!rhi_init())
       log_cb(RETRO_LOG_WARN,
              "rhi_init failed -- falling back to inline R_RenderView dispatch\n");
+   /* A level may have been loaded already (autoexec.cfg, a demo) */
+   R_SkyToBackend();
 
    /* Phase 4m: bypass Quake's vid.numpages-gated update
     * counters.  Quake has five places (sbar.c::Sbar_Draw,

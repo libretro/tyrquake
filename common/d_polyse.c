@@ -199,6 +199,8 @@ void D_PolysetSetEdgeTable(void);
 void D_RasterizeAliasPolySmooth(void);
 void D_PolysetScanLeftEdge(int height);
 
+extern int coloredlights;
+
 static void D_DrawSubdiv(void);
 static void D_DrawNonSubdiv(void);
 static void D_PolysetRecursiveTriangle(int *p1, int *p2, int *p3);
@@ -249,18 +251,14 @@ D_PolysetDraw(void)
     * verts).  Hexen 2 / mods with bigger models that
     * exceed these caps fall through to SW.
     *
-    * The intercept handles ANY drawtype.  Quake's
-    * drawtype != 0 setting triggers the subdivided
-    * affine raster (D_DrawSubdiv) instead of plain
-    * D_DrawNonSubdiv, but the subdivision is just a
-    * means to bound affine error within a triangle's
-    * span -- our per-pixel barycentric interpolation
-    * does that implicitly per pixel, so the GPU path
-    * is correct (and slightly more accurate than
-    * D_DrawSubdiv) for both. */
+    * What alias.comp does not do is drawn here: Phong shading,
+    * coloured light, and the models far away (drawtype), whose
+    * few pixels cost less to draw than to hand over. */
    if (g_rhi
        && g_rhi->dispatch_3d_alias
        && RHI_GPU_3D()
+       && !r_phongshading.value && !coloredlights
+       && !r_affinetridesc.drawtype
        && r_affinetridesc.numtriangles >= 1
        && r_affinetridesc.pfinalverts
        && r_affinetridesc.ptriangles
@@ -1334,7 +1332,6 @@ D_RasterizeAliasPolySmooth
 ================
 */
 
-extern int coloredlights;
 
 void D_RasterizeAliasPolySmooth(void)
 {
