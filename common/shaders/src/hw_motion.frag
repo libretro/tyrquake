@@ -17,5 +17,5 @@ void main()
    vec2  prev = v_color.xy / v_color.w;
    vec2  uv   = ndc.xy * 0.5 + 0.5;
    float d    = texture(tex0, vec2(uv.x, mix(uv.y, 1.0 - uv.y, v_color.z))).r;
-   o_color    = vec4((ndc.xy - prev) * 0.5, 0.0, step(ndc.z, d + 0.00002));
+   o_color    = vec4((prev - ndc.xy) * 0.5, 0.0, step(ndc.z, d + 0.00002));
 }

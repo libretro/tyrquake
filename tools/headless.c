@@ -538,6 +538,14 @@ static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
    fclose(f);
 }
 
+static float half_float(unsigned hf)
+{
+   int e   = (int)((hf >> 10) & 31);
+   float m = (float)(hf & 1023) / 1024.0f;
+   float v = e ? (1.0f + m) * (float)pow(2.0, e - 15) : m * (float)pow(2.0, -14);
+   return (hf & 0x8000) ? -v : v;
+}
+
 /* Wait for the core's submit and copy the image to host memory. */
 static void vk_readback(unsigned w, unsigned h)
 {
@@ -675,8 +683,9 @@ static void vk_readback(unsigned w, unsigned h)
       vkMapMemory(vk_dev, mem, 0, VK_WHOLE_SIZE, 0, &p);
       s = (const uint8_t *)p;
       rgb = (uint8_t *)malloc(n * 3);
-      /* HL_SHOW_MOTION_RAW=1: the image as it is (two half floats a
-       * pixel), beside the picture, for a script to check. */
+      /* HL_SHOW_MOTION_RAW=1: the vectors in pixels, as the frontend
+       * takes them (two floats a pixel, after mv_scale), beside the
+       * picture, for a script to check. */
       if (show_mv && getenv("HL_SHOW_MOTION_RAW") && should_dump())
       {
          char path[1024];
@@ -685,26 +694,25 @@ static void vk_readback(unsigned w, unsigned h)
          f = fopen(path, "wb");
          if (f)
          {
-            fwrite(s, 4, n, f);
+            for (k = 0; k < n * 2; k++)
+            {
+               float v = half_float(s[k * 2] | (s[k * 2 + 1] << 8))
+                       * (k & 1 ? up_cur.mv_scale_y : up_cur.mv_scale_x);
+               fwrite(&v, 4, 1, f);
+            }
             fclose(f);
          }
       }
       for (k = 0; show_mv && k < n; k++)
       {
-         /* R16G16_SFLOAT, a fraction of the image's size */
+         /* R16G16_SFLOAT */
          float scale = (float)atof(getenv("HL_SHOW_MOTION"));
          int c;
          for (c = 0; c < 2; c++)
          {
             unsigned hf = s[k * 4 + c * 2] | (s[k * 4 + c * 2 + 1] << 8);
-            int e = (int)((hf >> 10) & 31);
-            float m = (float)(hf & 1023) / 1024.0f;
-            float v = e ? (1.0f + m) * (float)pow(2.0, e - 15)
-                        : m * (float)pow(2.0, -14);
-            float g;
-            if (hf & 0x8000)
-               v = -v;
-            g = 128.0f + v * (c ? (float)h : (float)w) * scale;
+            float g = 128.0f + half_float(hf) * scale
+                    * (c ? up_cur.mv_scale_y : up_cur.mv_scale_x);
             rgb[k * 3 + c] = (uint8_t)(g < 0.0f ? 0 : g > 255.0f ? 255 : g);
          }
          rgb[k * 3 + 2] = 128;
