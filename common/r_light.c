@@ -138,214 +138,152 @@ LIGHT SAMPLING
 =============================================================================
 */
 
-static int RecursiveLightPoint(mnode_t *node, vec3_t start, vec3_t end)
+/* Finds the surface under start, down to end, and where on its lightmap
+ * that is, in sixteenths of a sample. */
+static const msurface_t *R_LightTrace(const mnode_t *node, const vec3_t start,
+                                      const vec3_t end, int *ds, int *dt)
 {
-   int r;
-   float front, back, frac;
-   int side;
-   mplane_t *plane;
-   vec3_t mid;
-   msurface_t *surf;
-   int s, t, ds, dt;
+   const msurface_t *surf;
+   vec3_t from, mid;
    int i;
-   mtexinfo_t *tex;
-   byte *lightmap;
-   unsigned scale;
-   int maps;
 
-restart:
-   if (node->contents < 0)
-      return -1;		/* didn't hit anything */
+   VectorCopy(start, from);
+   while (node->contents >= 0)
+   {
+      const mplane_t *plane = node->plane;
+      float front, back, frac;
+      int side;
 
-   /* calculate mid point */
-
-   plane = node->plane;
-   switch (plane->type) {
-      case PLANE_X:
-      case PLANE_Y:
-      case PLANE_Z:
-         front = start[plane->type - PLANE_X] - plane->dist;
-         back = end[plane->type - PLANE_X] - plane->dist;
-         break;
-      default:
-         front = DotProduct(start, plane->normal) - plane->dist;
-         back = DotProduct(end, plane->normal) - plane->dist;
-         break;
-   }
-   side = front < 0;
-
-   if ((back < 0) == side) {
-	    /* Completely on one side - tail recursion optimization */
-	    node = node->children[side];
-	    goto restart;
-    }
-
-   frac = front / (front - back);
-   mid[0] = start[0] + (end[0] - start[0]) * frac;
-   mid[1] = start[1] + (end[1] - start[1]) * frac;
-   mid[2] = start[2] + (end[2] - start[2]) * frac;
-
-   /* go down front side */
-   r = RecursiveLightPoint(node->children[side], start, mid);
-   if (r >= 0)
-      return r;		/* hit something */
-
-   if ((back < 0) == side)
-      return -1;		/* didn't hit anuthing */
-
-   /* check for impact on this node */
-
-   surf = cl.worldmodel->surfaces + node->firstsurface;
-   for (i = 0; i < node->numsurfaces; i++, surf++) {
-      if (surf->flags & SURF_DRAWTILED)
-         continue;		/* no lightmaps */
-
-      tex = surf->texinfo;
-
-      s = DotProduct(mid, tex->vecs[0]) + tex->vecs[0][3];
-      t = DotProduct(mid, tex->vecs[1]) + tex->vecs[1][3];;
-
-      if (s < surf->texturemins[0] || t < surf->texturemins[1])
+      if (plane->type < 3)
+      {
+         front = from[plane->type] - plane->dist;
+         back  = end[plane->type] - plane->dist;
+      }
+      else
+      {
+         front = DotProduct(from, plane->normal) - plane->dist;
+         back  = DotProduct(end, plane->normal) - plane->dist;
+      }
+      side = front < 0;
+      if ((back < 0) == side)
+      {
+         node = node->children[side];
          continue;
-
-      ds = s - surf->texturemins[0];
-      dt = t - surf->texturemins[1];
-
-      if (ds > surf->extents[0] || dt > surf->extents[1])
-         continue;
-
-      if (!surf->samples)
-         return 0;
-
-      ds >>= 4;
-      dt >>= 4;
-
-      /* FIXME: does this account properly for dynamic lights? e.g. rocket */
-      lightmap = surf->samples;
-      r = 0;
-      if (lightmap) {
-         lightmap += dt * ((surf->extents[0] >> 4) + 1) + ds;
-         for (maps = 0; maps < MAXLIGHTMAPS && surf->styles[maps] != 255;
-               maps++) {
-            scale = d_lightstylevalue[surf->styles[maps]];
-            r += *lightmap * scale;
-            if (coloredlights)
-               lightmap += ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1) * 3;
-            else
-               lightmap += ((surf->extents[0] >> 4) + 1) * ((surf->extents[1] >> 4) + 1);	/* colored lighting change */
-
-         }
-         r >>= 8;
       }
 
-      return r;
+      frac   = front / (front - back);
+      mid[0] = from[0] + (end[0] - from[0]) * frac;
+      mid[1] = from[1] + (end[1] - from[1]) * frac;
+      mid[2] = from[2] + (end[2] - from[2]) * frac;
+
+      /* the near side first */
+      surf = R_LightTrace(node->children[side], from, mid, ds, dt);
+      if (surf)
+         return surf;
+
+      /* then what lies on this plane */
+      surf = cl.worldmodel->surfaces + node->firstsurface;
+      for (i = 0; i < node->numsurfaces; i++, surf++)
+      {
+         const mtexinfo_t *tex = surf->texinfo;
+         int s, t;
+
+         if (surf->flags & SURF_DRAWTILED)
+            continue;		/* no lightmaps */
+         s = (int)(DotProduct(mid, tex->vecs[0]) + tex->vecs[0][3]);
+         t = (int)(DotProduct(mid, tex->vecs[1]) + tex->vecs[1][3]);
+         if (s < surf->texturemins[0] || t < surf->texturemins[1])
+            continue;
+         s -= surf->texturemins[0];
+         t -= surf->texturemins[1];
+         if (s > surf->extents[0] || t > surf->extents[1])
+            continue;
+         *ds = s;
+         *dt = t;
+         return surf;
+      }
+
+      /* and the far side */
+      VectorCopy(mid, from);
+      node = node->children[!side];
    }
-
-   /* Go down back side */
-   return RecursiveLightPoint(node->children[!side], mid, end);
+   return NULL;
 }
 
+/* What is under a point does not change, and most things stand still:
+ * the traces down are kept by where they started.  Emptied for a new
+ * level (R_NewMap); it holds nothing a save state would miss. */
+#define GROUND_SLOTS 512
+static ground_t r_grounds[GROUND_SLOTS];
 
-mplane_t		*lightplane;
-vec3_t			lightspot;
-/* LordHavoc: .lit support begin */
-/* LordHavoc: original code replaced entirely */
-
-static int RecursiveLightPointRGB(vec3_t color, mnode_t *node, vec3_t start, vec3_t end)
+void R_ClearGrounds(void)
 {
-	float		front, back, frac;
-	vec3_t		mid;
-
-loc0:
-	if (node->contents < 0)
-		return false;		/* didn't hit anything */
-	
-/* calculate mid point */
-	if (node->plane->type < 3)
-	{
-		front = start[node->plane->type] - node->plane->dist;
-		back = end[node->plane->type] - node->plane->dist;
-	}
-	else
-	{
-		front = DotProduct(start, node->plane->normal) - node->plane->dist;
-		back = DotProduct(end, node->plane->normal) - node->plane->dist;
-	}
-
-	/* LordHavoc: optimized recursion */
-	if ((back < 0) == (front < 0))
-/* 		return RecursiveLightPointRGB (color, node->children[front < 0], start, end); */
-	{
-		node = node->children[front < 0];
-		goto loc0;
-	}
-	
-	frac = front / (front-back);
-	mid[0] = start[0] + (end[0] - start[0])*frac;
-	mid[1] = start[1] + (end[1] - start[1])*frac;
-	mid[2] = start[2] + (end[2] - start[2])*frac;
-	
-/* go down front side */
-	if (RecursiveLightPointRGB (color, node->children[front < 0], start, mid))
-		return true;	/* hit something */
-	else
-	{
-		int i, ds, dt;
-		msurface_t *surf;
-	/* check for impact on this node */
-		VectorCopy (mid, lightspot);
-		lightplane = node->plane;
-
-		surf = cl.worldmodel->surfaces + node->firstsurface;
-		for (i = 0;i < node->numsurfaces;i++, surf++)
-		{
-			if (surf->flags & SURF_DRAWTILED)
-				continue;	/* no lightmaps */
-
-			ds = (int) ((float) DotProduct (mid, surf->texinfo->vecs[0]) + surf->texinfo->vecs[0][3]);
-			dt = (int) ((float) DotProduct (mid, surf->texinfo->vecs[1]) + surf->texinfo->vecs[1][3]);
-
-			if (ds < surf->texturemins[0] || dt < surf->texturemins[1])
-				continue;
-			
-			ds -= surf->texturemins[0];
-			dt -= surf->texturemins[1];
-			
-			if (ds > surf->extents[0] || dt > surf->extents[1])
-				continue;
-
-			if (surf->samples)
-			{
-				/* LordHavoc: enhanced to interpolate lighting */
-				byte *lightmap;
-				int maps, line3, dsfrac = ds & 15, dtfrac = dt & 15, r00 = 0, g00 = 0, b00 = 0, r01 = 0, g01 = 0, b01 = 0, r10 = 0, g10 = 0, b10 = 0, r11 = 0, g11 = 0, b11 = 0;
-				float scale;
-				line3 = ((surf->extents[0]>>4)+1)*3;
-
-				lightmap = surf->samples + ((dt>>4) * ((surf->extents[0]>>4)+1) + (ds>>4))*3; /* LordHavoc: *3 for color */
-
-				for (maps = 0;maps < MAXLIGHTMAPS && surf->styles[maps] != 255;maps++)
-				{
-					scale = (float) d_lightstylevalue[surf->styles[maps]] * 1.0 / 256.0;
-					r00 += (float) lightmap[      0] * scale;g00 += (float) lightmap[      1] * scale;b00 += (float) lightmap[2] * scale;
-					r01 += (float) lightmap[      3] * scale;g01 += (float) lightmap[      4] * scale;b01 += (float) lightmap[5] * scale;
-					r10 += (float) lightmap[line3+0] * scale;g10 += (float) lightmap[line3+1] * scale;b10 += (float) lightmap[line3+2] * scale;
-					r11 += (float) lightmap[line3+3] * scale;g11 += (float) lightmap[line3+4] * scale;b11 += (float) lightmap[line3+5] * scale;
-					lightmap += ((surf->extents[0]>>4)+1) * ((surf->extents[1]>>4)+1)*3; /* LordHavoc: *3 for colored lighting */
-				}
-
-				color[0] += (float) ((int) ((((((((r11-r10) * dsfrac) >> 4) + r10)-((((r01-r00) * dsfrac) >> 4) + r00)) * dtfrac) >> 4) + ((((r01-r00) * dsfrac) >> 4) + r00)));
-				color[1] += (float) ((int) ((((((((g11-g10) * dsfrac) >> 4) + g10)-((((g01-g00) * dsfrac) >> 4) + g00)) * dtfrac) >> 4) + ((((g01-g00) * dsfrac) >> 4) + g00)));
-				color[2] += (float) ((int) ((((((((b11-b10) * dsfrac) >> 4) + b10)-((((b01-b00) * dsfrac) >> 4) + b00)) * dtfrac) >> 4) + ((((b01-b00) * dsfrac) >> 4) + b00)));
-			}
-			return true; /* success */
-		}
-
-	/* go down back side */
-		return RecursiveLightPointRGB (color, node->children[front >= 0], mid, end);
-	}
+   memset(r_grounds, 0, sizeof(r_grounds));
 }
 
+ground_t *R_Ground(const vec3_t p)
+{
+   unsigned bits[3], h;
+   ground_t *g;
+
+   memcpy(bits, p, sizeof(bits));
+   h = (bits[0] * 73856093u) ^ (bits[1] * 19349663u) ^ (bits[2] * 83492791u);
+   g = &r_grounds[(h ^ (h >> 15)) % GROUND_SLOTS];
+   if (memcmp(g->origin, p, sizeof(g->origin)))
+   {
+      VectorCopy(p, g->origin);
+      g->known = 0;
+   }
+   return g;
+}
+
+static int R_LightSample(const msurface_t *surf, int ds, int dt)
+{
+   const byte *lightmap = surf->samples;
+   const int smax = (surf->extents[0] >> 4) + 1;
+   const int size = smax * ((surf->extents[1] >> 4) + 1);
+   unsigned r = 0;
+   int maps;
+
+   if (!lightmap)
+      return 0;
+   lightmap += (dt >> 4) * smax + (ds >> 4);
+   for (maps = 0; maps < MAXLIGHTMAPS && surf->styles[maps] != 255; maps++)
+   {
+      r += *lightmap * (unsigned)d_lightstylevalue[surf->styles[maps]];
+      lightmap += size;
+   }
+   return (int)(r >> 8);
+}
+
+/* LordHavoc: .lit support begin */
+static void R_LightSampleRGB(const msurface_t *surf, int ds, int dt, vec3_t color)
+{
+	/* LordHavoc: enhanced to interpolate lighting */
+	const byte *lightmap;
+	int maps, line3, dsfrac = ds & 15, dtfrac = dt & 15, r00 = 0, g00 = 0, b00 = 0, r01 = 0, g01 = 0, b01 = 0, r10 = 0, g10 = 0, b10 = 0, r11 = 0, g11 = 0, b11 = 0;
+	float scale;
+	if (!surf->samples)
+		return;
+	line3 = ((surf->extents[0]>>4)+1)*3;
+
+	lightmap = surf->samples + ((dt>>4) * ((surf->extents[0]>>4)+1) + (ds>>4))*3; /* LordHavoc: *3 for color */
+
+	for (maps = 0;maps < MAXLIGHTMAPS && surf->styles[maps] != 255;maps++)
+	{
+		scale = (float) d_lightstylevalue[surf->styles[maps]] * 1.0 / 256.0;
+		r00 += (float) lightmap[      0] * scale;g00 += (float) lightmap[      1] * scale;b00 += (float) lightmap[2] * scale;
+		r01 += (float) lightmap[      3] * scale;g01 += (float) lightmap[      4] * scale;b01 += (float) lightmap[5] * scale;
+		r10 += (float) lightmap[line3+0] * scale;g10 += (float) lightmap[line3+1] * scale;b10 += (float) lightmap[line3+2] * scale;
+		r11 += (float) lightmap[line3+3] * scale;g11 += (float) lightmap[line3+4] * scale;b11 += (float) lightmap[line3+5] * scale;
+		lightmap += ((surf->extents[0]>>4)+1) * ((surf->extents[1]>>4)+1)*3; /* LordHavoc: *3 for colored lighting */
+	}
+
+	color[0] = (float) ((int) ((((((((r11-r10) * dsfrac) >> 4) + r10)-((((r01-r00) * dsfrac) >> 4) + r00)) * dtfrac) >> 4) + ((((r01-r00) * dsfrac) >> 4) + r00)));
+	color[1] = (float) ((int) ((((((((g11-g10) * dsfrac) >> 4) + g10)-((((g01-g00) * dsfrac) >> 4) + g00)) * dtfrac) >> 4) + ((((g01-g00) * dsfrac) >> 4) + g00)));
+	color[2] = (float) ((int) ((((((((b11-b10) * dsfrac) >> 4) + b10)-((((b01-b00) * dsfrac) >> 4) + b00)) * dtfrac) >> 4) + ((((b01-b00) * dsfrac) >> 4) + b00)));
+}
+/* LordHavoc: .lit support end */
 
 /*
  * FIXME - check what the callers do, but I don't think this will check the
@@ -358,42 +296,37 @@ extern int coloredlights;
 
 int R_LightPoint(vec3_t p)
 {
-   vec3_t end;
-   int r;
+   ground_t *g;
+   int r = 0;
 
-   if (!cl.worldmodel->lightdata){
-	 lightcolor[0] = lightcolor[1] = lightcolor[2] = 255;
-     	 return 255;
-	}
-
-
-
-
-	if (coloredlights)
+   if (!cl.worldmodel->lightdata)
    {
-      end[0] = p[0];
-      end[1] = p[1];
-      end[2] = p[2] - (8192 + 2); 
+      lightcolor[0] = lightcolor[1] = lightcolor[2] = 255;
+      return 255;
+   }
+
+   g = R_Ground(p);
+   if (!(g->known & GROUND_LIGHT))
+   {
+      vec3_t end;
+      end[0]   = p[0];
+      end[1]   = p[1];
+      end[2]   = p[2] - (8192 + 2);
+      g->surf  = R_LightTrace(cl.worldmodel->nodes, p, end, &g->ds, &g->dt);
+      g->known |= GROUND_LIGHT;
+   }
+
+   if (coloredlights)
+   {
       lightcolor[0] = lightcolor[1] = lightcolor[2] = 0;
-      r = RecursiveLightPointRGB(lightcolor, cl.worldmodel->nodes, p, end);
+      if (g->surf)
+         R_LightSampleRGB(g->surf, g->ds, g->dt, lightcolor);
       return ((lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f));
    }
-	else
-   {
-      end[0] = p[0];
-      end[1] = p[1];
-      end[2] = p[2] - (8192 + 2); 
 
-
-      r = RecursiveLightPoint(cl.worldmodel->nodes, p, end);
-
-      if (r == -1)
-         r = 0;
-
-      if (r < r_refdef.ambientlight)
-         r = r_refdef.ambientlight;
-
-      return r;
-   }
-
+   if (g->surf)
+      r = R_LightSample(g->surf, g->ds, g->dt);
+   if (r < r_refdef.ambientlight)
+      r = r_refdef.ambientlight;
+   return r;
 }

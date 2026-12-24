@@ -1444,9 +1444,16 @@ R_AliasShadowFloor(const entity_t *e, float *floor_z)
 {
     vec3_t  end;
     trace_t trace;
+    ground_t *g;
 
     if (!cl.worldmodel)
 	return false;
+    g = R_Ground(e->origin);
+    if (g->known & GROUND_FLOOR) {
+	*floor_z = g->floor_z;
+	return !(g->known & GROUND_NONE);
+    }
+    g->known |= GROUND_FLOOR;
     /* Trace 512 units straight down from origin to find a floor. */
     VectorCopy(e->origin, end);
     end[2] -= R_SHADOW_MAX_FLOOR_DIST;
@@ -1457,9 +1464,11 @@ R_AliasShadowFloor(const entity_t *e, float *floor_z)
     SV_RecursiveHullCheck(&cl.worldmodel->hulls[0],
                           cl.worldmodel->hulls[0].firstclipnode,
                           0, 1, (float *)e->origin, end, &trace);
-    if (trace.fraction == 1.0f)
+    if (trace.fraction == 1.0f) {
+	g->known |= GROUND_NONE;
 	return false;
-    *floor_z = trace.endpos[2] + R_SHADOW_FLOOR_BIAS;
+    }
+    *floor_z = g->floor_z = trace.endpos[2] + R_SHADOW_FLOOR_BIAS;
     return true;
 }
 

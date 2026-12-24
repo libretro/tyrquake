@@ -252,6 +252,20 @@ void R_StoreEfrags(efrag_t **ppefrag);
 void R_PrintAliasStats(void);
 void R_AnimateLight(void);
 int R_LightPoint(vec3_t p);
+
+/* What was found under a point of the level */
+#define GROUND_LIGHT 1		/* surf, ds and dt: whose light it has */
+#define GROUND_FLOOR 2		/* floor_z, if there is one near enough */
+#define GROUND_NONE  4		/* there is not */
+typedef struct ground_s {
+    vec3_t origin;
+    unsigned known;
+    const msurface_t *surf;
+    int ds, dt;
+    float floor_z;
+} ground_t;
+ground_t *R_Ground(const vec3_t p);
+void R_ClearGrounds(void);
 void R_SetupFrame(void);
 void R_cshift_f(void);
 void R_EmitEdge(mvertex_t *pv0, mvertex_t *pv1);
