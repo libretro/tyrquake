@@ -281,13 +281,15 @@ The interpretation main loop
 ====================
 PR_EnterFunction
 
-Returns the new program statement counter
+Returns the function's first statement
 ====================
 */
 static int
 PR_EnterFunction(dfunction_t *f)
 {
-    int i, j, c, o;
+    int i, j, c;
+    int *save, *local;
+    const int *parm;
 
     pr_stack[pr_depth].s = pr_xstatement;
     pr_stack[pr_depth].f = pr_xfunction;
@@ -300,23 +302,20 @@ PR_EnterFunction(dfunction_t *f)
     if (localstack_used + c > LOCALSTACK_SIZE)
 	PR_RunError("PR_ExecuteProgram: locals stack overflow\n");
 
+    save  = localstack + localstack_used;
+    local = (int *)pr_globals + f->parm_start;
     for (i = 0; i < c; i++)
-	localstack[localstack_used + i] =
-	    ((int *)pr_globals)[f->parm_start + i];
+	save[i] = local[i];
     localstack_used += c;
 
 /* copy parameters */
-    o = f->parm_start;
-    for (i = 0; i < f->numparms; i++) {
-	for (j = 0; j < f->parm_size[i]; j++) {
-	    ((int *)pr_globals)[o] =
-		((int *)pr_globals)[OFS_PARM0 + i * 3 + j];
-	    o++;
-	}
-    }
+    parm = (const int *)pr_globals + OFS_PARM0;
+    for (i = 0; i < f->numparms; i++, parm += 3)
+	for (j = 0; j < f->parm_size[i]; j++)
+	    *local++ = parm[j];
 
     pr_xfunction = f;
-    return f->first_statement - 1;	/* offset the s++ */
+    return f->first_statement;
 }
 
 /*
@@ -328,6 +327,8 @@ static int
 PR_LeaveFunction(void)
 {
     int i, c;
+    const int *save;
+    int *local;
 
     if (pr_depth <= 0)
 	Host_Error("prog stack underflow");
@@ -338,9 +339,10 @@ PR_LeaveFunction(void)
     if (localstack_used < 0)
 	PR_RunError("PR_ExecuteProgram: locals stack underflow\n");
 
+    save  = localstack + localstack_used;
+    local = (int *)pr_globals + pr_xfunction->parm_start;
     for (i = 0; i < c; i++)
-	((int *)pr_globals)[pr_xfunction->parm_start + i] =
-	    localstack[localstack_used + i];
+	local[i] = save[i];
 
 /* up stack */
     pr_depth--;
@@ -352,20 +354,31 @@ PR_LeaveFunction(void)
 /*
 ====================
 PR_ExecuteProgram
+
+The statement being run is a local: pr_xstatement is brought up to date
+(PR_SYNC) where something outside the loop looks at it, which is a call, a
+return and an error, and pr_xfunction->profile where the function changes.
+PR_LoadProgs has checked every operand and jump, and that the last
+statement does not run on past the end.
 ====================
 */
+#define PR_SYNC() (pr_xstatement = (int)(st - pr_statements))
+#define PR_COUNT() (pr_xfunction->profile += counted - runaway, \
+		    counted = runaway)
+
 void
 PR_ExecuteProgram(func_t fnum)
 {
-    eval_t *a, *b, *c;
-    int s;
+    eval_t *a, *b, *c, *ptr;
     dstatement_t *st;
-    dfunction_t *f, *newf;
-    int runaway;
-    int i;
+    dfunction_t *newf;
     edict_t *ed;
-    int exitdepth;
-    eval_t *ptr;
+    int i, runaway, counted, exitdepth;
+    /* None of these changes while a program runs. */
+    float *const globals = pr_globals;
+    byte *const edicts = (byte *)sv.edicts;
+    const unsigned edict_bytes = sv.max_edicts * pr_edict_size;
+    const unsigned entityfields = progs->entityfields;
 
     if (!fnum || fnum >= progs->numfunctions) {
 	if (pr_global_struct->self)
@@ -373,44 +386,34 @@ PR_ExecuteProgram(func_t fnum)
 	Host_Error("PR_ExecuteProgram: NULL function");
     }
 
-    f = &pr_functions[fnum];
-
-    runaway = 1000000;
+    runaway = counted = 1000000;
 
 /* make a stack frame */
     exitdepth = pr_depth;
 
-    s = PR_EnterFunction(f);
+    newf = &pr_functions[fnum];
+    i = PR_EnterFunction(newf);
+    if (i < 0)
+	PR_RunError("PR_ExecuteProgram: %s is a builtin",
+		    PR_GetString(newf->s_name));
+    st = pr_statements + i - 1;	/* offset the st++ */
 
     while (1) {
-	s++;			/* next statement */
+	st++;			/* next statement */
 
-	/* Defensive: load-time validation in PR_LoadProgs ensures
-	 * that every OP_GOTO / OP_IF / OP_IFNOT / OP_CALL target
-	 * lands within pr_statements[0..numstatements), but a
-	 * function whose body simply runs off the end without a
-	 * terminating OP_DONE / OP_RETURN would walk past the
-	 * array.  Stock progs.dat doesn't do this, but a hostile
-	 * progs.dat could.  Catch it here rather than letting the
-	 * dispatch read random memory. */
-	if (s < 0 || s >= progs->numstatements)
-	    PR_RunError("PR_ExecuteProgram: statement counter out of "
-			"range (s=%i; numstatements=%i)",
-			s, progs->numstatements);
+	if (--runaway <= 50000) {
+	    PR_SYNC();
+	    if (!runaway)
+		PR_RunError("runaway loop error");
+	    if (!(runaway % 5000))
+		Con_DPrintf("%s: progs execution running away (%i left)\n",
+			    __func__, runaway);
+	}
 
-	st = &pr_statements[s];
-	a = (eval_t *)&pr_globals[st->a];
-	b = (eval_t *)&pr_globals[st->b];
-	c = (eval_t *)&pr_globals[st->c];
-
-	if (!--runaway)
-	    PR_RunError("runaway loop error");
-	if (runaway <= 50000 && !(runaway % 5000))
-	    Con_DPrintf("%s: progs execution running away (%i left)\n",
-			__func__, runaway);
-
-	pr_xfunction->profile++;
-	pr_xstatement = s;
+	/* (a jump's operand is no global, and is not used as one) */
+	a = (eval_t *)(globals + st->a);
+	b = (eval_t *)(globals + st->b);
+	c = (eval_t *)(globals + st->c);
 
 	switch (st->op) {
 	case OP_ADD_F:
@@ -560,20 +563,24 @@ PR_ExecuteProgram(func_t fnum)
 	     * A corrupt value gives an arbitrary write primitive
 	     * within the host process; bound it before deref. */
 	    if ((unsigned)b->_int >
-		(unsigned)(sv.max_edicts * pr_edict_size - (int)sizeof(int)))
+		edict_bytes - (unsigned)sizeof(int)) {
+		PR_SYNC();
 		PR_RunError("OP_STOREP: bad offset %i (edict region "
 			    "is %i bytes)",
 			    b->_int, sv.max_edicts * pr_edict_size);
-	    ptr = (eval_t *)((byte *)sv.edicts + b->_int);
+	    }
+	    ptr = (eval_t *)(edicts + b->_int);
 	    ptr->_int = a->_int;
 	    break;
 	case OP_STOREP_V:
 	    if ((unsigned)b->_int >
-		(unsigned)(sv.max_edicts * pr_edict_size - 3 * (int)sizeof(int)))
+		edict_bytes - 3 * (unsigned)sizeof(int)) {
+		PR_SYNC();
 		PR_RunError("OP_STOREP_V: bad offset %i (edict region "
 			    "is %i bytes)",
 			    b->_int, sv.max_edicts * pr_edict_size);
-	    ptr = (eval_t *)((byte *)sv.edicts + b->_int);
+	    }
+	    ptr = (eval_t *)(edicts + b->_int);
 	    ptr->vector[0] = a->vector[0];
 	    ptr->vector[1] = a->vector[1];
 	    ptr->vector[2] = a->vector[2];
@@ -586,16 +593,22 @@ PR_ExecuteProgram(func_t fnum)
 	     * the result of which can later become an OP_STOREP
 	     * target. */
 	    if ((unsigned)a->edict >=
-		(unsigned)(sv.max_edicts * pr_edict_size))
+		edict_bytes) {
+		PR_SYNC();
 		PR_RunError("OP_ADDRESS: bad edict offset %i", a->edict);
-	    if ((unsigned)b->_int >= (unsigned)progs->entityfields)
+	    }
+	    if ((unsigned)b->_int >= entityfields) {
+		PR_SYNC();
 		PR_RunError("OP_ADDRESS: bad field offset %i "
 			    "(entityfields=%i)",
 			    b->_int, progs->entityfields);
-	    ed = PROG_TO_EDICT(a->edict);
-	    if (ed == (edict_t *)sv.edicts && sv.state == ss_active)
+	    }
+	    ed = (edict_t *)(edicts + a->edict);
+	    if (!a->edict && sv.state == ss_active) {
+		PR_SYNC();
 		PR_RunError("assignment to world entity");
-	    c->_int = (byte *)((int *)&ed->v + b->_int) - (byte *)sv.edicts;
+	    }
+	    c->_int = (byte *)((int *)&ed->v + b->_int) - edicts;
 	    break;
 
 	case OP_LOAD_F:
@@ -604,26 +617,34 @@ PR_ExecuteProgram(func_t fnum)
 	case OP_LOAD_S:
 	case OP_LOAD_FNC:
 	    if ((unsigned)a->edict >=
-		(unsigned)(sv.max_edicts * pr_edict_size))
+		edict_bytes) {
+		PR_SYNC();
 		PR_RunError("OP_LOAD: bad edict offset %i", a->edict);
-	    if ((unsigned)b->_int >= (unsigned)progs->entityfields)
+	    }
+	    if ((unsigned)b->_int >= entityfields) {
+		PR_SYNC();
 		PR_RunError("OP_LOAD: bad field offset %i "
 			    "(entityfields=%i)",
 			    b->_int, progs->entityfields);
-	    ed = PROG_TO_EDICT(a->edict);
+	    }
+	    ed = (edict_t *)(edicts + a->edict);
 	    a = (eval_t *)((int *)&ed->v + b->_int);
 	    c->_int = a->_int;
 	    break;
 
 	case OP_LOAD_V:
 	    if ((unsigned)a->edict >=
-		(unsigned)(sv.max_edicts * pr_edict_size))
+		edict_bytes) {
+		PR_SYNC();
 		PR_RunError("OP_LOAD_V: bad edict offset %i", a->edict);
-	    if ((unsigned)b->_int >= (unsigned)(progs->entityfields - 2))
+	    }
+	    if ((unsigned)b->_int >= entityfields - 2) {
+		PR_SYNC();
 		PR_RunError("OP_LOAD_V: bad field offset %i "
 			    "(entityfields=%i)",
 			    b->_int, progs->entityfields);
-	    ed = PROG_TO_EDICT(a->edict);
+	    }
+	    ed = (edict_t *)(edicts + a->edict);
 	    a = (eval_t *)((int *)&ed->v + b->_int);
 	    c->vector[0] = a->vector[0];
 	    c->vector[1] = a->vector[1];
@@ -634,16 +655,16 @@ PR_ExecuteProgram(func_t fnum)
 
 	case OP_IFNOT:
 	    if (!a->_int)
-		s += st->b - 1;	/* offset the s++ */
+		st += st->b - 1;	/* offset the st++ */
 	    break;
 
 	case OP_IF:
 	    if (a->_int)
-		s += st->b - 1;	/* offset the s++ */
+		st += st->b - 1;	/* offset the st++ */
 	    break;
 
 	case OP_GOTO:
-	    s += st->a - 1;	/* offset the s++ */
+	    st += st->a - 1;	/* offset the st++ */
 	    break;
 
 	case OP_CALL0:
@@ -655,6 +676,7 @@ PR_ExecuteProgram(func_t fnum)
 	case OP_CALL6:
 	case OP_CALL7:
 	case OP_CALL8:
+	    PR_SYNC();
 	    pr_argc = st->op - OP_CALL0;
 	    if (!a->function)
 		PR_RunError("NULL function");
@@ -678,16 +700,19 @@ PR_ExecuteProgram(func_t fnum)
 		break;
 	    }
 
-	    s = PR_EnterFunction(newf);
+	    PR_COUNT();
+	    st = pr_statements + PR_EnterFunction(newf) - 1;
 	    break;
 
 	case OP_DONE:
 	case OP_RETURN:
-	    pr_globals[OFS_RETURN] = pr_globals[st->a];
-	    pr_globals[OFS_RETURN + 1] = pr_globals[st->a + 1];
-	    pr_globals[OFS_RETURN + 2] = pr_globals[st->a + 2];
+	    PR_SYNC();
+	    PR_COUNT();
+	    globals[OFS_RETURN] = globals[st->a];
+	    globals[OFS_RETURN + 1] = globals[st->a + 1];
+	    globals[OFS_RETURN + 2] = globals[st->a + 2];
 
-	    s = PR_LeaveFunction();
+	    st = pr_statements + PR_LeaveFunction();
 	    if (pr_depth == exitdepth)
 		return;		/* all done */
 	    break;
@@ -702,10 +727,13 @@ PR_ExecuteProgram(func_t fnum)
 	    break;
 
 	default:
+	    PR_SYNC();
 	    PR_RunError("Bad opcode %i", st->op);
 	}
     }
 }
+#undef PR_SYNC
+#undef PR_COUNT
 
 /*----------------------*/
 

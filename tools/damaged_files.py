@@ -8,7 +8,9 @@ damaged file (a later pack overrides an earlier one), and links pak0.pak
 beside it.  The damage: the file cut short three ways, then in turn a
 few bytes changed in its header, a header number set to an extreme,
 bytes changed anywhere, and a run of 0xff.  The same seed gives the same
-files.
+files.  progs.dat gets three more: a function that runs past the last
+statement, one that loops there for ever, and one that is a builtin
+where the game calls a program.
 """
 import os
 import random
@@ -56,6 +58,27 @@ def variants(data, rnd, count):
     return out
 
 
+def progs_variants(data):
+    """StartFrame, which the server runs each frame, made to misbehave."""
+    ofs_st, num_st = struct.unpack("<ii", data[8:16])
+    ofs_fn, num_fn, ofs_str = struct.unpack("<iii", data[32:44])
+    fn = 0
+    for i in range(num_fn):
+        name = ofs_str + struct.unpack("<i", data[ofs_fn + i * 36 + 16:ofs_fn + i * 36 + 20])[0]
+        if data[name:name + 11] == b"StartFrame\0":
+            fn = ofs_fn + i * 36
+    last = ofs_st + (num_st - 1) * 8
+    out = []
+    # OP_STORE_F of a global to itself, OP_GOTO 0, and builtin 1
+    for op, first in ((31, num_st - 1), (61, num_st - 1), (0, -1)):
+        b = bytearray(data)
+        a = 28 if op == 31 else 0
+        b[last:last + 8] = struct.pack("<Hhhh", op, a, a, 0)
+        b[fn:fn + 4] = struct.pack("<i", first)
+        out.append(bytes(b))
+    return out
+
+
 def main():
     if len(sys.argv) < 5:
         print(__doc__)
@@ -66,7 +89,10 @@ def main():
     if name not in files:
         print("%s is not in %s" % (name, pak))
         return 1
-    for i, v in enumerate(variants(files[name], rnd, count)):
+    made = variants(files[name], rnd, count)
+    if name == "progs.dat":
+        made += progs_variants(files[name])
+    for i, v in enumerate(made):
         d = os.path.join(outdir, "%03d" % i, "id1")
         os.makedirs(d, exist_ok=True)
         base = os.path.join(d, "pak0.pak")

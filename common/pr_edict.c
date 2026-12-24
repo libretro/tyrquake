@@ -1250,6 +1250,15 @@ PR_LoadProgs(void)
          }
       }
 
+      /* The interpreter does not look for the end of the statements: a
+       * last one that would run on past it is made one that stops the
+       * program there. */
+      if (ns > 0) {
+         dstatement_t *st = &pr_statements[ns - 1];
+         if (st->op != OP_DONE && st->op != OP_RETURN && st->op != OP_GOTO)
+            st->op = OP_NUMOPS;
+      }
+
       /* Functions: first_statement is signed (negative = builtin),
        * parm_start, locals, numparms must fit in pr_globals. */
       for (i = 0; i < nf; i++) {
