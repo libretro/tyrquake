@@ -99,6 +99,10 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **The software renderer is the reference.** The Vulkan compute
   renderer is compared against it pixel for pixel; a threaded or GPU
   path that changes the software image is a defect.
+- **No picture depends on which thread comes first.** A compute pass that
+  tests the Z and then stores a colour does two things: either one
+  invocation has the pixel to itself until the next barrier (models,
+  sprites), or one atomic word decides both (`particles.comp`).
 - **No name the Windows headers take.** `near`, `far`, `huge`, `small`,
   `interface`, `pascal`, `cdecl` are defined away there (`int i, near;`
   broke every Windows build), and short common words such as `top` are

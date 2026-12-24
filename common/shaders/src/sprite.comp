@@ -24,11 +24,9 @@
  *     from the texture pool at offset (s, t).
  *   - Alpha test: skip pixel if sampled byte equals the
  *     sprite's transparent index (255 in stock Quake).
- *   - Z-test via imageAtomicMax (matches the Phase 5b-04
- *     particle behaviour and inherits the same race
- *     properties -- closer Z wins, residual colour race
- *     between atomic + colour store is documented in
- *     particles.comp's prologue and applies here too).
+ *   - Z-test via imageAtomicMax.  One invocation has a
+ *     pixel to itself; between one dispatch and the next
+ *     there is a barrier.
  *
  * Vertex layout: the CPU writes each vertex as
  *   vec4(u, v, inv_z, s_over_z)
@@ -231,7 +229,7 @@ void main()
     if (idx == trans)
         return;
 
-    /* Z-test via atomicMax (Phase 5b-04 pattern). */
+    /* Nothing else is at this pixel until the next barrier */
     uint izi = uint(inv_z * 32768.0);
     uint old = imageAtomicMax(u_zbuffer, pos, izi);
 

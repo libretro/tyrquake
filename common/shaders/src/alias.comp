@@ -47,11 +47,9 @@
  *     fixed-point rounding, and is closer to perspective-
  *     correct than the subdivided path D_DrawSubdiv for
  *     large triangles.
- *   - Z-test via imageAtomicMax against vk_zbuffer (the
- *     Phase 5b-04 / 5b-05 pattern -- closer Z wins
- *     atomically, residual colour-store race documented
- *     in particles.comp's prologue and applicable here
- *     too).
+ *   - Z-test via imageAtomicMax against vk_zbuffer.
+ *     One invocation has a pixel to itself; between one
+ *     dispatch and the next there is a barrier.
  *   - On Z-test pass: sample skin[t][s], add the bayer-
  *     dithered light row to it, look up the final palette
  *     index in acolormap, write to u_index.
@@ -365,9 +363,7 @@ void main()
     uint skin_pix = sample_skin(s_off + t * skin_w + s);
     uint final_pix = sample_cmap(cmap_off + int(skin_pix) + dlight);
 
-    /* Z-test via atomicMax.  Same pattern as particles /
-     * sprite -- closer Z wins; the colour store race is
-     * residual and documented. */
+    /* Nothing else is at this pixel until the next barrier */
     if (z < 0)
         return;
     uint uz = uint(z);

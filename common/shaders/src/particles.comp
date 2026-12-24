@@ -20,46 +20,22 @@
  *     d_pix_max), rect width = pix, height = pix <<
  *     d_y_aspect_shift.
  *   - Walk the rect and Z-test each pixel against
- *     u_zbuffer (R16_UINT, holding the CPU SW raster's
- *     d_pzbuffer values uploaded earlier in the frame).
- *     On pass, imageStore the new Z into u_zbuffer and
- *     the particle's palette index into u_index (the
- *     R8_UINT vk_texture that the downstream palette
- *     compute shader reads).
+ *     u_zbuffer (R32_UINT, the software renderer's Z
+ *     and what the models and sprites made of it).
  *
- * Race notes (intentional, documented):
+ * The software renderer draws the particles one after the
+ * other, each over what is not nearer: at a pixel the
+ * nearest shows, and of the equally near the last.  Here
+ * they run at once, so it takes two dispatches:
  *
- *   Phase 5b-04 (this revision) closed the Z-test race
- *   by switching the read-modify-write on u_zbuffer to a
- *   single imageAtomicMax, which is atomic against
- *   concurrent invocations.  The image format widened
- *   from R16_UINT to R32_UINT to make the atomic legal
- *   (Vulkan 1.0 mandates atomic ops on R32_UINT
- *   storage images; R16_UINT atomics need a non-core
- *   extension).
+ *   colour_pass 0: each particle puts its Z, and in the
+ *     high half its number (from 1), where that is the
+ *     nearest or equally near with a higher number.
+ *   colour_pass 1: the particle whose number is there
+ *     colours the pixel and leaves the bare Z.
  *
- *   A narrower colour race remains: between the
- *   atomicMax that establishes "this thread won the Z
- *   test" and the subsequent imageStore to u_index, a
- *   different thread can land its own atomicMax-then-
- *   store on the same pixel.  If the second thread had
- *   a closer Z (higher izi), it correctly displaces our
- *   colour write.  If the second thread had a further
- *   Z, its atomicMax leaves u_zbuffer unchanged and it
- *   never stores -- the race outcome favours the closer
- *   particle.  The only true mismatch is when two
- *   threads have identical izi (a tie): both pass the
- *   "old_z <= uizi" gate and the later store wins,
- *   which is arbitrary across runs but visually
- *   identical (both particles are at the same depth).
- *
- *   Closing the residual colour race would require
- *   packing izi + colour into a single 32-bit value and
- *   doing one atomicMax for both; the packing would
- *   over-specialise the data flow to particles before
- *   we know what alias / world / sprite want.  Left as-
- *   is: the visual impact is now imperceptible even in
- *   contrived scenarios.
+ * One atomic word decides both, so the picture does not
+ * depend on which invocation comes first.
  *
  * Rect clip note: d_vrectright_particle and
  * d_vrectbottom_particle are computed by D_ViewChanged
@@ -108,7 +84,7 @@ layout(push_constant, std430) uniform PC {
     int   d_pix_min;
     int   d_pix_max;
     uint  particle_count;
-    uint  _pad;
+    uint  colour_pass;
 } pc;
 
 #define PARTICLE_Z_CLIP 8.0
@@ -151,29 +127,28 @@ void main()
     int height = pix << pc.d_y_aspect_shift;
     uint uizi  = uint(izi);
 
-    /* Z-tested plot of the pix x height rect.  Matches the
-     * SW switch-case at d_part.c:92-196: each output pixel
-     * is conditionally written if the new izi is >= the
-     * existing Z value at that pixel.  Two-loop iteration
-     * folds the four-way switch-case in d_part.c into a
-     * single uniform loop; the compiler will not unroll
-     * for variable pix but the early-out culls in the
-     * outer flow keep the common case (pix == d_pix_min
-     * or _max) cheap.
-     *
-     * Phase 5b-04: imageAtomicMax replaces the previous
-     * read-modify-write pair on u_zbuffer.  Returns the
-     * value u_zbuffer held BEFORE the atomic operation;
-     * the gate "old_z <= uizi" is true when our particle
-     * was the closest (or tied), and on that branch we
-     * follow up with the colour imageStore. */
+    /* The Z is 15 bits (d_pzbuffer is short), the number at most
+     * VK_PARTICLES_MAX */
+    uint key = ((pid + 1u) << 16) | uizi;
+
     for (int dy = 0; dy < height; dy++) {
         for (int dx = 0; dx < pix; dx++) {
-            ivec2 pos   = ivec2(u + dx, v + dy);
-            uint  old_z = imageAtomicMax(u_zbuffer, pos, uizi);
+            ivec2 pos = ivec2(u + dx, v + dy);
 
-            if (old_z <= uizi) {
-                imageStore(u_index, pos, uvec4(color, 0, 0, 0));
+            if (pc.colour_pass != 0u) {
+                if (imageAtomicCompSwap(u_zbuffer, pos, key, uizi) == key)
+                    imageStore(u_index, pos, uvec4(color, 0, 0, 0));
+                continue;
+            }
+
+            /* What is there only grows in this order, so this ends */
+            uint old = imageLoad(u_zbuffer, pos).r;
+            while ((old & 0xffffu) < uizi
+                || ((old & 0xffffu) == uizi && old < key)) {
+                uint was = imageAtomicCompSwap(u_zbuffer, pos, old, key);
+                if (was == old)
+                    break;
+                old = was;
             }
         }
     }

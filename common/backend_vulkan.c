@@ -696,7 +696,7 @@ struct vk_particles_pc {
     int32_t  d_pix_min;
     int32_t  d_pix_max;
     uint32_t particle_count;
-    uint32_t _pad;
+    uint32_t colour_pass;       /* particles.comp's two passes */
 };
 
 static VkImage                vk_zbuffer;
@@ -1277,6 +1277,8 @@ static VkDescriptorSet        vk_sprite_set[VK_FRAME_RING_DEPTH];
 static uint32_t               vk_sprite_count;
 static uint32_t               vk_sprite_vertex_cursor;
 static struct vk_sprite_pc    vk_sprite_calls[VK_SPRITE_MAX_PER_FRAME];
+/* The alias dispatches that were queued before each sprite */
+static uint32_t               vk_sprite_after_alias[VK_SPRITE_MAX_PER_FRAME];
 
 /* --------------------------------------------------------
  * Phase 5b-06: GPU compute alias-model rasterizer
@@ -8807,6 +8809,7 @@ backend_vk_dispatch_3d_sprite_impl(const rhi_sprite_vert_t *verts,
     }
 
     vk_sprite_vertex_cursor += (uint32_t)nump;
+    vk_sprite_after_alias[vk_sprite_count] = vk_alias_count;
     vk_sprite_count++;
 #else
     (void)verts;
@@ -9292,6 +9295,114 @@ backend_vk_upload_zbuffer(void)
           && d_pzbuffer != (short *)vk_particles_zstaging_ptr[vk_active_slot])
         memcpy(vk_particles_zstaging_ptr[vk_active_slot], d_pzbuffer,
                (size_t)width * (size_t)height * sizeof(short));
+}
+
+/* What the compute passes before wrote is there for the ones after */
+static void
+backend_vk_compute_barrier(void)
+{
+    VkMemoryBarrier mb;
+
+    memset(&mb, 0, sizeof(mb));
+    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT
+                     | VK_ACCESS_SHADER_WRITE_BIT;
+    vk_fn.CmdPipelineBarrier(vk_cmd_buffer,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0,
+                             1, &mb,
+                             0, NULL,
+                             0, NULL);
+}
+
+/*
+ * The models and sprites, in the order the renderer queued them. Each
+ * dispatch tests the Z and then stores a colour, which is not one atomic
+ * step: two that ran at once could leave the farther one's colour, so
+ * there is a barrier between any two.
+ */
+static void
+backend_vk_record_entities(void)
+{
+    uint32_t ai    = 0;
+    uint32_t si    = 0;
+    int      bound = -1;
+
+    while (ai < vk_alias_count || si < vk_sprite_count) {
+        int            sprite = si < vk_sprite_count
+                             && vk_sprite_after_alias[si] <= ai;
+        const int32_t *bbox;
+
+        if (ai + si)
+            backend_vk_compute_barrier();
+        if (bound != sprite) {
+            vk_fn.CmdBindPipeline(vk_cmd_buffer,
+                                  VK_PIPELINE_BIND_POINT_COMPUTE,
+                                  sprite ? vk_sprite_pipeline
+                                         : vk_alias_pipeline);
+            vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
+                                        VK_PIPELINE_BIND_POINT_COMPUTE,
+                                        sprite ? vk_sprite_pipeline_layout
+                                               : vk_alias_pipeline_layout,
+                                        0,
+                                        1, sprite ? &vk_sprite_set[vk_active_slot]
+                                                  : &vk_alias_set[vk_active_slot],
+                                        0, NULL);
+            bound = sprite;
+        }
+        if (sprite) {
+            const struct vk_sprite_pc *spc = &vk_sprite_calls[si++];
+
+            vk_fn.CmdPushConstants(vk_cmd_buffer, vk_sprite_pipeline_layout,
+                                   VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0, sizeof(*spc), spc);
+            bbox = spc->bbox;
+        } else {
+            const struct vk_alias_pc *apc = &vk_alias_calls[ai++];
+
+            vk_fn.CmdPushConstants(vk_cmd_buffer, vk_alias_pipeline_layout,
+                                   VK_SHADER_STAGE_COMPUTE_BIT,
+                                   0, sizeof(*apc), apc);
+            bbox = apc->bbox;
+        }
+        /* Groups of 8x8 pixels in both shaders */
+        vk_fn.CmdDispatch(vk_cmd_buffer,
+                          ((uint32_t)(bbox[2] - bbox[0]) + 7u) / 8u,
+                          ((uint32_t)(bbox[3] - bbox[1]) + 7u) / 8u,
+                          1);
+    }
+}
+
+/* The particles, 64 to a group: a pass that finds whose each pixel is and
+ * one that colours it (particles.comp). */
+static void
+backend_vk_record_particles(int after_entities)
+{
+    uint32_t groups = (vk_pending_particle_count + 63u) / 64u;
+    uint32_t pass;
+
+    if (after_entities)
+        backend_vk_compute_barrier();
+    vk_fn.CmdBindPipeline(vk_cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          vk_particles_pipeline);
+    vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
+                                VK_PIPELINE_BIND_POINT_COMPUTE,
+                                vk_particles_pipeline_layout,
+                                0,
+                                1, &vk_particles_set[vk_active_slot],
+                                0, NULL);
+    for (pass = 0; pass < 2; pass++) {
+        if (pass)
+            backend_vk_compute_barrier();
+        vk_particles_push.colour_pass = pass;
+        vk_fn.CmdPushConstants(vk_cmd_buffer, vk_particles_pipeline_layout,
+                               VK_SHADER_STAGE_COMPUTE_BIT,
+                               0, sizeof(vk_particles_push),
+                               &vk_particles_push);
+        vk_fn.CmdDispatch(vk_cmd_buffer, groups, 1, 1);
+    }
 }
 
 /*
@@ -10004,180 +10115,13 @@ backend_vk_record_frame(void)
              * does the CmdDispatch loop. */
         }
 
-        if (particles_active) {
-            /* Particles dispatch (Phase 5b-02).  One
-             * workgroup invocation per particle; local_
-             * size_x = 64 (declared in particles.comp),
-             * so dispatch ceil(count/64) workgroups.  The
-             * in-shader pid >= count early-out handles
-             * the tail. */
-            vk_fn.CmdBindPipeline(vk_cmd_buffer,
-                                  VK_PIPELINE_BIND_POINT_COMPUTE,
-                                  vk_particles_pipeline);
-            vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
-                                        VK_PIPELINE_BIND_POINT_COMPUTE,
-                                        vk_particles_pipeline_layout,
-                                        0,
-                                        1, &vk_particles_set[vk_active_slot],
-                                        0, NULL);
-            vk_fn.CmdPushConstants(vk_cmd_buffer,
-                                   vk_particles_pipeline_layout,
-                                   VK_SHADER_STAGE_COMPUTE_BIT,
-                                   0, sizeof(vk_particles_push),
-                                   &vk_particles_push);
-            vk_fn.CmdDispatch(vk_cmd_buffer,
-                              (vk_pending_particle_count + 63u) / 64u,
-                              1, 1);
-        }
-
-        if (sprites_active) {
-            /* Sprite dispatches (Phase 5b-05).  Bind the
-             * pipeline + set once, then per-sprite: push
-             * its constants and dispatch with workgroup
-             * dimensions derived from the bbox.  No
-             * barrier between sprites -- they operate on
-             * possibly-overlapping bbox rects of
-             * vk_texture + vk_zbuffer, and the
-             * imageAtomicMax Z-test correctly handles
-             * inter-dispatch overlap the same way it does
-             * intra-dispatch overlap (with the residual
-             * colour race documented in particles.comp's
-             * prologue, applicable here too).
-             *
-             * Particles before sprites is arbitrary --
-             * the atomicMax-based Z-test means dispatch
-             * order doesn't change visual outcome when
-             * both touch the same pixel; the closer Z
-             * wins regardless. */
-            uint32_t si;
-
-            vk_fn.CmdBindPipeline(vk_cmd_buffer,
-                                  VK_PIPELINE_BIND_POINT_COMPUTE,
-                                  vk_sprite_pipeline);
-            vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
-                                        VK_PIPELINE_BIND_POINT_COMPUTE,
-                                        vk_sprite_pipeline_layout,
-                                        0,
-                                        1, &vk_sprite_set[vk_active_slot],
-                                        0, NULL);
-
-            for (si = 0; si < vk_sprite_count; si++) {
-                const struct vk_sprite_pc *spc = &vk_sprite_calls[si];
-                uint32_t bb_w, bb_h;
-
-                vk_fn.CmdPushConstants(vk_cmd_buffer,
-                                       vk_sprite_pipeline_layout,
-                                       VK_SHADER_STAGE_COMPUTE_BIT,
-                                       0, sizeof(*spc),
-                                       spc);
-
-                /* Workgroup size 8x8 (declared in sprite.
-                 * comp); dispatch ceil(bbox_w/8) x
-                 * ceil(bbox_h/8) workgroups.  In-shader
-                 * bbox check culls the tail and any
-                 * pixels outside the polygon. */
-                bb_w = (uint32_t)(spc->bbox[2] - spc->bbox[0]);
-                bb_h = (uint32_t)(spc->bbox[3] - spc->bbox[1]);
-
-                vk_fn.CmdDispatch(vk_cmd_buffer,
-                                  (bb_w + 7u) / 8u,
-                                  (bb_h + 7u) / 8u,
-                                  1);
-            }
-        }
-
-        if (alias_active) {
-            /* Alias-model dispatches (Phase 5b-06).  Each
-             * dispatch runs imageAtomicMax(z) then a
-             * conditional imageStore(color) -- the
-             * atomicMax is globally atomic but the store
-             * that follows isn't.  Without a barrier
-             * between consecutive dispatches, the GPU
-             * schedules them concurrently and two
-             * invocations at the same pixel can both
-             * decide to write (each having read its
-             * old-Z before the other's atomicMax was
-             * visible) -- the later store then wins
-             * regardless of Z order.  In a typical scene
-             * this surfaces when a distant alias entity
-             * (e.g. a torch flame attached to a wall)
-             * overlaps a nearer one (e.g. a monster
-             * standing in front of it): the flame's
-             * imageStore can win and bleed in front of
-             * the monster.
-             *
-             * Insert a SHADER_WRITE -> SHADER_READ |
-             * SHADER_WRITE memory barrier between each
-             * pair of consecutive dispatches.  Cost is
-             * one VkMemoryBarrier per dispatch; with the
-             * batching change in 795c2c5 the per-frame
-             * dispatch count is small (one batched call
-             * per entity plus a handful for clipped
-             * fans), so the barrier overhead is
-             * negligible against the dispatch work
-             * itself.
-             *
-             * Order vs particles + sprites: those
-             * subsystems have the same store-after-
-             * atomicMax pattern but typically issue ONE
-             * combined dispatch each, so they can't race
-             * with themselves; cross-subsystem races
-             * (particle vs alias at the same pixel) are
-             * possible but rare in practice -- the
-             * particle and sprite footprints are tiny
-             * and they're additive bright effects where
-             * a one-frame Z hiccup is hard to see.
-             * Cross-subsystem barriers can be added if
-             * the artefact ever shows up. */
-            uint32_t ai;
-
-            vk_fn.CmdBindPipeline(vk_cmd_buffer,
-                                  VK_PIPELINE_BIND_POINT_COMPUTE,
-                                  vk_alias_pipeline);
-            vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
-                                        VK_PIPELINE_BIND_POINT_COMPUTE,
-                                        vk_alias_pipeline_layout,
-                                        0,
-                                        1, &vk_alias_set[vk_active_slot],
-                                        0, NULL);
-
-            for (ai = 0; ai < vk_alias_count; ai++) {
-                const struct vk_alias_pc *apc = &vk_alias_calls[ai];
-                uint32_t bb_w, bb_h;
-
-                vk_fn.CmdPushConstants(vk_cmd_buffer,
-                                       vk_alias_pipeline_layout,
-                                       VK_SHADER_STAGE_COMPUTE_BIT,
-                                       0, sizeof(*apc),
-                                       apc);
-
-                bb_w = (uint32_t)(apc->bbox[2] - apc->bbox[0]);
-                bb_h = (uint32_t)(apc->bbox[3] - apc->bbox[1]);
-
-                vk_fn.CmdDispatch(vk_cmd_buffer,
-                                  (bb_w + 7u) / 8u,
-                                  (bb_h + 7u) / 8u,
-                                  1);
-
-                if (ai + 1u < vk_alias_count) {
-                    VkMemoryBarrier mb;
-
-                    memset(&mb, 0, sizeof(mb));
-                    mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-                    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT
-                                     | VK_ACCESS_SHADER_WRITE_BIT;
-
-                    vk_fn.CmdPipelineBarrier(vk_cmd_buffer,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                             0,
-                                             1, &mb,
-                                             0, NULL,
-                                             0, NULL);
-                }
-            }
-        }
+        /* What is drawn over the world, in the order the software
+         * renderer draws it: models and sprites as they were queued,
+         * then the particles. */
+        if (sprites_active || alias_active)
+            backend_vk_record_entities();
+        if (particles_active)
+            backend_vk_record_particles(sprites_active || alias_active);
 
         /* Phase 5b-07b followup: pass-2 turb dispatch slot.
          * Mirror of the pass-1 dispatch loop above (which

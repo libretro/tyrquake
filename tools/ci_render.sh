@@ -80,6 +80,38 @@ run "vulkan compute"                    "" --vulkan --validate \
 # (Every Vulkan case also fails on any wait for the GPU inside retro_run.)
 run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
     --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+# Particles by the thousand at the same few pixels: whose colour shows must
+# not depend on which thread of the GPU comes first (a software GPU of more
+# threads than there are cores has them come in any order), and is the one
+# the software renderer shows, but for the last bit of a float.
+if python3 tools/particle_demo.py "${DATA}/id1/pak0.pak" "${DATA}/id1/piles.dem"; then
+    CFG='r_drawentities 0\nr_drawviewmodel 0\nplaydemo piles\n'
+    PILES=$(i=296; while [ $i -le 551 ]; do printf '%d,' $i; i=$((i+1)); done)
+    PILES="--opt tyrquake_resolution=320x240 --frames 552 --dump ${PILES%,}"
+    run "particles, software"           "" ${PILES} --out "${OUT}/piles_sw" \
+        --expect software
+    for n in 1 8; do
+        run "particles, vulkan compute, ${n} threads" "LP_NUM_THREADS=$n" \
+            --vulkan --opt tyrquake_compute_rendering=enabled ${PILES} \
+            --out "${OUT}/piles_$n" --expect "vulkan compute"
+    done
+    # (the console while the game starts, which every run films)
+    rm -f "${OUT}"/piles_*_00000.ppm
+    for pair in "piles_1 piles_8 0" "piles_sw piles_8 2"; do
+        set -- ${pair}
+        if python3 tools/frames_same.py "${OUT}/$1" "${OUT}/$2" "$3" > "${OUT}/log" 2>&1; then
+            echo "ok    particles, $1 and $2 the same"
+        else
+            echo "FAIL  particles, $1 and $2 the same"
+            tail -5 "${OUT}/log"
+            fail=1
+        fi
+    done
+    CFG='playdemo demo1\n'
+    rm -f "${OUT}"/piles_* "${DATA}/id1/piles.dem"
+else
+    fail=1
+fi
 run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
     ${VK} ${UP} --expect "vulkan rasteriser"
 run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=opengl \
