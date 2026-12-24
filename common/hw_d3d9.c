@@ -255,7 +255,9 @@ static int hwd9_tex_create(int w, int h, int levels, unsigned flags)
         return -1;
     d9_if->lock_context(d9_if->handle);
     if (FAILED(IDirect3DDevice9_CreateTexture(d9_dev, (UINT)w, (UINT)h, (UINT)levels,
-                    D3DUSAGE_DYNAMIC, D3DFMT_A8R8G8B8, D3DPOOL_DEFAULT, &d9_tex[i].tex, NULL)))
+                    (flags & HW_TEX_PICTURE) ? D3DUSAGE_RENDERTARGET : D3DUSAGE_DYNAMIC,
+                    (flags & HW_TEX_PICTURE) ? D3DFMT_X8R8G8B8 : D3DFMT_A8R8G8B8,
+                    D3DPOOL_DEFAULT, &d9_tex[i].tex, NULL)))
     {
         d9_if->unlock_context(d9_if->handle);
         return -1;
@@ -499,6 +501,15 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d9_vbs[d->vb]))
             continue;
+        if (d->flags & HW_DRAW_GRAB)
+        {
+            IDirect3DSurface9 *to = NULL;
+            if (SUCCEEDED(IDirect3DTexture9_GetSurfaceLevel(d9_tex[d->tex0].tex, 0, &to)))
+            {
+                IDirect3DDevice9_StretchRect(dev, rt, NULL, to, NULL, D3DTEXF_NONE);
+                IDirect3DSurface9_Release(to);
+            }
+        }
         if (d->pipe != cur_pipe)
         {
             IDirect3DDevice9_SetVertexDeclaration(dev, d9_decl[pd->input]);
@@ -736,6 +747,7 @@ static qboolean d9_resources_create(void)
     hw_gpu_poses = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dev, &caps))
                 && (caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) && caps.MaxStreams >= 3;
     hw_gpu_particles = d9_particles_create(&caps);
+    hw_can_grab      = 1;
 
     (void)mask;
     (void)i;

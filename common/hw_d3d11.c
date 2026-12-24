@@ -342,6 +342,9 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d11_vbs[d->vb]))
             continue;
+        if (d->flags & HW_DRAW_GRAB)
+            ID3D11DeviceContext_CopyResource(c, (ID3D11Resource *)d11_tex[d->tex0].tex,
+                                             (ID3D11Resource *)target->tex);
         if (d->pipe != cur_pipe)
         {
             ID3D11DeviceContext_IASetInputLayout(c, d11_layout[p->input]);
@@ -522,6 +525,7 @@ static qboolean d11_resources_create(void)
                     sizeof(dxbc_hw_particle_vs), &d11_layout[2])))
         return false;
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
+    hw_can_grab  = 1;
 
     memset(&bd, 0, sizeof(bd));
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;

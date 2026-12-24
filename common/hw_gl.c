@@ -148,6 +148,7 @@ typedef ptrdiff_t     GLsizeiptr;
     X(void, EnableClientState, (GLenum)) \
     X(void, DisableClientState, (GLenum)) \
     X(void, VertexAttribDivisor, (GLuint, GLuint)) \
+    X(void, CopyTexSubImage2D, (GLenum, GLint, GLint, GLint, GLint, GLint, GLsizei, GLsizei)) \
     X(void, DrawElementsInstanced, (GLenum, GLsizei, GLenum, const void *, GLsizei)) \
     X(void, VertexPointer, (GLint, GLenum, GLsizei, const void *)) \
     X(void, TexCoordPointer, (GLint, GLenum, GLsizei, const void *)) \
@@ -1082,6 +1083,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             gl.BindTexture(GL_TEXTURE_2D, gl_tex[d->tex0].id);
             cur_t0 = d->tex0;
         }
+        if (d->flags & HW_DRAW_GRAB)
+            gl.CopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, 0, 0, gl_w, gl_h);
         if (input == HW_IN_PARTICLES)
         {
             gl.VertexAttribDivisor(1, 1);
@@ -1348,6 +1351,9 @@ static void hwgl_context_reset(void)
     /* Instances: OpenGL 3.3, and the ARB programs are older than them. */
     hw_gpu_particles = gl_mode == GLM_GLSL && (major > 3 || (major == 3 && minor >= 3))
                     && gl.VertexAttribDivisor && gl.DrawElementsInstanced;
+    /* The picture's size is no power of two. */
+    hw_can_grab = gl.CopyTexSubImage2D
+               && (major >= 2 || gl_has_extension("GL_ARB_texture_non_power_of_two")) ? -1 : 0;
     gl_generation = ++gl_counter;
     if (log_cb)
         log_cb(RETRO_LOG_INFO, "hw-gl: context up, OpenGL %d.%d, %s\n", major, minor,

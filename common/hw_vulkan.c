@@ -63,7 +63,7 @@ extern retro_log_printf_t  log_cb;
     X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) \
     X(CreateDescriptorPool) X(DestroyDescriptorPool) \
     X(AllocateDescriptorSets) X(FreeDescriptorSets) X(UpdateDescriptorSets) \
-    X(CmdCopyBufferToImage) X(CmdCopyBuffer) X(CmdBindDescriptorSets)
+    X(CmdCopyBufferToImage) X(CmdCopyBuffer) X(CmdCopyImage) X(CmdBindDescriptorSets)
 
 static struct {
 #define X(n) PFN_vk##n n;
@@ -138,7 +138,7 @@ static VkDeviceSize     vk_ubo_stride;
 static VkFormat         vk_depth_format;
 
 static VkCommandPool    vk_pool;
-static VkRenderPass     vk_pass, vk_mv_pass;
+static VkRenderPass     vk_pass, vk_pass_on, vk_mv_pass;   /* _on: goes on with a picture */
 static VkDescriptorSetLayout vk_layout_ubo, vk_layout_tex[2];
 static VkPipelineLayout vk_pipe_layout;
 static VkDescriptorPool vk_desc_pool;
@@ -967,6 +967,57 @@ static void vk_bind_vertices(vk_slot_t *s, const hw_draw_t *d, qboolean was, int
     }
 }
 
+/* HW_DRAW_GRAB: out of the render pass, a copy, and on with the pass */
+static void vk_grab(vk_slot_t *s, vk_tex_t *t, VkRenderPassBeginInfo *rp)
+{
+    VkImageCopy r;
+
+    vkf.CmdEndRenderPass(s->cmd);
+    vk_image_barrier(s->image, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
+                     | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    /* (an earlier frame may be reading it) */
+    vk_image_barrier(t->image, 0, VK_IMAGE_LAYOUT_UNDEFINED,
+                     VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     0, VK_ACCESS_TRANSFER_WRITE_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    memset(&r, 0, sizeof(r));
+    r.srcSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
+    r.srcSubresource.layerCount = 1;
+    r.dstSubresource            = r.srcSubresource;
+    r.extent.width              = (uint32_t)(t->w < vk_w ? t->w : vk_w);
+    r.extent.height             = (uint32_t)(t->h < vk_h ? t->h : vk_h);
+    r.extent.depth              = 1;
+    vkf.CmdCopyImage(s->cmd, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     t->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &r);
+    vk_image_barrier(t->image, 0, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                     VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    vk_image_barrier(s->image, 0, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                     VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
+                     0, VK_ACCESS_COLOR_ATTACHMENT_READ_BIT
+                     | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_TRANSFER_BIT,
+                     VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    vk_image_barrier(s->depth, 0, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                     VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT
+                     | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                     VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT
+                     | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                     VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT
+                     | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT, VK_IMAGE_ASPECT_DEPTH_BIT);
+    rp->renderPass = vk_pass_on;
+    vkf.CmdBeginRenderPass(s->cmd, rp, VK_SUBPASS_CONTENTS_INLINE);
+}
+
 static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_verts, unsigned num_indices,
                            unsigned num_consts, const int *scissor)
@@ -1028,6 +1079,8 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || !vk_vbs[d->vb].buf))
             continue;
+        if (d->flags & HW_DRAW_GRAB)
+            vk_grab(s, &vk_tex[d->tex0], &rp);
         if (d->pipe != cur_pipe)
         {
             vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_pipes[d->pipe]);
@@ -1392,6 +1445,13 @@ static qboolean vk_render_passes(void)
     ci.pDependencies   = &dep;
     if (vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_pass) != VK_SUCCESS)
         return false;
+    att[0].loadOp        = att[1].loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
+    att[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+    att[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+    if (vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_pass_on) != VK_SUCCESS)
+        return false;
+    att[0].loadOp        = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    att[0].initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
 
     att[0].format               = VK_FORMAT_R16G16_SFLOAT;
     sub.pDepthStencilAttachment = NULL;
@@ -1536,6 +1596,7 @@ static qboolean vk_resources_create(void)
             return false;
     }
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
+    hw_can_grab  = 1;
 
     /* A fixed ring: the frame being drawn, and the three before it that
      * the frontend may still be showing or holding for its video thread. */
@@ -1653,6 +1714,7 @@ static void vk_resources_destroy(void)
     if (vk_mv_vs) vkf.DestroyShaderModule(vk_dev, vk_mv_vs, NULL);
     if (vk_mv_fs) vkf.DestroyShaderModule(vk_dev, vk_mv_fs, NULL);
     if (vk_pass) vkf.DestroyRenderPass(vk_dev, vk_pass, NULL);
+    if (vk_pass_on) vkf.DestroyRenderPass(vk_dev, vk_pass_on, NULL);
     if (vk_mv_pass) vkf.DestroyRenderPass(vk_dev, vk_mv_pass, NULL);
     if (vk_sampler_point) vkf.DestroySampler(vk_dev, vk_sampler_point, NULL);
     if (vk_sampler_linear) vkf.DestroySampler(vk_dev, vk_sampler_linear, NULL);
@@ -1672,7 +1734,7 @@ static void vk_resources_destroy(void)
     memset(vk_motion_pipe, 0, sizeof(vk_motion_pipe));
     memset(vk_motion_vs, 0, sizeof(vk_motion_vs));
     vk_motion_fs = VK_NULL_HANDLE;
-    vk_pass = vk_mv_pass = VK_NULL_HANDLE;
+    vk_pass = vk_pass_on = vk_mv_pass = VK_NULL_HANDLE;
     vk_sampler_point = vk_sampler_linear = VK_NULL_HANDLE;
     vk_desc_pool = VK_NULL_HANDLE;
     vk_pipe_layout = VK_NULL_HANDLE;

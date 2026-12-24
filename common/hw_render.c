@@ -61,12 +61,14 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_FLAT,  1,   0,    1,    0,   HW_IN_POSES },   /* MODEL_SHADOW */
     { HW_FS_LIGHT, 1,   1,    0,    1,   0 },   /* LIGHT */
     { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES },  /* PARTICLE */
-    { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES }    /* MODEL_PHONG */
+    { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES },   /* MODEL_PHONG */
+    { HW_FS_FLAT,  0,   0,    0,    0,   0 }    /* PICTURE */
 };
 
 hw_view_t hw_view;
 qboolean  hw_upscale_active;
 qboolean  hw_gpu_poses, hw_gpu_lights, hw_gpu_particles;
+int       hw_can_grab;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
@@ -128,6 +130,8 @@ static int          hw_scissor[4];
 
 static hw_texref_t  hw_texrefs[HW_TEXREF_SIZE];
 static int          hw_tex_white = -1;
+static int          hw_tex_picture = -1;   /* the view, to ripple under water, */
+static int          hw_picture_w, hw_picture_h;         /* and its size */
 static int          hw_tex_chars = -1;
 static int          hw_tex_translate = -1;
 static int          hw_translate_w, hw_translate_h;
@@ -821,6 +825,16 @@ static void hw_base_textures(void)
     }
     if (hw_tex_chars < 0 && draw_chars)
         hw_tex_chars = hw_tex_from_indexed(draw_chars, 128, 128, hw_rgba_pal, 0, false);
+    /* With the size, and not when the view first enters water */
+    if (hw_can_grab && (hw_picture_w != (int)vid.width || hw_picture_h != (int)vid.height))
+    {
+        if (hw_tex_picture >= 0)
+            hw_dev->tex_destroy(hw_tex_picture);
+        hw_picture_w   = (int)vid.width;
+        hw_picture_h   = (int)vid.height;
+        hw_tex_picture = hw_dev->tex_create(hw_picture_w, hw_picture_h, 1,
+                                            HW_TEX_LINEAR_CLAMP | HW_TEX_PICTURE);
+    }
 }
 
 /* Brings the resources in line with the device and the level. */
@@ -1016,7 +1030,8 @@ void hw_render_context_lost(void)
 {
     int i;
     memset(hw_texrefs, 0, sizeof(hw_texrefs));
-    hw_tex_white = hw_tex_chars = hw_tex_translate = -1;
+    hw_tex_white = hw_tex_chars = hw_tex_translate = hw_tex_picture = -1;
+    hw_picture_w = hw_picture_h = 0;
     hw_level_vb  = -1;
     hw_pose_vb   = -1;
     hw_lm_pages  = 0;
@@ -1048,9 +1063,16 @@ static hw_model_t *hw_find_model(const model_t *m)
 
 /* View and projection from the software renderer's own projection, so
  * that vertices it projects land where the ones drawn here do. */
-/* Under water the view is stretched one way and then the other, about
- * its centre and never to less than its plain size, so nothing outside
- * what the software front end kept comes into view. */
+/* The view ripples under water (hw_dispatch_warp).  An upscaler is given
+ * where things are and move, which a ripple is not in, and some devices
+ * cannot copy the picture: there the view is stretched one way and then
+ * the other, about its centre and never to less than its plain size, so
+ * nothing outside what the software front end kept comes into view. */
+static qboolean hw_ripples(void)
+{
+    return hw_can_grab && hw_tex_picture >= 0 && !hw_upscale_active;
+}
+
 static void hw_setup_view(void)
 {
     float w = (float)vid.width, h = (float)vid.height;
@@ -1069,7 +1091,8 @@ static void hw_setup_view(void)
     float oz = DotProduct(r_origin, vpn);
     int i;
 
-    if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
+    if (   r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER
+        && !hw_ripples())
     {
         float swing = 0.03f * (float)sin(cl.time * 1.5);
         warp_x = 1.03f + swing;
@@ -2542,12 +2565,6 @@ static void hw_dispatch_particles(struct particle_s *head)
                 hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
 }
 
-/* The view is warped by nothing here; the entry keeps the software
- * path from rendering into its warp buffer. */
-static void hw_dispatch_warp(void)
-{
-}
-
 static void hw_notify_invalidate(const void *data, int size)
 {
     int i;
@@ -2617,6 +2634,78 @@ static void hw_quad(int tex, float x, float y, float w, float h,
     hw_add_draw(HW_PIPE_2D, HW_VB_STREAM, tex, hw_tex_white, hw_consts_2d,
                 hw_num_indices, 6, 0);
     hw_num_indices += 6;
+}
+
+/* The view under water, as D_WarpScreen ripples it: a wave of 3 pixels
+ * across by the row and one down by the column, 128 to a cycle, and the
+ * view squeezed by their reach so that nothing beyond it comes in.  Those
+ * are pixels of a view 320 across, and grow with it, and the wave moves
+ * with every frame.  The view is drawn over itself as a grid, 16 cells to
+ * a cycle. */
+#define HW_RIPPLE_CELL  8.0f
+#define HW_RIPPLE_MAX   160   /* cells a side */
+static void hw_dispatch_warp(void)
+{
+    static float across[HW_RIPPLE_MAX + 1], down[HW_RIPPLE_MAX + 1];
+    const float vx = (float)r_refdef.vrect.x, vy = (float)r_refdef.vrect.y;
+    const float vw = (float)r_refdef.vrect.width, vh = (float)r_refdef.vrect.height;
+    const float unit  = vw > 320.0f ? vw / 320.0f : 1.0f;
+    const float cell  = HW_RIPPLE_CELL * unit;
+    const float reach = 6.0f * unit;
+    const float phase = (float)fmod(cl.time * 20.0, 128.0);
+    const int   cols  = (int)ceil(vw / cell), rows = (int)ceil(vh / cell);
+    const unsigned rgba = 0xffffffffu;
+    unsigned base, *idx, ci;
+    hw_vertex_t *out;
+    hw_consts_t *c;
+    int i, x, y;
+
+    if (   !hw_ripples() || !hw_2d_begin() || hw_num_consts >= HW_MAX_CONSTS
+        || cols < 1 || rows < 1 || cols > HW_RIPPLE_MAX || rows > HW_RIPPLE_MAX
+        || !hw_room((unsigned)((cols + 1) * (rows + 1)), (unsigned)(cols * rows * 6)))
+        return;
+    for (i = 0; i <= rows; i++)
+        across[i] = reach * 0.5f
+                  * (1.0f + (float)sin((phase + (float)i * HW_RIPPLE_CELL) * (M_PI / 64.0)));
+    for (i = 0; i <= cols; i++)
+        down[i]   = reach * 0.5f
+                  * (1.0f + (float)sin((phase + (float)i * HW_RIPPLE_CELL) * (M_PI / 64.0)));
+
+    base = hw_num_verts;
+    out  = &hw_frame.verts[base];
+    for (y = 0; y <= rows; y++)
+        for (x = 0; x <= cols; x++, out++)
+        {
+            const float px = (float)x * cell, py = (float)y * cell;
+            const float s  = (vx + (px + across[y]) * vw / (vw + reach)) / (float)hw_picture_w;
+            const float t  = (vy + (py + down[x]) * vh / (vh + reach)) / (float)hw_picture_h;
+            out->pos[0] = vx + px;
+            out->pos[1] = vy + py;
+            out->pos[2] = 0.0f;
+            out->st[0]  = s;
+            out->st[1]  = hw_can_grab > 0 ? t : 1.0f - t;
+            out->lm[0]  = out->lm[1] = 0.0f;
+            memcpy(out->color, &rgba, 4);
+        }
+    hw_num_verts += (unsigned)((cols + 1) * (rows + 1));
+    idx = &hw_frame.indices[hw_num_indices];
+    for (y = 0; y < rows; y++)
+        for (x = 0; x < cols; x++, idx += 6)
+        {
+            const unsigned at = base + (unsigned)(y * (cols + 1) + x);
+            idx[0] = at;     idx[1] = at + 1; idx[2] = at + (unsigned)cols + 2;
+            idx[3] = at;     idx[4] = at + (unsigned)cols + 2;
+            idx[5] = at + (unsigned)cols + 1;
+        }
+
+    /* What is in the picture has its gamma already */
+    c = hw_new_consts(&ci);
+    memcpy(c->mvp, HW_CONSTS(hw_consts_2d)->mvp, sizeof(c->mvp));
+    c->tone[0] = c->tone[1] = 1.0f;
+    c->tone[2] = 0.0f;
+    hw_add_draw(HW_PIPE_PICTURE, HW_VB_STREAM, hw_tex_picture, hw_tex_white, ci,
+                hw_num_indices, (unsigned)(cols * rows * 6), HW_DRAW_SCISSOR | HW_DRAW_GRAB);
+    hw_num_indices += (unsigned)(cols * rows * 6);
 }
 
 static int hw_pic_texture(const qpic_t *pic)
@@ -2814,6 +2903,8 @@ static void hw_draw_view(const refdef_t *rd)
     (void)rd;
     R_RenderViewHW(hw_draw_world);
     hw_flush_blend();
+    if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
+        hw_dispatch_warp();
 }
 
 static void hw_end_frame(void)

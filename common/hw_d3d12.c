@@ -740,6 +740,19 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d12_vbs[d->vb]))
             continue;
+        if (d->flags & HW_DRAW_GRAB)
+        {
+            ID3D12Resource *to = d12_tex[d->tex0].res;
+            d12_transition(s->color, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                           D3D12_RESOURCE_STATE_COPY_SOURCE);
+            d12_transition(to, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           D3D12_RESOURCE_STATE_COPY_DEST);
+            ID3D12GraphicsCommandList_CopyResource(l, to, s->color);
+            d12_transition(to, 0, D3D12_RESOURCE_STATE_COPY_DEST,
+                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+            d12_transition(s->color, 0, D3D12_RESOURCE_STATE_COPY_SOURCE,
+                           D3D12_RESOURCE_STATE_RENDER_TARGET);
+        }
         if (d->pipe != cur_pipe)
         {
             ID3D12GraphicsCommandList_SetPipelineState(l, d12_pso[d->pipe]);
@@ -1141,6 +1154,7 @@ static qboolean d12_resources_create(void)
     if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2])
         return false;
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
+    hw_can_grab  = 1;
 
     if (FAILED(ID3D12Device_CreateFence(d12_dev, 0, D3D12_FENCE_FLAG_NONE, &d12_iid_fence,
                     (void **)&d12_fence)))

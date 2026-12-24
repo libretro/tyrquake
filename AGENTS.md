@@ -91,6 +91,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   `hw_phong.frag` with the constants and the vertex shader of any model;
   coloured light is the tint in `hw_alias_t`. Fixed function OpenGL, which
   has no fragment shader, lights the vertices.
+- **An effect on the finished view is a draw with `HW_DRAW_GRAB`.** The
+  device copies the picture into a texture and the shared file draws it
+  back, as `hw_dispatch_warp` does under water; no device knows why. Not
+  with an upscaler, whose depth and motion would not have the effect.
 - **Moving lights are the fragment shader's** (`hw_light.frag`), up to
   four a draw; only surfaces one reaches are drawn with it. The
   lightmap atlas changes when a light style does. What needs more than

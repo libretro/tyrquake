@@ -73,6 +73,7 @@ enum {
     HW_PIPE_LIGHT,       /* light fs, as WORLD: with moving lights */
     HW_PIPE_PARTICLE,    /* as SPRITE, instanced */
     HW_PIPE_MODEL_PHONG, /* phong fs, as MODEL: lit at every pixel */
+    HW_PIPE_PICTURE,     /* flat fs, no depth: over all that is there */
     HW_PIPE_COUNT
 };
 
@@ -106,6 +107,7 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 
 /* tex_create flags */
 #define HW_TEX_LINEAR_CLAMP 1u   /* lightmaps; otherwise point, repeat */
+#define HW_TEX_PICTURE      2u   /* what HW_DRAW_GRAB copies to; not uploaded to */
 
 #define HW_MAX_TEXTURES 4096
 /* Sized for a view full of tessellated alias models. */
@@ -117,6 +119,9 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 #define HW_VB_STREAM (-1)
 
 #define HW_DRAW_SCISSOR 1u   /* clip to the 3D view rectangle */
+/* The picture as it is before this draw is copied to tex0, a HW_TEX_PICTURE
+ * of the picture's size.  Not with an upscaler. */
+#define HW_DRAW_GRAB    2u
 
 #define HW_NO_MOTION 0xFFFFu
 
@@ -226,6 +231,10 @@ extern qboolean hw_gpu_particles;
 /* The same for HW_PIPE_LIGHT; without it moving lights go into the
  * lightmaps. */
 extern qboolean hw_gpu_lights;
+
+/* The same for HW_DRAW_GRAB: 0, or 1 when the copy's first row is the
+ * picture's upper one and -1 when it is the lowest (OpenGL). */
+extern int hw_can_grab;
 
 /* Set by a device before frame_begin returns when the frontend's
  * upscaler takes this frame. */

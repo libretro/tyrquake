@@ -151,6 +151,30 @@ model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt 
 rm -f "${OUT}"/ph[02]* "${OUT}"/co[01]* "${DATA}/id1/maps/e1m1.lit"
 CFG='playdemo demo1\n'
 
+# The view from under water ripples on them, by a copy of the picture.
+ripple() {
+    name="$1"; envs="$2"; shift 2
+    for n in 0 1; do
+        CFG="r_waterwarp $n\\nmap e1m4\\n${WAIT}god\\nnoclip\\nnotarget\\nsetpos 580 1332 700 5 90 0\\n"
+        run "under water, r_waterwarp $n, ${name}" "${envs}" "$@" \
+            --opt tyrquake_resolution=320x240 --frames 141 --dump 140 --out "${OUT}/water$n"
+    done
+    if python3 tools/ripple_check.py "${OUT}/water0_00140.ppm" "${OUT}/water1_00140.ppm" > "${OUT}/log" 2>&1; then
+        echo "ok    the view ripples, ${name}"
+    else
+        echo "FAIL  the view ripples, ${name}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+    rm -f "${OUT}"/water[01]_*
+    CFG='playdemo demo1\n'
+}
+WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
+ripple "vulkan rasteriser" "${SYNCVAL}" ${VK}
+ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
+ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+
 # The compute renderer's picture is the software renderer's: models, water
 # and lava, the sky of the level a session starts with, a view from under
 # water, Phong shading.  Two sums in single precision that round the other
@@ -173,7 +197,6 @@ same() {
     rm -f "${OUT}"/same_*
     CFG='playdemo demo1\n'
 }
-WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
 same "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
 same "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
 same "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
