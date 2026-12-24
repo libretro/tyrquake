@@ -83,6 +83,24 @@ static const char d9_source[] =
     "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
     "   return o;\n"
     "}\n"
+    "struct QIN\n"
+    "{\n"
+    "   float2 corner : TEXCOORD0;\n"
+    "   float3 pos : POSITION;\n"
+    "   float4 color : COLOR0;\n"
+    "};\n"
+    "VOUT vs_particle(QIN i)\n"
+    "{\n"
+    "   VOUT o;\n"
+    "   float4 c   = m0 * i.pos.x + m1 * i.pos.y + m2 * i.pos.z + m3;\n"
+    "   float size = max(min(c.w * 4.0, 256.0), c.w) * step(8.0, c.w);\n"
+    "   o.uv    = 0.5;\n"
+    "   o.color = i.color * tint;\n"
+    "   o.wpos  = float4(i.pos, 1.0);\n"
+    "   o.pos   = float4(c.xy + i.corner * params.xy * size, c.zw);\n"
+    "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
+    "   return o;\n"
+    "}\n"
     "float3 hw_tone(float3 c)\n"
     "{\n"
     "   c = (c + tone.z - 0.5) * tone.y + 0.5;\n"
@@ -156,6 +174,11 @@ static const char d9_source[] =
     "   float4 t = tex2D(tex0, i.uv.xy) * i.color;\n"
     "   clip(t.a - 0.004);\n"
     "   return float4(hw_tone(t.rgb), t.a);\n"
+    "}\n"
+    /* Shader model 3 does not mix with 2: ps_flat for vs_particle */
+    "float4 ps_particle(float4 color : TEXCOORD1) : COLOR0\n"
+    "{\n"
+    "   return float4(hw_tone(color.rgb), color.a);\n"
     "}\n";
 
 #define D9_MAX_SLOTS 8
@@ -181,9 +204,10 @@ static const struct retro_hw_render_interface_d3d9 *d9_if;
 static IDirect3DDevice9 *d9_dev;
 static unsigned          d9_generation, d9_counter;
 
-static IDirect3DVertexShader9      *d9_vs[2];            /* vs_world, vs_model */
+static IDirect3DVertexShader9      *d9_vs[HW_IN_COUNT];
+static IDirect3DPixelShader9       *d9_particle_fs;
 static IDirect3DPixelShader9       *d9_fs[HW_FS_COUNT];
-static IDirect3DVertexDeclaration9 *d9_decl[2];
+static IDirect3DVertexDeclaration9 *d9_decl[HW_IN_COUNT];
 static IDirect3DVertexBuffer9      *d9_stream_vb, *d9_vbs[D9_MAX_VBS];
 static IDirect3DIndexBuffer9       *d9_stream_ib;
 static IDirect3DTexture9           *d9_targets[D9_MAX_SLOTS];
@@ -459,10 +483,11 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->pipe != cur_pipe)
         {
-            IDirect3DDevice9_SetVertexDeclaration(dev, d9_decl[pd->posed]);
-            IDirect3DDevice9_SetVertexShader(dev, d9_vs[pd->posed]);
+            IDirect3DDevice9_SetVertexDeclaration(dev, d9_decl[pd->input]);
+            IDirect3DDevice9_SetVertexShader(dev, d9_vs[pd->input]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, pd->cull ? D3DCULL_CCW : D3DCULL_NONE);
-            IDirect3DDevice9_SetPixelShader(dev, d9_fs[pd->fs]);
+            IDirect3DDevice9_SetPixelShader(dev, pd->input == HW_IN_PARTICLES
+                                            ? d9_particle_fs : d9_fs[pd->fs]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, pd->blend ? TRUE : FALSE);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, pd->depth_test ? D3DZB_TRUE : D3DZB_FALSE);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, pd->depth_write ? TRUE : FALSE);
@@ -473,12 +498,20 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             IDirect3DDevice9_SetScissorRect(dev, &rects[sc]);
             cur_sc = sc;
         }
-        if (pd->posed)
+        if (pd->input == HW_IN_POSES)
         {
             /* texture coordinates, then the two poses */
             IDirect3DDevice9_SetStreamSource(dev, 0, d9_vbs[d->vb], d->st, 2 * sizeof(float));
             IDirect3DDevice9_SetStreamSource(dev, 1, d9_vbs[d->vb], d->pose[0], sizeof(hw_pose_t));
             IDirect3DDevice9_SetStreamSource(dev, 2, d9_vbs[d->vb], d->pose[1], sizeof(hw_pose_t));
+            cur_vb = -2;
+        }
+        else if (pd->input == HW_IN_PARTICLES)
+        {
+            IDirect3DDevice9_SetStreamSource(dev, 0, d9_stream_vb, d->st, 2 * sizeof(float));
+            IDirect3DDevice9_SetStreamSource(dev, 1, d9_stream_vb, d->pose[0], sizeof(hw_particle_t));
+            IDirect3DDevice9_SetStreamSourceFreq(dev, 0, D3DSTREAMSOURCE_INDEXEDDATA | d->instances);
+            IDirect3DDevice9_SetStreamSourceFreq(dev, 1, D3DSTREAMSOURCE_INSTANCEDATA | 1u);
             cur_vb = -2;
         }
         else if (d->vb != cur_vb)
@@ -508,9 +541,14 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             d9_sampler(1, d9_tex[d->tex1].linear);
             cur_t1 = d->tex1;
         }
-        nverts = pd->posed ? d->verts : d->vb == HW_VB_STREAM ? (num_verts ? num_verts : 1) : d9_vb_count[d->vb];
+        nverts = pd->input != HW_IN_VERTEX ? d->verts : d->vb == HW_VB_STREAM ? (num_verts ? num_verts : 1) : d9_vb_count[d->vb];
         IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, nverts,
                 d->first, d->count / 3);
+        if (pd->input == HW_IN_PARTICLES)
+        {
+            IDirect3DDevice9_SetStreamSourceFreq(dev, 0, 1);
+            IDirect3DDevice9_SetStreamSourceFreq(dev, 1, 1);
+        }
     }
 
     IDirect3DDevice9_EndScene(dev);
@@ -535,12 +573,14 @@ static void d9_resources_destroy(void)
     for (i = 0; i < D9_MAX_VBS; i++)
         D9_RELEASE(d9_vbs[i]);
     d9_targets_destroy();
-    D9_RELEASE(d9_vs[0]);
-    D9_RELEASE(d9_vs[1]);
+    for (i = 0; i < HW_IN_COUNT; i++)
+    {
+        D9_RELEASE(d9_vs[i]);
+        D9_RELEASE(d9_decl[i]);
+    }
+    D9_RELEASE(d9_particle_fs);
     for (i = 0; i < HW_FS_COUNT; i++)
         D9_RELEASE(d9_fs[i]);
-    D9_RELEASE(d9_decl[0]);
-    D9_RELEASE(d9_decl[1]);
     D9_RELEASE(d9_stream_vb);
     D9_RELEASE(d9_stream_ib);
     free(d9_verts);
@@ -564,6 +604,39 @@ static d9_blob *d9_compile(const char *entry, const char *target)
         err->vtbl->Release(err);
     }
     return SUCCEEDED(hr) ? code : NULL;
+}
+
+/* Instances need shader model 3; a device without draws the particles
+ * the CPU has written out. */
+static qboolean d9_particles_create(const D3DCAPS9 *caps)
+{
+    static const D3DVERTEXELEMENT9 elems[4] = {
+        { 0, 0,  D3DDECLTYPE_FLOAT2,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
+        { 1, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
+        { 1, 12, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,    0 },
+        D3DDECL_END()
+    };
+    d9_blob *vs, *fs;
+    qboolean ok;
+
+    if (   caps->VertexShaderVersion < D3DVS_VERSION(3, 0)
+        || caps->PixelShaderVersion < D3DPS_VERSION(3, 0)
+        || !(caps->DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) || caps->MaxStreams < 2)
+        return false;
+    vs = d9_compile("vs_particle", "vs_3_0");
+    fs = d9_compile("ps_particle", "ps_3_0");
+    ok = vs && fs
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(d9_dev,
+                    (const DWORD *)vs->vtbl->GetBufferPointer(vs), &d9_vs[HW_IN_PARTICLES]))
+      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(d9_dev,
+                    (const DWORD *)fs->vtbl->GetBufferPointer(fs), &d9_particle_fs))
+      && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(d9_dev, elems,
+                    &d9_decl[HW_IN_PARTICLES]));
+    if (vs)
+        vs->vtbl->Release(vs);
+    if (fs)
+        fs->vtbl->Release(fs);
+    return ok;
 }
 
 static qboolean d9_resources_create(void)
@@ -643,6 +716,7 @@ static qboolean d9_resources_create(void)
     memset(&caps, 0, sizeof(caps));
     hw_gpu_poses = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dev, &caps))
                 && (caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) && caps.MaxStreams >= 3;
+    hw_gpu_particles = d9_particles_create(&caps);
 
     (void)mask;
     (void)i;

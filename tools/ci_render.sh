@@ -12,9 +12,10 @@
 # is run under qemu-ppc-static (BE_RUN to change that) and its picture
 # and sound compared with the core's.
 # CORE_CPUPOSES=<core built with
-#   CC="cc -DHW_POSE_MAX_BYTES=0 -DHW_LIGHT_SETS=0", which blends every
-# model on the CPU and puts moving lights into the lightmaps> has its
-# picture compared with the core's.
+#   CC="cc -DHW_POSE_MAX_BYTES=0 -DHW_LIGHT_SETS=0 -DHW_INSTANCES=0",
+# which blends every model on the CPU, writes out every particle there
+# and puts moving lights into the lightmaps> has its picture compared
+# with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300">
 # runs the link cable and save states over that one as well.
 #
@@ -88,7 +89,8 @@ run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
 
 # Models blended, lit and flattened by the GPU against the same done on
 # the CPU, in every kind of shader there is a driver for; the second of
-# the frames has a grenade going off, whose light the GPU adds too.
+# the frames has a grenade going off, whose light and particles are the
+# GPU's too.
 poses() {
     label="$1"; shift
     for c in "${CORE_CPUPOSES}" "${CORE}"; do

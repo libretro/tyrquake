@@ -47,7 +47,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
                        qboolean dlights);
 
 const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
-    /* fs          test write blend cull posed */
+    /* fs          test write blend cull input */
     { HW_FS_WORLD, 1,   1,    0,    1,   0 },   /* WORLD */
     { HW_FS_TURB,  1,   1,    0,    0,   0 },   /* TURB */
     { HW_FS_TURB,  1,   0,    1,    0,   0 },   /* TURB_BLEND */
@@ -56,14 +56,15 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_FLAT,  1,   1,    0,    0,   0 },   /* SPRITE */
     { HW_FS_FLAT,  0,   0,    1,    0,   0 },   /* 2D */
     { HW_FS_FLAT,  1,   0,    1,    0,   0 },   /* SHADOW */
-    { HW_FS_LIT,   1,   1,    0,    1,   1 },   /* MODEL */
-    { HW_FS_FLAT,  1,   0,    1,    0,   1 },   /* MODEL_SHADOW */
-    { HW_FS_LIGHT, 1,   1,    0,    1,   0 }    /* LIGHT */
+    { HW_FS_LIT,   1,   1,    0,    1,   HW_IN_POSES },   /* MODEL */
+    { HW_FS_FLAT,  1,   0,    1,    0,   HW_IN_POSES },   /* MODEL_SHADOW */
+    { HW_FS_LIGHT, 1,   1,    0,    1,   0 },   /* LIGHT */
+    { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES }   /* PARTICLE */
 };
 
 hw_view_t hw_view;
 qboolean  hw_upscale_active;
-qboolean  hw_gpu_poses, hw_gpu_lights;
+qboolean  hw_gpu_poses, hw_gpu_lights, hw_gpu_particles;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
@@ -296,6 +297,7 @@ static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
     d->pipe   = (unsigned char)pipe;
     d->flags  = (unsigned char)flags;
     d->pose[0] = d->pose[1] = d->st = d->verts = 0;
+    d->instances = 1;
 }
 
 static qboolean hw_room(unsigned verts, unsigned indices)
@@ -2357,6 +2359,58 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
                 hw_consts_world, first, 6, HW_DRAW_SCISSOR);
 }
 
+#ifndef HW_INSTANCES
+#define HW_INSTANCES 1       /* 0: particles are the CPU's, for comparison */
+#endif
+/* Everything about a particle but where it is and its colour is the
+ * vertex shader's.  They go where the frame's vertices do, two to one,
+ * behind the corners. */
+static void hw_particle_instances(const particle_t *p, float unit, float tall)
+{
+    static const float corners[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+    const unsigned before = hw_num_draws, first = hw_num_indices;
+    const unsigned at = hw_num_verts * (unsigned)sizeof(hw_vertex_t);
+    hw_particle_t *out;
+    hw_consts_t *c;
+    unsigned ci, n = 0, room;
+    float across = 0.0f, down = 0.0f;
+    int i;
+
+    if (!p || !hw_room(2, 6) || hw_num_consts >= HW_MAX_CONSTS)
+        return;
+    room = (HW_MAX_VERTS - hw_num_verts - 1) * 2;
+    memcpy(&hw_frame.verts[hw_num_verts], corners, sizeof(corners));
+    out  = (hw_particle_t *)&hw_frame.verts[hw_num_verts + 1];
+    for (; p && n < room; p = p->next, n++, out++)
+    {
+        memcpy(out->pos, p->org, sizeof(out->pos));
+        memcpy(out->color, &hw_rgba_pal[(int)p->color & 255], sizeof(out->color));
+    }
+
+    for (i = 0; i < 3; i++)
+    {
+        across += hw_viewproj[i * 4 + 0] * vright[i];
+        down   -= hw_viewproj[i * 4 + 1] * vup[i];
+    }
+    c = hw_new_consts(&ci);
+    memcpy(c->mvp, hw_viewproj, sizeof(c->mvp));
+    c->params[0] = across * unit;
+    c->params[1] = down * unit * tall;
+
+    hw_quad_indices(0);
+    hw_add_draw(HW_PIPE_PARTICLE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
+                ci, first, 6, HW_DRAW_SCISSOR);
+    if (hw_num_draws != before)
+    {
+        hw_draw_t *d = &hw_draws[before];
+        d->st        = at;
+        d->pose[0]   = at + (unsigned)sizeof(hw_vertex_t);
+        d->verts     = 4;
+        d->instances = n;
+    }
+    hw_num_verts += 1 + (n + 1) / 2;
+}
+
 static void hw_dispatch_particles(struct particle_s *head)
 {
     const particle_t *p;
@@ -2371,6 +2425,11 @@ static void hw_dispatch_particles(struct particle_s *head)
 
     if (hw_consts_world == ~0u)
         return;
+    if (hw_gpu_particles && HW_INSTANCES)
+    {
+        hw_particle_instances(head, unit, tall);
+        return;
+    }
     for (p = head; p; p = p->next)
     {
         const float z = (p->org[0] - r_origin[0]) * vpn[0]

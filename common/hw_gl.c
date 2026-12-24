@@ -147,6 +147,8 @@ typedef ptrdiff_t     GLsizeiptr;
     X(void, TexEnvi, (GLenum, GLenum, GLint)) \
     X(void, EnableClientState, (GLenum)) \
     X(void, DisableClientState, (GLenum)) \
+    X(void, VertexAttribDivisor, (GLuint, GLuint)) \
+    X(void, DrawElementsInstanced, (GLenum, GLsizei, GLenum, const void *, GLsizei)) \
     X(void, VertexPointer, (GLint, GLenum, GLsizei, const void *)) \
     X(void, TexCoordPointer, (GLint, GLenum, GLsizei, const void *)) \
     X(void, ColorPointer, (GLint, GLenum, GLsizei, const void *)) \
@@ -410,6 +412,15 @@ static const char glsl_vs_model[] =
     "   v_uv = vec4(a_st, 0.5, 0.5);\n   v_color = vec4(l, l, l, 1.0) * u_color;\n"
     "   v_pos = p;\n   gl_Position = u_mvp * p;\n}\n";
 
+static const char glsl_vs_particle[] =
+    "IN vec2 a_corner;\nIN vec3 a_pos;\nIN vec4 a_color;\n"
+    "OUT vec4 v_uv;\nOUT vec4 v_color;\nOUT vec4 v_pos;\n"
+    "void main() {\n"
+    "   vec4 c = u_mvp * vec4(a_pos, 1.0);\n"
+    "   float size = max(min(c.w * 4.0, 256.0), c.w) * step(8.0, c.w);\n"
+    "   v_uv = vec4(0.5);\n   v_color = a_color * u_color;\n   v_pos = vec4(a_pos, 1.0);\n"
+    "   gl_Position = vec4(c.xy + a_corner * u_params.xy * size, c.zw);\n}\n";
+
 static const char glsl_fs_common[] =
     "uniform sampler2D tex0;\nuniform sampler2D tex1;\n"
     "IN vec4 v_uv;\nIN vec4 v_color;\nIN vec4 v_pos;\n"
@@ -495,14 +506,15 @@ static GLuint gl_compile(GLenum type, const char *head, const char *a, const cha
 
 static qboolean gl_glsl_create(void)
 {
-    static const char *const attribs[2][5] = {
+    static const char *const attribs[HW_IN_COUNT][5] = {
         { "a_pos", "a_st", "a_lm", "a_color", NULL },
-        { "a_st", "a_pos0", "a_normal0", "a_pos1", "a_normal1" }
+        { "a_st", "a_pos0", "a_normal0", "a_pos1", "a_normal1" },
+        { "a_corner", "a_pos", "a_color", NULL, NULL }
     };
     const char *fs_src[HW_FS_COUNT];
     const char *vh = gl_core ? glsl_vs_head_330 : glsl_vs_head_110;
     const char *fh = gl_core ? glsl_fs_head_330 : glsl_fs_head_110;
-    GLuint vs[2], fs[HW_FS_COUNT];
+    GLuint vs[HW_IN_COUNT], fs[HW_FS_COUNT];
     int i, j;
 
     fs_src[HW_FS_LIT]    = glsl_fs_lit;
@@ -512,7 +524,8 @@ static qboolean gl_glsl_create(void)
     fs_src[HW_FS_WORLD]  = glsl_fs_world;
     fs_src[HW_FS_LIGHT]  = glsl_fs_light;
     if (   !(vs[0] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, ""))
-        || !(vs[1] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_model, "")))
+        || !(vs[1] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_model, ""))
+        || !(vs[2] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_particle, "")))
         return false;
     for (i = 0; i < HW_FS_COUNT; i++)
         if (!(fs[i] = gl_compile(GL_FRAGMENT_SHADER, fh, glsl_fs_common, fs_src[i])))
@@ -522,11 +535,11 @@ static qboolean gl_glsl_create(void)
         gl_glsl_t *g = &gl_glsl[i];
         GLint ok = 0;
         g->prog = gl.CreateProgram();
-        gl.AttachShader(g->prog, vs[hw_pipe_desc[i].posed]);
+        gl.AttachShader(g->prog, vs[hw_pipe_desc[i].input]);
         gl.AttachShader(g->prog, fs[hw_pipe_desc[i].fs]);
         for (j = 0; j < 5; j++)
-            if (attribs[hw_pipe_desc[i].posed][j])
-                gl.BindAttribLocation(g->prog, (GLuint)j, attribs[hw_pipe_desc[i].posed][j]);
+            if (attribs[hw_pipe_desc[i].input][j])
+                gl.BindAttribLocation(g->prog, (GLuint)j, attribs[hw_pipe_desc[i].input][j]);
         gl.LinkProgram(g->prog);
         gl.GetProgramiv(g->prog, GL_LINK_STATUS, &ok);
         if (!ok)
@@ -542,8 +555,8 @@ static qboolean gl_glsl_create(void)
         gl.Uniform1i(gl.GetUniformLocation(g->prog, "tex1"), 1);
     }
     gl.UseProgram(0);
-    gl.DeleteShader(vs[0]);
-    gl.DeleteShader(vs[1]);
+    for (i = 0; i < HW_IN_COUNT; i++)
+        gl.DeleteShader(vs[i]);
     for (i = 0; i < HW_FS_COUNT; i++)
         gl.DeleteShader(fs[i]);
     return true;
@@ -759,6 +772,16 @@ static void gl_set_pose_arrays(const hw_draw_t *d, const char *base)
                            base + d->pose[1] + offsetof(hw_pose_t, normal));
 }
 
+/* And for particles: corners, and one of these an instance */
+static void gl_set_particle_arrays(const hw_draw_t *d, const char *base)
+{
+    gl.VertexAttribPointer(0, 2, GL_FLOAT, 0, 2 * sizeof(float), base + d->st);
+    gl.VertexAttribPointer(1, 3, GL_FLOAT, 0, sizeof(hw_particle_t),
+                           base + d->pose[0] + offsetof(hw_particle_t, pos));
+    gl.VertexAttribPointer(2, 4, GL_UNSIGNED_BYTE, 1, sizeof(hw_particle_t),
+                           base + d->pose[0] + offsetof(hw_particle_t, color));
+}
+
 /* The constants as GL wants them: clip depth runs -1..1 here. */
 static void gl_set_consts(const hw_consts_t *in, int pipe)
 {
@@ -827,7 +850,7 @@ static void gl_set_pipe(int pipe)
         gl.UseProgram(gl_glsl[pipe].prog);
     else if (gl_mode == GLM_ARB2)
     {
-        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp[p->posed]);
+        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp[p->input]);
         gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl_arb_fp[p->fs]);
     }
     else
@@ -883,7 +906,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_consts, const int *scissor)
 {
     unsigned i;
-    int posed = 0, cur_buf = -2;
+    static const int arrays[HW_IN_COUNT] = { 4, 5, 3 };
+    int input = HW_IN_VERTEX, cur_buf = -2;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
     const unsigned *index_base = gl_indices;
@@ -952,14 +976,15 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->pipe != cur_pipe)
         {
             gl_set_pipe(d->pipe);
-            /* The fifth array is the posed draws' alone. */
-            if (hw_pipe_desc[d->pipe].posed != posed)
+            if (hw_pipe_desc[d->pipe].input != input)
             {
-                posed = hw_pipe_desc[d->pipe].posed;
-                if (posed)
-                    gl.EnableVertexAttribArray(4);
-                else
-                    gl.DisableVertexAttribArray(4);
+                const int had = arrays[input];
+                int k;
+                input = hw_pipe_desc[d->pipe].input;
+                for (k = had; k < arrays[input]; k++)
+                    gl.EnableVertexAttribArray((GLuint)k);
+                for (k = arrays[input]; k < had; k++)
+                    gl.DisableVertexAttribArray((GLuint)k);
             }
             cur_pipe   = d->pipe;
             cur_consts = ~0u;
@@ -972,12 +997,20 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                 gl.Scissor(0, 0, gl_w, gl_h);
             cur_sc = sc;
         }
-        if (posed)
+        if (input == HW_IN_POSES)
         {
             if (gl_have_vbo && d->vb != cur_buf)
                 gl.BindBuffer(GL_ARRAY_BUFFER, gl_vbs[d->vb].buf);
             gl_set_pose_arrays(d, (const char *)gl_vbs[d->vb].mem);
             cur_buf = d->vb;
+            cur_vb  = -2;
+        }
+        else if (input == HW_IN_PARTICLES)
+        {
+            if (gl_have_vbo && cur_buf != HW_VB_STREAM)
+                gl.BindBuffer(GL_ARRAY_BUFFER, gl_stream_vb);
+            gl_set_particle_arrays(d, gl_have_vbo ? NULL : (const char *)gl_verts);
+            cur_buf = HW_VB_STREAM;
             cur_vb  = -2;
         }
         else if (d->vb != cur_vb)
@@ -1009,7 +1042,18 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             gl.BindTexture(GL_TEXTURE_2D, gl_tex[d->tex0].id);
             cur_t0 = d->tex0;
         }
-        gl.DrawElements(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT, index_base + d->first);
+        if (input == HW_IN_PARTICLES)
+        {
+            gl.VertexAttribDivisor(1, 1);
+            gl.VertexAttribDivisor(2, 1);
+            gl.DrawElementsInstanced(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT,
+                                     index_base + d->first, (GLsizei)d->instances);
+            gl.VertexAttribDivisor(1, 0);
+            gl.VertexAttribDivisor(2, 0);
+        }
+        else
+            gl.DrawElements(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT,
+                            index_base + d->first);
 
         /* Fixed function has no way to leave the fullbright texels (half
          * alpha) out of the lighting, so they are drawn again, unlit,
@@ -1261,6 +1305,9 @@ static void hwgl_context_reset(void)
         return;
     }
     hw_gpu_poses = hw_gpu_lights = (gl_mode != GLM_FIXED);
+    /* Instances: OpenGL 3.3, and the ARB programs are older than them. */
+    hw_gpu_particles = gl_mode == GLM_GLSL && (major > 3 || (major == 3 && minor >= 3))
+                    && gl.VertexAttribDivisor && gl.DrawElementsInstanced;
     gl_generation = ++gl_counter;
     if (log_cb)
         log_cb(RETRO_LOG_INFO, "hw-gl: context up, OpenGL %d.%d, %s\n", major, minor,

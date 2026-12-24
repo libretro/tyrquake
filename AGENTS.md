@@ -72,8 +72,9 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **Models live on the GPU.** Every pose of a level's alias models goes
   into one static buffer when the level loads; a draw names two of them
   and `hw_model.vert` blends, lights, projects and, for a shadow,
-  flattens them. Sprites and particles arrive in world space
-  (`hw_entity.h`). `hw_kernel.h` does a model on the CPU for fixed
+  flattens them. A particle is an instance, 16 bytes, where the API has
+  instances (`hw_gpu_particles`), and four vertices where it has not;
+  sprites arrive in world space (`hw_entity.h`). `hw_kernel.h` does a model on the CPU for fixed
   function OpenGL and for what does not fit; the two paths give the
   same picture, which `ci_render.sh` checks with `CORE_CPUPOSES`.
 - **The level is listed per leaf, not per frame.** Its surfaces are

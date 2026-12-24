@@ -24,6 +24,7 @@
 
 #include "shaders/generated/dxbc/hw_vs.h"
 #include "shaders/generated/dxbc/hw_model_vs.h"
+#include "shaders/generated/dxbc/hw_particle_vs.h"
 #include "shaders/generated/dxbc/hw_lit_fs.h"
 #include "shaders/generated/dxbc/hw_world_fs.h"
 #include "shaders/generated/dxbc/hw_light_fs.h"
@@ -57,9 +58,9 @@ static ID3D11DeviceContext *d11_ctx;
 static unsigned             d11_generation, d11_counter;
 static qboolean             d11_v2;
 
-static ID3D11VertexShader      *d11_vs[2];           /* hw.vert; hw_model.vert */
+static ID3D11VertexShader      *d11_vs[HW_IN_COUNT];
 static ID3D11PixelShader       *d11_fs[HW_FS_COUNT];
-static ID3D11InputLayout       *d11_layout[2];
+static ID3D11InputLayout       *d11_layout[HW_IN_COUNT];
 static ID3D11BlendState        *d11_blend[2];
 static ID3D11DepthStencilState *d11_depth[3];   /* none, test, test + write */
 static ID3D11RasterizerState   *d11_raster[2];   /* no culling, back faces */
@@ -342,8 +343,8 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->pipe != cur_pipe)
         {
-            ID3D11DeviceContext_IASetInputLayout(c, d11_layout[p->posed]);
-            ID3D11DeviceContext_VSSetShader(c, d11_vs[p->posed], NULL, 0);
+            ID3D11DeviceContext_IASetInputLayout(c, d11_layout[p->input]);
+            ID3D11DeviceContext_VSSetShader(c, d11_vs[p->input], NULL, 0);
             ID3D11DeviceContext_RSSetState(c, d11_raster[p->cull]);
             ID3D11DeviceContext_PSSetShader(c, d11_fs[p->fs], NULL, 0);
             ID3D11DeviceContext_OMSetBlendState(c, d11_blend[p->blend], NULL, 0xffffffffu);
@@ -356,7 +357,7 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             ID3D11DeviceContext_RSSetScissorRects(c, 1, &rects[sc]);
             cur_sc = sc;
         }
-        if (p->posed)
+        if (p->input == HW_IN_POSES)
         {
             /* texture coordinates, then the two poses */
             static const UINT strides[3] = {
@@ -369,6 +370,17 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             at[1] = d->pose[0];
             at[2] = d->pose[1];
             ID3D11DeviceContext_IASetVertexBuffers(c, 0, 3, bufs, strides, at);
+            cur_vb = -2;
+        }
+        else if (p->input == HW_IN_PARTICLES)
+        {
+            static const UINT strides[2] = { 2 * sizeof(float), sizeof(hw_particle_t) };
+            ID3D11Buffer *bufs[2];
+            UINT at[2];
+            bufs[0] = bufs[1] = d11_stream_vb;
+            at[0] = d->st;
+            at[1] = d->pose[0];
+            ID3D11DeviceContext_IASetVertexBuffers(c, 0, 2, bufs, strides, at);
             cur_vb = -2;
         }
         else if (d->vb != cur_vb)
@@ -401,7 +413,10 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             ID3D11DeviceContext_PSSetSamplers(c, 2, 1, &d11_sampler[d11_tex[d->tex1].linear]);
             cur_t1 = d->tex1;
         }
-        ID3D11DeviceContext_DrawIndexed(c, d->count, d->first, 0);
+        if (p->input == HW_IN_PARTICLES)
+            ID3D11DeviceContext_DrawIndexedInstanced(c, d->count, d->instances, d->first, 0, 0);
+        else
+            ID3D11DeviceContext_DrawIndexed(c, d->count, d->first, 0);
     }
 
     ID3D11DeviceContext_OMSetRenderTargets(c, 0, NULL, NULL);
@@ -426,12 +441,13 @@ static void d11_resources_destroy(void)
     for (i = 0; i < D11_MAX_VBS; i++)
         D11_RELEASE(d11_vbs[i]);
     d11_targets_destroy();
-    D11_RELEASE(d11_vs[0]);
-    D11_RELEASE(d11_vs[1]);
+    for (i = 0; i < HW_IN_COUNT; i++)
+    {
+        D11_RELEASE(d11_vs[i]);
+        D11_RELEASE(d11_layout[i]);
+    }
     for (i = 0; i < HW_FS_COUNT; i++)
         D11_RELEASE(d11_fs[i]);
-    D11_RELEASE(d11_layout[0]);
-    D11_RELEASE(d11_layout[1]);
     D11_RELEASE(d11_blend[0]);
     D11_RELEASE(d11_blend[1]);
     for (i = 0; i < 3; i++)
@@ -466,6 +482,11 @@ static qboolean d11_resources_create(void)
         { "TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 4, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 4, D3D11_INPUT_PER_VERTEX_DATA, 0 }
     };
+    static const D3D11_INPUT_ELEMENT_DESC particles[3] = {
+        { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 0,  D3D11_INPUT_PER_VERTEX_DATA,   0 },
+        { "TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1, 0,  D3D11_INPUT_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM,  1, 12, D3D11_INPUT_PER_INSTANCE_DATA, 1 }
+    };
     D3D11_BLEND_DESC bd;
     D3D11_DEPTH_STENCIL_DESC dd;
     D3D11_RASTERIZER_DESC rd;
@@ -480,7 +501,9 @@ static qboolean d11_resources_create(void)
     if (   FAILED(ID3D11Device_CreateVertexShader(dev, dxbc_hw_vs, sizeof(dxbc_hw_vs),
                     NULL, &d11_vs[0]))
         || FAILED(ID3D11Device_CreateVertexShader(dev, dxbc_hw_model_vs, sizeof(dxbc_hw_model_vs),
-                    NULL, &d11_vs[1])))
+                    NULL, &d11_vs[1]))
+        || FAILED(ID3D11Device_CreateVertexShader(dev, dxbc_hw_particle_vs,
+                    sizeof(dxbc_hw_particle_vs), NULL, &d11_vs[2])))
         return false;
     D11_FS(HW_FS_LIT, dxbc_hw_lit_fs);
     D11_FS(HW_FS_TURB, dxbc_hw_turb_fs);
@@ -492,9 +515,11 @@ static qboolean d11_resources_create(void)
     if (   FAILED(ID3D11Device_CreateInputLayout(dev, elems, 4, dxbc_hw_vs,
                     sizeof(dxbc_hw_vs), &d11_layout[0]))
         || FAILED(ID3D11Device_CreateInputLayout(dev, posed, 5, dxbc_hw_model_vs,
-                    sizeof(dxbc_hw_model_vs), &d11_layout[1])))
+                    sizeof(dxbc_hw_model_vs), &d11_layout[1]))
+        || FAILED(ID3D11Device_CreateInputLayout(dev, particles, 3, dxbc_hw_particle_vs,
+                    sizeof(dxbc_hw_particle_vs), &d11_layout[2])))
         return false;
-    hw_gpu_poses = hw_gpu_lights = true;
+    hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
 
     memset(&bd, 0, sizeof(bd));
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;

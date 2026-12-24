@@ -35,6 +35,12 @@ typedef struct hw_pose_s {
     unsigned char normal[4];    /* 0..255 for -1..1 */
 } hw_pose_t;
 
+/* A particle, 16 bytes; HW_PIPE_PARTICLE draws a square for each. */
+typedef struct hw_particle_s {
+    float         pos[3];
+    unsigned char color[4];
+} hw_particle_t;
+
 /* Moving lights a draw can have (hw_light.frag) */
 #define HW_DRAW_LIGHTS 4
 
@@ -65,19 +71,30 @@ enum {
     HW_PIPE_MODEL,       /* as ALIAS, posed */
     HW_PIPE_MODEL_SHADOW,/* as SHADOW, posed */
     HW_PIPE_LIGHT,       /* light fs, as WORLD: with moving lights */
+    HW_PIPE_PARTICLE,    /* as SPRITE, instanced */
     HW_PIPE_COUNT
 };
 
-/* Fragment shaders, for the devices' tables.  There are two vertex
- * shaders, hw.vert and, for the posed pipelines, hw_model.vert. */
+/* Fragment shaders, for the devices' tables.  There is a vertex
+ * shader for each kind of input: hw.vert, hw_model.vert and
+ * hw_particle.vert. */
 enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT,
        HW_FS_WORLD, HW_FS_LIGHT, HW_FS_COUNT };
+
+/* What a pipeline's vertices are read from */
+enum {
+    HW_IN_VERTEX = 0,    /* hw_vertex_t */
+    HW_IN_POSES,         /* two of hw_pose_t, and texture coordinates */
+    HW_IN_PARTICLES,     /* corners (two floats), and a hw_particle_t for
+                          * each instance */
+    HW_IN_COUNT
+};
 
 typedef struct hw_pipe_desc_s {
     unsigned char fs;
     unsigned char depth_test, depth_write, blend;
     unsigned char cull;      /* front faces go clockwise in the picture */
-    unsigned char posed;     /* vertices are hw_pose_t */
+    unsigned char input;     /* HW_IN_* */
 } hw_pipe_desc_t;
 
 extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
@@ -111,9 +128,11 @@ typedef struct hw_draw_s {
     short          vb;       /* static buffer, or HW_VB_STREAM */
     unsigned char  pipe;
     unsigned char  flags;
-    /* For a posed pipeline: where in vb, in bytes, the two poses and the
-     * texture coordinates are, and how many vertices they have. */
+    /* Where in vb, in bytes, the two poses and the texture coordinates
+     * are; or the particles, in pose[0], and the corners, in st.  And how
+     * many vertices those have. */
     unsigned       pose[2], st, verts;
+    unsigned       instances;
 } hw_draw_t;
 
 /* Storage the device lends for one frame, write only. */
@@ -192,6 +211,9 @@ extern hw_view_t hw_view;
 /* Set by a device while its context comes up: whether it takes the posed
  * pipelines.  Without them models are blended and lit on the CPU. */
 extern qboolean hw_gpu_poses;
+/* The same for HW_PIPE_PARTICLE: whether it draws instances.  Without it
+ * the CPU writes the four corners of every particle. */
+extern qboolean hw_gpu_particles;
 /* The same for HW_PIPE_LIGHT; without it moving lights go into the
  * lightmaps. */
 extern qboolean hw_gpu_lights;

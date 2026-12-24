@@ -129,6 +129,7 @@ if [ -n "${RSLC_DIR:-}" ]; then
         -DRSLC_EXTENDED -I"${RSLC_DIR}/include" -I"${RSLC_DIR}/gfx/shaders" -lm
     rslc_shader vert hw        vs
     rslc_shader vert hw_model  vs
+    rslc_shader vert hw_particle vs
     rslc_shader vert hw_mv     vs
     rslc_shader vert hw_motion vs
     rslc_shader vert hw_motion_model vs
