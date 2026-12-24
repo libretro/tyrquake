@@ -76,6 +76,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   (`hw_entity.h`). `hw_kernel.h` does a model on the CPU for fixed
   function OpenGL and for what does not fit; the two paths give the
   same picture, which `ci_render.sh` checks with `CORE_CPUPOSES`.
+- **The level is listed per leaf, not per frame.** Its surfaces are
+  grouped by texture and lightmap page when it loads; `hw_vis_update`
+  lists the potentially visible ones, and their triangles, when the view
+  enters another leaf. A frame copies the lists, takes out the surfaces
+  a moving light reaches, and leaves clipping and back faces to the GPU.
 - **Moving lights are the fragment shader's** (`hw_light.frag`), up to
   four a draw; only surfaces one reaches are drawn with it. The
   lightmap atlas changes when a light style does. What needs more than

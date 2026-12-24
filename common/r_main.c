@@ -1510,7 +1510,6 @@ R_RenderViewHW(void (*draw_world)(void))
     }
 
     R_SetupFrame();
-    R_PushDlights(cl.worldmodel->nodes);
     R_MarkSurfaces();
 
     draw_world();

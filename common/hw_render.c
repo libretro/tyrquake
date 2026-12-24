@@ -48,17 +48,17 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
 
 const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     /* fs          test write blend cull posed */
-    { HW_FS_WORLD, 1,   1,    0,    0,   0 },   /* WORLD */
+    { HW_FS_WORLD, 1,   1,    0,    1,   0 },   /* WORLD */
     { HW_FS_TURB,  1,   1,    0,    0,   0 },   /* TURB */
     { HW_FS_TURB,  1,   0,    1,    0,   0 },   /* TURB_BLEND */
-    { HW_FS_SKY,   1,   1,    0,    0,   0 },   /* SKY */
+    { HW_FS_SKY,   1,   1,    0,    1,   0 },   /* SKY */
     { HW_FS_LIT,   1,   1,    0,    1,   0 },   /* ALIAS */
     { HW_FS_FLAT,  1,   1,    0,    0,   0 },   /* SPRITE */
     { HW_FS_FLAT,  0,   0,    1,    0,   0 },   /* 2D */
     { HW_FS_FLAT,  1,   0,    1,    0,   0 },   /* SHADOW */
     { HW_FS_LIT,   1,   1,    0,    1,   1 },   /* MODEL */
     { HW_FS_FLAT,  1,   0,    1,    0,   1 },   /* MODEL_SHADOW */
-    { HW_FS_LIGHT, 1,   1,    0,    0,   0 }    /* LIGHT */
+    { HW_FS_LIGHT, 1,   1,    0,    1,   0 }    /* LIGHT */
 };
 
 hw_view_t hw_view;
@@ -83,6 +83,11 @@ typedef struct hw_surf_s {
     int            styles[MAXLIGHTMAPS];  /* light style values baked in */
     int            dlight;      /* dynamic light was baked in */
     int            drawframe;
+    /* The level's own, see "World": */
+    int            group;       /* index into hw_groups, or -1 */
+    int            visframe;    /* listed at this hw_vis_stamp */
+    int            litframe;    /* a moving light reached it, hw_drawframe */
+    unsigned       lights;      /* those that did */
     struct hw_surf_s *chain;
     const msurface_t *surf;
 } hw_surf_t;
@@ -458,6 +463,8 @@ static void hw_free_textures(qboolean level_only)
 /* ------------------------------------------------------------------ */
 
 static void hw_mesh_free_all(void);
+static void hw_vis_free(void);
+static void hw_vis_create(hw_model_t *hm);
 static int  hw_pose_vb = -1;    /* every pose of the level's models */
 
 static void hw_level_free(void)
@@ -467,6 +474,7 @@ static void hw_level_free(void)
 
     hw_free_textures(true);
     hw_mesh_free_all();
+    hw_vis_free();
     if (live)
     {
         if (hw_level_vb >= 0)
@@ -744,6 +752,8 @@ static void hw_level_build(void)
         for (j = 0; j < list[i]->numtextures; j++)
             hw_level_texture(list[i]->textures[j]);
         hw_build_model(hm, verts, &cursor);
+        if (hm->model == cl.worldmodel)
+            hw_vis_create(hm);
     }
 
     if (lent >= 0)
@@ -1006,6 +1016,7 @@ void hw_render_context_lost(void)
     hw_level_vb  = -1;
     hw_pose_vb   = -1;
     hw_lm_pages  = 0;
+    hw_vis_free();
     for (i = 0; i < hw_num_models; i++)
         free(hw_models[i].surfs);
     free(hw_models);
@@ -1385,16 +1396,21 @@ static void hw_chain_add(hw_surf_t *hs, texture_t *t, int set)
     hw_chain_head[i] = hs;
 }
 
-static unsigned hw_emit_fan(const hw_surf_t *hs)
+static unsigned hw_write_fan(unsigned *idx, const hw_surf_t *hs)
 {
-    unsigned *idx = &hw_frame.indices[hw_num_indices];
-    unsigned  n   = 0, k;
+    unsigned n = 0, k;
     for (k = 2; k < hs->num_verts; k++)
     {
         idx[n++] = hs->first_vert;
         idx[n++] = hs->first_vert + k - 1;
         idx[n++] = hs->first_vert + k;
     }
+    return n;
+}
+
+static unsigned hw_emit_fan(const hw_surf_t *hs)
+{
+    const unsigned n = hw_write_fan(&hw_frame.indices[hw_num_indices], hs);
     hw_num_indices += n;
     return n;
 }
@@ -1404,77 +1420,68 @@ static unsigned hw_surf_indices(const hw_surf_t *hs)
     return hs->num_verts > 2 ? (unsigned)(hs->num_verts - 2) * 3 : 0;
 }
 
+/* Draws indices already in the frame as the texture's kind of surface.
+ * set is of moving lights, or -1. */
+static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
+                             unsigned consts, unsigned first, unsigned n)
+{
+    const hw_texref_t *r = hw_texref_find(t, NULL, false);
+
+    if (!r || r->tex < 0)
+        return;
+    if (flags & SURF_DRAWSKY)
+        hw_add_draw(HW_PIPE_SKY, hw_level_vb, r->tex,
+                    r->tex2 >= 0 ? r->tex2 : hw_tex_white,
+                    consts, first, n, HW_DRAW_SCISSOR);
+    else if (flags & SURF_DRAWTURB)
+    {
+        float alpha = 1.0f;
+        if (R_LiquidsAreTransparent())
+        {
+            alpha = R_LiquidAlphaForTexture(t);
+            if (alpha >= 0.95f || alpha <= 0.05f)
+                alpha = 1.0f;
+        }
+        if (alpha < 1.0f && n)
+        {
+            /* Blended liquid goes after everything opaque: note the
+             * range and replay it from hw_flush_blend. */
+            unsigned ci;
+            hw_consts_t *c = hw_new_consts(&ci);
+            memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
+            c->params[0] = alpha;
+            if (hw_blend_count_add(r->tex, ci, first, n))
+                return;
+        }
+        hw_add_draw(HW_PIPE_TURB, hw_level_vb, r->tex, hw_tex_white,
+                    consts, first, n, HW_DRAW_SCISSOR);
+    }
+    else
+        hw_add_draw(set >= 0 ? HW_PIPE_LIGHT : HW_PIPE_WORLD, hw_level_vb, r->tex,
+                    hw_lm_tex[page], set >= 0 ? hw_light_sets[set].consts : consts,
+                    first, n, HW_DRAW_SCISSOR);
+}
+
 /* Draws and empties the chains with one set of constants. */
-static void hw_flush_chains(unsigned consts, qboolean translucent_ok)
+static void hw_flush_chains(unsigned consts)
 {
     int i, page;
 
     for (i = 0; i < hw_num_chains; i++)
     {
-        texture_t   *t = hw_chain_tex[i];
-        hw_texref_t *r = hw_texref_find(t, NULL, false);
-        hw_surf_t   *hs = hw_chain_head[i];
-        int          flags;
+        hw_surf_t *hs    = hw_chain_head[i], *p;
+        const int  flags = hs->surf->flags;
+        const int  pages = (flags & (SURF_DRAWSKY | SURF_DRAWTURB)) ? 1 : hw_lm_pages;
 
-        if (!hs || !r || r->tex < 0)
-            continue;
-        flags = hs->surf->flags;
-
-        if (flags & SURF_DRAWSKY)
+        for (page = 0; page < pages; page++)
         {
             unsigned first = hw_num_indices, n = 0;
-            for (; hs; hs = hs->chain)
-                if (hw_num_indices + hw_surf_indices(hs) <= HW_MAX_INDICES)
-                    n += hw_emit_fan(hs);
-            hw_add_draw(HW_PIPE_SKY, hw_level_vb, r->tex,
-                        r->tex2 >= 0 ? r->tex2 : hw_tex_white,
-                        consts, first, n, HW_DRAW_SCISSOR);
-        }
-        else if (flags & SURF_DRAWTURB)
-        {
-            float alpha = 1.0f;
-            unsigned first = hw_num_indices, n = 0;
-            if (translucent_ok && R_LiquidsAreTransparent())
-            {
-                alpha = R_LiquidAlphaForTexture(t);
-                if (alpha >= 0.95f || alpha <= 0.05f)
-                    alpha = 1.0f;
-            }
-            for (; hs; hs = hs->chain)
-                if (hw_num_indices + hw_surf_indices(hs) <= HW_MAX_INDICES)
-                    n += hw_emit_fan(hs);
-            if (alpha < 1.0f)
-            {
-                /* Blended liquid goes after everything opaque: note the
-                 * range and replay it from hw_flush_blend. */
-                unsigned ci;
-                hw_consts_t *c = hw_new_consts(&ci);
-                memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
-                c->params[0] = alpha;
-                if (hw_blend_count_add(r->tex, ci, first, n))
-                    continue;
-            }
-            hw_add_draw(HW_PIPE_TURB, hw_level_vb, r->tex, hw_tex_white,
-                        consts, first, n, HW_DRAW_SCISSOR);
-        }
-        else
-        {
-            for (page = 0; page < hw_lm_pages; page++)
-            {
-                unsigned first = hw_num_indices, n = 0;
-                hw_surf_t *p;
-                for (p = hs; p; p = p->chain)
-                    if (   p->lm_page == page
-                        && hw_num_indices + hw_surf_indices(p) <= HW_MAX_INDICES)
-                        n += hw_emit_fan(p);
-                if (hw_chain_set[i] >= 0)
-                    hw_add_draw(HW_PIPE_LIGHT, hw_level_vb, r->tex, hw_lm_tex[page],
-                                hw_light_sets[hw_chain_set[i]].consts, first, n,
-                                HW_DRAW_SCISSOR);
-                else
-                    hw_add_draw(HW_PIPE_WORLD, hw_level_vb, r->tex, hw_lm_tex[page],
-                                consts, first, n, HW_DRAW_SCISSOR);
-            }
+            for (p = hs; p; p = p->chain)
+                if (   p->lm_page == page
+                    && hw_num_indices + hw_surf_indices(p) <= HW_MAX_INDICES)
+                    n += hw_emit_fan(p);
+            hw_draw_surfaces(hw_chain_tex[i], flags, page, hw_chain_set[i],
+                             consts, first, n);
         }
     }
     hw_num_chains     = 0;
@@ -1561,8 +1568,292 @@ static void hw_draw_brush_entity(entity_t *e)
     c->eye_time[2] = org[2];
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, false);
     hw_light_set_consts(mvp);
-    hw_flush_chains(ci, true);
+    hw_flush_chains(ci);
     hw_draw_motion = HW_NO_MOTION;
+}
+
+/* The level's surfaces are grouped by what they are drawn with.  The
+ * groups list those that can be seen from the leaf the view is in, and
+ * their triangles, ready to copy; that changes with the leaf only, and
+ * the GPU clips to the view and culls what faces away. */
+typedef struct hw_group_s {
+    texture_t *texture;
+    int        flags;       /* the surfaces' */
+    int        page;        /* of the lightmaps */
+    int        surfs_at, num_surfs;      /* in hw_vis_surfs */
+    unsigned   indices_at, num_indices;  /* in hw_vis_indices */
+    int        litframe;    /* one of them is lit, hw_drawframe */
+} hw_group_t;
+
+static hw_group_t *hw_groups;
+static int         hw_num_groups;
+static hw_surf_t **hw_vis_surfs;
+static unsigned   *hw_vis_indices;
+static int         hw_vis_stamp;            /* counts the lists made */
+static int         hw_vis_count = -1;       /* r_visframecount of this one */
+static int         hw_vis_styles[256];      /* light styles it is lit by */
+/* The surfaces moving lights reach this frame, and those that have had
+ * such a light put into their lightmap, this frame and the last */
+static hw_surf_t **hw_lit_surfs, **hw_baked_surfs[2];
+static int         hw_num_lit, hw_num_baked[2];
+
+static void hw_vis_free(void)
+{
+    free(hw_groups);
+    free(hw_vis_surfs);
+    free(hw_vis_indices);
+    hw_groups       = NULL;
+    hw_vis_surfs    = NULL;
+    hw_vis_indices  = NULL;
+    hw_num_groups   = 0;
+    hw_vis_count    = -1;
+    hw_num_baked[0] = hw_num_baked[1] = 0;
+}
+
+static void hw_vis_create(hw_model_t *hm)
+{
+    const model_t *m = hm->model;
+    unsigned total = 0;
+    int i, g, at = 0;
+
+    hw_vis_free();
+    if (m->numsurfaces < 1)
+        return;
+    hw_groups    = (hw_group_t *)calloc((size_t)m->numsurfaces, sizeof(*hw_groups));
+    /* the visible, the lit and two of the baked */
+    hw_vis_surfs = (hw_surf_t **)malloc((size_t)m->numsurfaces * 4 * sizeof(*hw_vis_surfs));
+    if (!hw_groups || !hw_vis_surfs)
+    {
+        hw_vis_free();
+        return;
+    }
+    hw_lit_surfs      = hw_vis_surfs + m->numsurfaces;
+    hw_baked_surfs[0] = hw_lit_surfs + m->numsurfaces;
+    hw_baked_surfs[1] = hw_baked_surfs[0] + m->numsurfaces;
+
+    for (i = 0; i < m->numsurfaces; i++)
+    {
+        hw_surf_t *hs = &hm->surfs[i];
+        texture_t *t  = hs->surf->texinfo->texture;
+        hs->group    = -1;
+        hs->visframe = hs->litframe = -1;
+        if (!t || hs->num_verts < 3)
+            continue;
+        for (g = hw_num_groups - 1; g >= 0; g--)
+            if (   hw_groups[g].texture == t && hw_groups[g].page == hs->lm_page
+                && hw_groups[g].flags == hs->surf->flags)
+                break;
+        if (g < 0)
+        {
+            g = hw_num_groups++;
+            hw_groups[g].texture  = t;
+            hw_groups[g].page     = hs->lm_page;
+            hw_groups[g].flags    = hs->surf->flags;
+            hw_groups[g].litframe = -1;
+        }
+        hs->group = g;
+        hw_groups[g].num_surfs++;
+        hw_groups[g].num_indices += hw_surf_indices(hs);
+    }
+    for (g = 0; g < hw_num_groups; g++)
+    {
+        hw_groups[g].surfs_at   = at;
+        hw_groups[g].indices_at = total;
+        at    += hw_groups[g].num_surfs;
+        total += hw_groups[g].num_indices;
+        hw_groups[g].num_surfs   = 0;
+        hw_groups[g].num_indices = 0;
+    }
+    hw_vis_indices = (unsigned *)malloc(((size_t)total + 1) * sizeof(*hw_vis_indices));
+    if (!hw_vis_indices)
+        hw_vis_free();
+}
+
+/* Lists what can be seen from the view's leaf, when that has changed,
+ * and brings its lightmaps up to date with the light styles. */
+static void hw_vis_update(hw_model_t *hm)
+{
+    const model_t *wm = hm->model;
+    int i, j;
+
+    if (hw_vis_count != r_visframecount)
+    {
+        hw_vis_count = r_visframecount;
+        hw_vis_stamp++;
+        for (i = 0; i < hw_num_groups; i++)
+        {
+            hw_groups[i].num_surfs   = 0;
+            hw_groups[i].num_indices = 0;
+        }
+        for (i = 0; i < wm->numleafs; i++)
+        {
+            const mleaf_t *leaf = &wm->leafs[i + 1];
+            msurface_t **mark = leaf->firstmarksurface;
+            if (leaf->visframe != r_visframecount || leaf->contents == CONTENTS_SOLID)
+                continue;
+            for (j = 0; j < leaf->nummarksurfaces; j++, mark++)
+            {
+                hw_surf_t *hs = &hm->surfs[*mark - hm->surfaces];
+                hw_group_t *g;
+                if (hs->visframe == hw_vis_stamp || hs->group < 0)
+                    continue;
+                hs->visframe = hw_vis_stamp;
+                g = &hw_groups[hs->group];
+                hw_vis_surfs[g->surfs_at + g->num_surfs++] = hs;
+                g->num_indices += hw_write_fan(
+                    &hw_vis_indices[g->indices_at + g->num_indices], hs);
+            }
+        }
+    }
+    else if (!memcmp(hw_vis_styles, d_lightstylevalue, sizeof(hw_vis_styles)))
+        return;
+
+    memcpy(hw_vis_styles, d_lightstylevalue, sizeof(hw_vis_styles));
+    for (i = 0; i < hw_num_groups; i++)
+        for (j = 0; j < hw_groups[i].num_surfs; j++)
+        {
+            hw_surf_t *hs = hw_vis_surfs[hw_groups[i].surfs_at + j];
+            if (hs->lit)
+                hw_check_light(hs, false);
+        }
+}
+
+/* Does the light, this far from the surface's plane, reach the surface?
+ * Measured the shorter way of the texture's space and the world's. */
+static qboolean hw_light_reaches(const dlight_t *dl, const msurface_t *s, float dist)
+{
+    const float rad = dl->radius - (float)fabs(dist);
+    int i;
+    if (rad < dl->minlight)
+        return false;
+    for (i = 0; i < 2; i++)
+    {
+        const float *v = s->texinfo->vecs[i];
+        /* where the light's foot on the plane is */
+        const float at = DotProduct(dl->origin, v) - dist * DotProduct(s->plane->normal, v)
+                       + v[3] - s->texturemins[i];
+        const float over = at < 0.0f ? -at : at - s->extents[i];
+        if (over > rad && over * over > rad * rad * DotProduct(v, v))
+            return false;
+    }
+    return true;
+}
+
+/* Adds light num to the listed surfaces it reaches below the node. */
+static void hw_light_world(hw_model_t *hm, int num, const mnode_t *node)
+{
+    const dlight_t *dl = &cl_dlights[num];
+
+    while (node->contents >= 0)
+    {
+        const mplane_t *plane = node->plane;
+        const float dist = DotProduct(dl->origin, plane->normal) - plane->dist;
+        hw_surf_t *hs;
+        int i;
+
+        if (dist > dl->radius)
+        {
+            node = node->children[0];
+            continue;
+        }
+        if (dist < -dl->radius)
+        {
+            node = node->children[1];
+            continue;
+        }
+        hs = &hm->surfs[node->firstsurface];
+        for (i = 0; i < node->numsurfaces; i++, hs++)
+        {
+            if (   hs->visframe != hw_vis_stamp || !hs->lit
+                || !hw_light_reaches(dl, hs->surf, dist))
+                continue;
+            if (hs->litframe != hw_drawframe)
+            {
+                hs->litframe = hw_drawframe;
+                hs->lights   = 0;
+                hw_lit_surfs[hw_num_lit++] = hs;
+            }
+            hs->lights |= 1u << num;
+        }
+        hw_light_world(hm, num, node->children[0]);
+        node = node->children[1];
+    }
+}
+
+/* Finds the surfaces moving lights reach.  They leave their groups for
+ * the chains, with the lights in the draw or in the lightmap. */
+static void hw_vis_lights(hw_model_t *hm)
+{
+    hw_surf_t **old = hw_baked_surfs[0];
+    const int num_old = hw_num_baked[0];
+    int i;
+
+    hw_baked_surfs[0] = hw_baked_surfs[1];
+    hw_baked_surfs[1] = old;
+    hw_num_baked[0]   = 0;
+    hw_num_lit        = 0;
+    if (!r_fullbright.value && hm->model->lightdata)
+        for (i = 0; i < MAX_DLIGHTS; i++)
+            if (cl_dlights[i].die > 0 && cl_dlights[i].radius > 0)
+                hw_light_world(hm, i, hm->model->nodes);
+
+    for (i = 0; i < hw_num_lit; i++)
+    {
+        hw_surf_t *hs = hw_lit_surfs[i];
+        msurface_t *s = (msurface_t *)hs->surf;
+        const float side = DotProduct(r_origin, s->plane->normal) - s->plane->dist;
+        int set;
+
+        hw_groups[hs->group].litframe = hw_drawframe;
+        if ((s->flags & SURF_PLANEBACK) ? side > 0.01f : side < -0.01f)
+            continue;
+        set = hw_gpu_lights ? hw_light_set(hs->lights) : -1;
+        if (set < 0)
+        {
+            s->dlightbits[0] = hs->lights;    /* for R_AddDynamicLights */
+            hw_baked_surfs[0][hw_num_baked[0]++] = hs;
+        }
+        hw_check_light(hs, set < 0);
+        hw_chain_add(hs, R_TextureAnimation(&r_worldentity, s->texinfo->texture), set);
+    }
+    /* The lights that have left again */
+    for (i = 0; i < num_old; i++)
+        if (old[i]->dlight && old[i]->litframe != hw_drawframe)
+            hw_check_light(old[i], false);
+}
+
+static void hw_draw_groups(unsigned consts)
+{
+    int i, j;
+    for (i = 0; i < hw_num_groups; i++)
+    {
+        const hw_group_t *g = &hw_groups[i];
+        const unsigned first = hw_num_indices;
+        unsigned n = g->num_indices;
+
+        if (!n)
+            continue;
+        if (n > HW_MAX_INDICES - first)
+            n = (HW_MAX_INDICES - first) / 3 * 3;
+        if (g->litframe != hw_drawframe)
+        {
+            memcpy(&hw_frame.indices[first], &hw_vis_indices[g->indices_at],
+                   n * sizeof(unsigned));
+            hw_num_indices += n;
+        }
+        else
+        {
+            for (n = 0, j = 0; j < g->num_surfs; j++)
+            {
+                const hw_surf_t *hs = hw_vis_surfs[g->surfs_at + j];
+                if (   hs->litframe != hw_drawframe
+                    && hw_num_indices + hw_surf_indices(hs) <= HW_MAX_INDICES)
+                    n += hw_emit_fan(hs);
+            }
+        }
+        hw_draw_surfaces(R_TextureAnimation(&r_worldentity, g->texture), g->flags,
+                         g->page, -1, consts, first, n);
+    }
 }
 
 static void hw_draw_world(void)
@@ -1571,56 +1862,22 @@ static void hw_draw_world(void)
     hw_model_t *hm;
     hw_consts_t *c;
     unsigned ci;
-    float tx, ty;
-    vec3_t planes[4];
-    int i, j;
+    int i;
 
     hw_num_blend = 0;
     if (!hw_in_frame || !wm || wm != hw_world || hw_level_vb < 0)
         return;
     hm = hw_find_model(wm);
-    if (!hm || !hm->surfs)
+    if (!hm || !hm->surfs || !hw_groups)
         return;
 
     hw_setup_view();
     hw_view.valid = true;
     VectorCopy(r_origin, hw_modelorg);
 
-    /* Frustum side planes through the eye, a little wide. */
-    tx = 1.05f * (float)r_refdef.vrect.width * 0.5f / xscale;
-    ty = 1.05f * (float)r_refdef.vrect.height * 0.5f / yscale;
-    for (i = 0; i < 3; i++)
-    {
-        planes[0][i] = vright[i] + vpn[i] * tx;
-        planes[1][i] = -vright[i] + vpn[i] * tx;
-        planes[2][i] = vup[i] + vpn[i] * ty;
-        planes[3][i] = -vup[i] + vpn[i] * ty;
-    }
-
     hw_drawframe++;
-    for (i = 0; i < wm->numleafs; i++)
-    {
-        mleaf_t *leaf = &wm->leafs[i + 1];
-        msurface_t **mark;
-        qboolean out = false;
-
-        if (leaf->visframe != r_visframecount || leaf->contents == CONTENTS_SOLID)
-            continue;
-        for (j = 0; j < 4 && !out; j++)
-        {
-            vec3_t far_pt;
-            far_pt[0] = planes[j][0] >= 0 ? leaf->maxs[0] : leaf->mins[0];
-            far_pt[1] = planes[j][1] >= 0 ? leaf->maxs[1] : leaf->mins[1];
-            far_pt[2] = planes[j][2] >= 0 ? leaf->maxs[2] : leaf->mins[2];
-            if (DotProduct(far_pt, planes[j]) - DotProduct(r_origin, planes[j]) < 0)
-                out = true;
-        }
-        if (out)
-            continue;
-        mark = leaf->firstmarksurface;
-        for (j = 0; j < leaf->nummarksurfaces; j++, mark++)
-            hw_mark_surface(hm, *mark, &r_worldentity, r_origin);
-    }
+    hw_vis_update(hm);
+    hw_vis_lights(hm);
 
     c = hw_new_consts(&ci);
     memcpy(c->mvp, hw_viewproj, sizeof(c->mvp));
@@ -1629,7 +1886,8 @@ static void hw_draw_world(void)
     c->eye_time[2] = r_origin[2];
     hw_consts_world = ci;
     hw_light_set_consts(hw_viewproj);
-    hw_flush_chains(ci, true);
+    hw_draw_groups(ci);
+    hw_flush_chains(ci);
 
     if (r_drawentities.value)
         for (i = 0; i < cl_numvisedicts; i++)
