@@ -72,6 +72,7 @@ enum {
     HW_PIPE_MODEL_SHADOW,/* as SHADOW, posed */
     HW_PIPE_LIGHT,       /* light fs, as WORLD: with moving lights */
     HW_PIPE_PARTICLE,    /* as SPRITE, instanced */
+    HW_PIPE_MODEL_PHONG, /* phong fs, as MODEL: lit at every pixel */
     HW_PIPE_COUNT
 };
 
@@ -79,7 +80,7 @@ enum {
  * shader for each kind of input: hw.vert, hw_model.vert and
  * hw_particle.vert. */
 enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT,
-       HW_FS_WORLD, HW_FS_LIGHT, HW_FS_COUNT };
+       HW_FS_WORLD, HW_FS_LIGHT, HW_FS_PHONG, HW_FS_COUNT };
 
 /* What a pipeline's vertices are read from */
 enum {

@@ -112,6 +112,45 @@ if python3 tools/particle_demo.py "${DATA}/id1/pak0.pak" "${DATA}/id1/piles.dem"
 else
     fail=1
 fi
+# Models on the hardware rasterisers: lit at every pixel with r_phongshading
+# (fixed function OpenGL cannot), and in the colour of the light they are in.
+light_check() {
+    if python3 tools/model_light.py "$@" > "${OUT}/log" 2>&1; then
+        echo "ok    ${what}"
+    else
+        echo "FAIL  ${what}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+}
+mkdir -p "${DATA}/id1/maps"
+python3 tools/model_light.py lit "${DATA}/id1/pak0.pak" "${DATA}/id1/maps/e1m1.lit"
+model_light() {
+    name="$1"; id="$2"; shift 2
+    SEEN="--opt tyrquake_resolution=640x480"
+    if [ "${id}" != fixed ]; then
+        for n in 0 2; do
+            CFG="r_phongshading $n\\nplaydemo demo1\\n"
+            run "Phong $n, ${name}" "" "$@" ${SEEN} --frames 440 --dump 438 --out "${OUT}/ph$n${id}"
+        done
+        what="Phong shading, ${name}"
+        light_check phong "${OUT}/ph0${id}_00438.ppm" "${OUT}/ph2${id}_00438.ppm" \
+            "${OUT}/ph2vk_00438.ppm"
+    fi
+    for n in 0 1; do
+        CFG="r_coloredlight $n\\nmap e1m1\\n"
+        run "coloured light $n, ${name}" "" "$@" ${SEEN} --frames 141 --dump 140 --out "${OUT}/co$n${id}"
+    done
+    what="coloured light on models, ${name}"
+    light_check tint "${OUT}/co0${id}_00140.ppm" "${OUT}/co1${id}_00140.ppm"
+}
+model_light "vulkan rasteriser" vk    ${VK}
+model_light "opengl core"       core  --glcore --opt tyrquake_renderer=opengl
+model_light "opengl arb2"       arb2  --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+rm -f "${OUT}"/ph[02]* "${OUT}"/co[01]* "${DATA}/id1/maps/e1m1.lit"
+CFG='playdemo demo1\n'
+
 # The compute renderer's picture is the software renderer's: models, water
 # and lava, the sky of the level a session starts with, a view from under
 # water, Phong shading.  Two sums in single precision that round the other

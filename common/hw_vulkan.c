@@ -30,6 +30,7 @@
 #include "shaders/generated/spv/hw_lit_fs.h"
 #include "shaders/generated/spv/hw_world_fs.h"
 #include "shaders/generated/spv/hw_light_fs.h"
+#include "shaders/generated/spv/hw_phong_fs.h"
 #include "shaders/generated/spv/hw_turb_fs.h"
 #include "shaders/generated/spv/hw_sky_fs.h"
 #include "shaders/generated/spv/hw_flat_fs.h"
@@ -1510,6 +1511,7 @@ static qboolean vk_resources_create(void)
     vk_fs[HW_FS_FLAT]   = vk_module(spv_hw_flat_fs, spv_hw_flat_fs_size);
     vk_fs[HW_FS_WORLD]  = vk_module(spv_hw_world_fs, spv_hw_world_fs_size);
     vk_fs[HW_FS_LIGHT]  = vk_module(spv_hw_light_fs, spv_hw_light_fs_size);
+    vk_fs[HW_FS_PHONG]  = vk_module(spv_hw_phong_fs, spv_hw_phong_fs_size);
     vk_mv_vs            = vk_module(spv_hw_mv_vs, spv_hw_mv_vs_size);
     vk_mv_fs            = vk_module(spv_hw_mv_fs, spv_hw_mv_fs_size);
     for (i = 0; i < HW_PIPE_COUNT; i++)

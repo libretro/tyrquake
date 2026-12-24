@@ -87,6 +87,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   lists the potentially visible ones, and their triangles, when the view
   enters another leaf. A frame copies the lists, takes out the surfaces
   a moving light reaches, and leaves clipping and back faces to the GPU.
+- **A shading option reaches every renderer.** `r_phongshading` is
+  `hw_phong.frag` with the constants and the vertex shader of any model;
+  coloured light is the tint in `hw_alias_t`. Fixed function OpenGL, which
+  has no fragment shader, lights the vertices.
 - **Moving lights are the fragment shader's** (`hw_light.frag`), up to
   four a draw; only surfaces one reaches are drawn with it. The
   lightmap atlas changes when a light style does. What needs more than

@@ -28,6 +28,7 @@
 #include "shaders/generated/dxbc/hw_lit_fs.h"
 #include "shaders/generated/dxbc/hw_world_fs.h"
 #include "shaders/generated/dxbc/hw_light_fs.h"
+#include "shaders/generated/dxbc/hw_phong_fs.h"
 #include "shaders/generated/dxbc/hw_turb_fs.h"
 #include "shaders/generated/dxbc/hw_sky_fs.h"
 #include "shaders/generated/dxbc/hw_flat_fs.h"
@@ -511,6 +512,7 @@ static qboolean d11_resources_create(void)
     D11_FS(HW_FS_FLAT, dxbc_hw_flat_fs);
     D11_FS(HW_FS_WORLD, dxbc_hw_world_fs);
     D11_FS(HW_FS_LIGHT, dxbc_hw_light_fs);
+    D11_FS(HW_FS_PHONG, dxbc_hw_phong_fs);
 #undef D11_FS
     if (   FAILED(ID3D11Device_CreateInputLayout(dev, elems, 4, dxbc_hw_vs,
                     sizeof(dxbc_hw_vs), &d11_layout[0]))

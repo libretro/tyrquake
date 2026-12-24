@@ -18,6 +18,9 @@ typedef struct hw_alias_s {
     const float        *plightvec;	/* light, as R_AliasSetupLighting has */
     int                 ambient;	/* it: the direction in the model's */
     float               shade;		/* space and colormap rows in 8.8 */
+    float               tint[3];	/* the light's colour, about 1 */
+    qboolean            phong;		/* lit at every pixel, where the */
+    const float        *phalfvec;	/* device can; NULL: no highlight */
     const byte         *skin, *colormap;
     int                 motion_id;	/* entity_t's */
     qboolean            viewmodel;

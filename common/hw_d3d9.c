@@ -78,7 +78,7 @@ static const char d9_source[] =
     "   float l   = saturate((16128.0 - row) / 32640.0);\n"
     "   o.uv    = float4(i.st, 0.5, 0.5);\n"
     "   o.color = float4(l, l, l, 1.0) * tint;\n"
-    "   o.wpos  = float4(p, 1.0);\n"
+    "   o.wpos  = float4(n, 1.0);\n"
     "   o.pos   = m0 * p.x + m1 * p.y + m2 * p.z + m3;\n"
     "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
     "   return o;\n"
@@ -144,6 +144,24 @@ static const char d9_source[] =
     "   l += light_rgb[0].rgb * v.x + light_rgb[1].rgb * v.y\n"
     "      + light_rgb[2].rgb * v.z + light_rgb[3].rgb * v.w;\n"
     "   l  = saturate(l) * 2.0078431;\n"
+    "   clip(t.a - 0.25);\n"
+    "   if (t.a < 0.75)\n"
+    "      l = float3(1.0, 1.0, 1.0);\n"
+    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
+    "}\n"
+    "float4 ps_phong(VOUT i) : COLOR0\n"
+    "{\n"
+    "   float4 t  = tex2D(tex0, i.uv.xy);\n"
+    "   float3 n  = normalize(i.wpos.xyz);\n"
+    "   float row = max(eye_time.w + min(dot(n, eye_time.xyz), 0.0) * params.x, 0.0);\n"
+    "   float s   = max(dot(n, float3(params.zw, tone.w)), 0.0);\n"
+    "   float3 l;\n"
+    "   s   = s * s;\n"
+    "   s   = s * s;\n"
+    "   s   = s * s;\n"
+    "   s   = s * s;\n"
+    "   row = max(row - s * 5120.0, 0.0);\n"
+    "   l   = tint.rgb * clamp((16128.0 - row) / 8160.0, 0.0, 4.0);\n"
     "   clip(t.a - 0.25);\n"
     "   if (t.a < 0.75)\n"
     "      l = float3(1.0, 1.0, 1.0);\n"
@@ -658,7 +676,8 @@ static qboolean d9_resources_create(void)
     };
     static const char *const vs_entry[2] = { "vs_world", "vs_model" };
     static const char *const fs_entry[HW_FS_COUNT] = {
-        "ps_lit", "ps_turb", "ps_sky", "ps_flat", "ps_world", "ps_light"
+        "ps_lit", "ps_turb", "ps_sky", "ps_flat", "ps_world", "ps_light",
+        "ps_phong"
     };
     IDirect3DDevice9 *dev = d9_dev;
     D3DCAPS9 caps;

@@ -60,7 +60,8 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_LIT,   1,   1,    0,    1,   HW_IN_POSES },   /* MODEL */
     { HW_FS_FLAT,  1,   0,    1,    0,   HW_IN_POSES },   /* MODEL_SHADOW */
     { HW_FS_LIGHT, 1,   1,    0,    1,   0 },   /* LIGHT */
-    { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES }   /* PARTICLE */
+    { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES },  /* PARTICLE */
+    { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES }    /* MODEL_PHONG */
 };
 
 hw_view_t hw_view;
@@ -2153,7 +2154,7 @@ static void hw_preload_poses(void)
  * scales by four. */
 static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
 {
-    int i;
+    int i, j;
     for (i = 0; i < HW_NORMALS; i++)
     {
         float cosine = DotProduct(r_avertexnormals[i], a->plightvec);
@@ -2164,7 +2165,11 @@ static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
             row = 0;
         l = (63 * 256 - row) / 128;
         l = l < 0 ? 0 : l > 255 ? 255 : l;
-        light[i][0] = light[i][1] = light[i][2] = (byte)l;
+        for (j = 0; j < 3; j++)
+        {
+            const float t = (float)l * a->tint[j];
+            light[i][j] = t < 255.0f ? (byte)t : 255;
+        }
         light[i][3] = 255;
     }
 }
@@ -2217,10 +2222,11 @@ static void hw_posed_place(float *out, const float (*model)[3])
     }
 }
 
-/* The constants of a posed draw (hw_model.vert) */
+/* The constants of a posed draw (hw_model.vert, hw_phong.frag) */
 static hw_consts_t *hw_posed_consts(const hw_alias_t *a, const float *mvp, unsigned *ci)
 {
     hw_consts_t *c = hw_new_consts(ci);
+    int i;
     memcpy(c->mvp, mvp, sizeof(c->mvp));
     c->eye_time[0] = a->plightvec[0];
     c->eye_time[1] = a->plightvec[1];
@@ -2228,6 +2234,14 @@ static hw_consts_t *hw_posed_consts(const hw_alias_t *a, const float *mvp, unsig
     c->eye_time[3] = (float)a->ambient;
     c->params[0]   = a->shade;
     c->params[1]   = a->blend;
+    if (a->phalfvec)
+    {
+        c->params[2] = a->phalfvec[0];
+        c->params[3] = a->phalfvec[1];
+        c->tone[3]   = a->phalfvec[2];
+    }
+    for (i = 0; i < 3; i++)
+        c->color[i] = a->tint[i];
     return c;
 }
 
@@ -2376,7 +2390,7 @@ void hw_render_alias(const hw_alias_t *a)
                                           posed ? &was : NULL);
     }
     if (posed)
-        hw_add_posed(HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
+        hw_add_posed(a->phong ? HW_PIPE_MODEL_PHONG : HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
     else
         hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
                     ci, first, n, HW_DRAW_SCISSOR);

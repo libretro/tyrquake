@@ -263,9 +263,9 @@ static const char arb_vp_model[] =
     "PARAM tint = program.local[7];\n"
     "PARAM k = { 2.0, 1.0, 0.5, 0.0 };\n"
     "PARAM q = { 16128.0, 0.0000306372549, 0.0, 0.0 };\n"
-    "TEMP p, n, r;\n"
+    "TEMP p, n, r, w;\n"
     "SUB p, pb, pa;\nMAD p, p, par.y, pa;\n"
-    "SGE r.x, par.y, k.z;\nSUB n, nb, na;\nMAD n, n, r.x, na;\nMAD n, n, k.x, -k.y;\n"
+    "SGE r.x, par.y, k.z;\nSUB n, nb, na;\nMAD n, n, r.x, na;\nMAD n, n, k.x, -k.y;\nMOV w, n;\n"
     "DP3 r.x, n, light;\nMIN r.x, r.x, k.w;\nMAD r.x, r.x, par.x, light.w;\n"
     "MAX r.x, r.x, k.w;\nSUB r.x, q.x, r.x;\nMUL r.x, r.x, q.y;\n"
     "MAX r.x, r.x, k.w;\nMIN r.x, r.x, k.y;\n"
@@ -273,7 +273,7 @@ static const char arb_vp_model[] =
     "MUL r, c0, p.x;\nMAD r, c1, p.y, r;\nMAD r, c2, p.z, r;\n"
     "ADD result.position, r, c3;\n"
     "MOV result.texcoord[0], k.z;\nMOV result.texcoord[0].xy, st;\n"
-    "MOV result.texcoord[2], p;\n"
+    "MOV result.texcoord[2], w;\n"
     "END\n";
 
 #define ARB_TONE \
@@ -330,6 +330,32 @@ static const char arb_fp_light[] =
     "MAX h, h, 0.0;\nMUL h, h, q;\n"
     "MAD l, rgb[0], h.x, l;\nMAD l, rgb[1], h.y, l;\nMAD l, rgb[2], h.z, l;\n"
     "MAD_SAT l, rgb[3], h.w, l;\nMUL l, l, 2.0078431;\n"
+    "SUB c.a, t.a, 0.25;\nKIL c.a;\n"
+    "SUB c.a, t.a, 0.75;\nCMP l, c.a, 1.0, l;\n"
+    "MUL c.rgb, t, l;\n"
+    ARB_TONE
+    "MOV c.a, 1.0;\nMOV result.color, c;\n"
+    "END\n";
+
+/* A model's normal is in texcoord[2] (hw_phong.frag) */
+static const char arb_fp_phong[] =
+    "!!ARBfp1.0\n"
+    "PARAM light = program.local[4];\nPARAM par = program.local[5];\n"
+    "PARAM tone = program.local[6];\nPARAM tint = program.local[7];\n"
+    "PARAM k = { 5120.0, 16128.0, 0.0001225490196, 0.0 };\n"
+    "TEMP t, l, c, n;\n"
+    "TEX t, fragment.texcoord[0], texture[0], 2D;\n"
+    "DP3 n.w, fragment.texcoord[2], fragment.texcoord[2];\n"
+    "MAX n.w, n.w, 0.0001;\nRSQ n.w, n.w;\n"
+    "MUL n.xyz, fragment.texcoord[2], n.w;\n"
+    "DP3 l.x, n, light;\nMIN l.x, l.x, 0.0;\nMAD l.x, l.x, par.x, light.w;\n"
+    "MAX l.x, l.x, 0.0;\n"
+    "MUL c, n, par.zwww;\nADD c.x, c.x, c.y;\nMAD c.x, n.z, tone.w, c.x;\n"
+    "MAX c.x, c.x, 0.0;\n"
+    "MUL c.x, c.x, c.x;\nMUL c.x, c.x, c.x;\nMUL c.x, c.x, c.x;\nMUL c.x, c.x, c.x;\n"
+    "MAD l.x, -c.x, k.x, l.x;\nMAX l.x, l.x, 0.0;\n"
+    "SUB l.x, k.y, l.x;\nMUL l.x, l.x, k.z;\nMAX l.x, l.x, 0.0;\nMIN l.x, l.x, 4.0;\n"
+    "MUL l, l.x, tint;\n"
     "SUB c.a, t.a, 0.25;\nKIL c.a;\n"
     "SUB c.a, t.a, 0.75;\nCMP l, c.a, 1.0, l;\n"
     "MUL c.rgb, t, l;\n"
@@ -410,7 +436,7 @@ static const char glsl_vs_model[] =
     "   float row = max(u_eye_time.w + min(dot(n, u_eye_time.xyz), 0.0) * u_params.x, 0.0);\n"
     "   float l = clamp((16128.0 - row) / 32640.0, 0.0, 1.0);\n"
     "   v_uv = vec4(a_st, 0.5, 0.5);\n   v_color = vec4(l, l, l, 1.0) * u_color;\n"
-    "   v_pos = p;\n   gl_Position = u_mvp * p;\n}\n";
+    "   v_pos = vec4(n, 1.0);\n   gl_Position = u_mvp * p;\n}\n";
 
 static const char glsl_vs_particle[] =
     "IN vec2 a_corner;\nIN vec3 a_pos;\nIN vec4 a_color;\n"
@@ -457,6 +483,18 @@ static const char glsl_fs_light[] =
     "   l += u_light[4].rgb * v.x + u_light[5].rgb * v.y + u_light[6].rgb * v.z\n"
     "      + u_light[7].rgb * v.w;\n"
     "   l = min(l, vec3(1.0)) * 2.0078431;\n"
+    "   if (t.a < 0.25) discard;\n   if (t.a < 0.75) l = vec3(1.0);\n"
+    "   FRAG = vec4(hw_tone(t.rgb * l), 1.0);\n}\n";
+
+static const char glsl_fs_phong[] =
+    "void main() {\n"
+    "   vec4 t = TEX(tex0, v_uv.xy);\n"
+    "   vec3 n = normalize(v_pos.xyz);\n"
+    "   float row = max(u_eye_time.w + min(dot(n, u_eye_time.xyz), 0.0) * u_params.x, 0.0);\n"
+    "   float s = max(dot(n, vec3(u_params.zw, u_tone.w)), 0.0);\n"
+    "   s = s * s;\n   s = s * s;\n   s = s * s;\n   s = s * s;\n"
+    "   row = max(row - s * 5120.0, 0.0);\n"
+    "   vec3 l = u_color.rgb * clamp((16128.0 - row) / 8160.0, 0.0, 4.0);\n"
     "   if (t.a < 0.25) discard;\n   if (t.a < 0.75) l = vec3(1.0);\n"
     "   FRAG = vec4(hw_tone(t.rgb * l), 1.0);\n}\n";
 
@@ -523,6 +561,7 @@ static qboolean gl_glsl_create(void)
     fs_src[HW_FS_FLAT]   = glsl_fs_flat;
     fs_src[HW_FS_WORLD]  = glsl_fs_world;
     fs_src[HW_FS_LIGHT]  = glsl_fs_light;
+    fs_src[HW_FS_PHONG]  = glsl_fs_phong;
     if (   !(vs[0] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, ""))
         || !(vs[1] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_model, ""))
         || !(vs[2] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_particle, "")))
@@ -588,7 +627,8 @@ static qboolean gl_arb_create(void)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_SKY], arb_fp_sky)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_FLAT], arb_fp_flat)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_WORLD], arb_fp_world)
-        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIGHT], arb_fp_light);
+        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIGHT], arb_fp_light)
+        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_PHONG], arb_fp_phong);
     gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, 0);
     gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
     return ok;

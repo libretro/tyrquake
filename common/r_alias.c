@@ -1874,6 +1874,9 @@ void R_AliasDrawShadow(entity_t *e)
     }
 }
 
+extern vec3_t lightcolor;	/* r_light.c */
+extern int coloredlights;	/* model.c */
+
 /*
 ================
 R_AliasDrawModelHW
@@ -1887,6 +1890,8 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     vec3_t shadow_dir;
     alight_t light = *plighting;
     hw_alias_t a;
+    float mean;
+    int i;
 
     a.model = e->model;
     a.hdr   = (aliashdr_t *)Mod_Extradata(e->model);
@@ -1903,6 +1908,12 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     a.plightvec  = r_plightvec;
     a.ambient    = r_ambientlight;
     a.shade      = r_shadelight;
+    a.phong      = r_phongshading.value != 0.0f;
+    a.phalfvec   = r_phongshading.value >= 2.0f ? r_phalfvec : NULL;
+    /* The ambient light is the mean of the colour's three */
+    mean = (lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f);
+    for (i = 0; i < 3; i++)
+	a.tint[i] = coloredlights && mean > 0.0f ? lightcolor[i] / mean : 1.0f;
     a.skin       = (const byte *)r_affinetridesc.pskin;
     a.colormap   = e->colormap;
     a.motion_id  = e->motion_id;

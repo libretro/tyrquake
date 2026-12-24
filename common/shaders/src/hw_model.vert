@@ -22,6 +22,6 @@ void main()
    float l   = clamp((16128.0 - row) / 32640.0, 0.0, 1.0);
    v_uv      = vec4(a_st, 0.5, 0.5);
    v_color   = vec4(l, l, l, 1.0) * u.color;
-   v_pos     = p;
+   v_pos     = vec4(n, 1.0);     /* for hw_phong.frag */
    gl_Position = u.mvp * p;
 }
