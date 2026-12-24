@@ -16,9 +16,8 @@
 #include "qtypes.h"
 #include "rhi.h"
 
-/* 32 bytes.  World vertices are in model space; a HW_PIPE_ALIAS or
- * HW_PIPE_SPRITE vertex is already projected: pos is x/w, y/w (y down)
- * and depth, lm[0] is w. */
+/* 32 bytes.  The level's and its brush models' are in model space, those
+ * of other entities (hw_entity.h) in world space. */
 typedef struct hw_vertex_s {
     float         pos[3];
     float         st[2];
@@ -36,24 +35,25 @@ typedef struct hw_consts_s {
 } hw_consts_t;
 
 enum {
-    HW_PIPE_WORLD = 0,   /* world vs, lit fs, depth test + write */
-    HW_PIPE_TURB,        /* world vs, turb fs, depth test + write */
+    HW_PIPE_WORLD = 0,   /* lit fs, depth test + write */
+    HW_PIPE_TURB,        /* turb fs, depth test + write */
     HW_PIPE_TURB_BLEND,  /* as TURB, alpha blended, no depth write */
-    HW_PIPE_SKY,         /* world vs, sky fs, depth test + write */
-    HW_PIPE_ALIAS,       /* screen vs, lit fs, depth test + write */
-    HW_PIPE_SPRITE,      /* screen vs, flat fs, depth test + write */
-    HW_PIPE_2D,          /* world vs, flat fs, alpha blended, no depth */
-    HW_PIPE_SHADOW,      /* screen vs, flat fs, alpha blended, depth test */
+    HW_PIPE_SKY,         /* sky fs, depth test + write */
+    HW_PIPE_ALIAS,       /* lit fs, depth test + write, back faces culled */
+    HW_PIPE_SPRITE,      /* flat fs, depth test + write */
+    HW_PIPE_2D,          /* flat fs, alpha blended, no depth */
+    HW_PIPE_SHADOW,      /* flat fs, alpha blended, depth test */
     HW_PIPE_COUNT
 };
 
-/* Shader stages, for the devices' tables. */
-enum { HW_VS_WORLD = 0, HW_VS_SCREEN, HW_VS_COUNT };
+/* Fragment shaders, for the devices' tables.  There is one vertex
+ * shader, hw.vert. */
 enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT, HW_FS_COUNT };
 
 typedef struct hw_pipe_desc_s {
-    unsigned char vs, fs;
+    unsigned char fs;
     unsigned char depth_test, depth_write, blend;
+    unsigned char cull;      /* front faces go clockwise in the picture */
 } hw_pipe_desc_t;
 
 extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];

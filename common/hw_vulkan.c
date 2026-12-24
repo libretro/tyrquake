@@ -23,7 +23,6 @@
 #include <libretro_vulkan.h>
 
 #include "shaders/generated/spv/hw_vs.h"
-#include "shaders/generated/spv/hw_screen_vs.h"
 #include "shaders/generated/spv/hw_lit_fs.h"
 #include "shaders/generated/spv/hw_turb_fs.h"
 #include "shaders/generated/spv/hw_sky_fs.h"
@@ -31,7 +30,6 @@
 #include "shaders/generated/spv/hw_mv_vs.h"
 #include "shaders/generated/spv/hw_mv_fs.h"
 #include "shaders/generated/spv/hw_motion_vs.h"
-#include "shaders/generated/spv/hw_motion_screen_vs.h"
 #include "shaders/generated/spv/hw_motion_fs.h"
 
 extern retro_environment_t environ_cb;
@@ -139,9 +137,9 @@ static VkPipelineLayout vk_pipe_layout;
 static VkDescriptorPool vk_desc_pool;
 static VkSampler        vk_sampler_point, vk_sampler_linear;
 static VkPipeline       vk_pipes[HW_PIPE_COUNT], vk_mv_pipe;
-static VkPipeline       vk_motion_pipe[HW_VS_COUNT];   /* entities that moved */
-static VkShaderModule   vk_vs[HW_VS_COUNT], vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
-static VkShaderModule   vk_motion_vs[HW_VS_COUNT], vk_motion_fs;
+static VkPipeline       vk_motion_pipe;   /* entities that moved */
+static VkShaderModule   vk_vs, vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
+static VkShaderModule   vk_motion_vs, vk_motion_fs;
 
 static vk_slot_t       *vk_slots;
 #define VK_FRAME_SLOTS 4
@@ -1055,19 +1053,17 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         for (i = 0; i < num_draws; i++)
         {
             const hw_draw_t *d = &draws[i];
-            int vs = hw_pipe_desc[d->pipe].vs;
 
             if (d->motion == HW_NO_MOTION || d->motion >= num_consts)
                 continue;
             if (d->vb != HW_VB_STREAM && (d->vb < 0 || !vk_vbs[d->vb].buf))
                 continue;
             if (cur_pipe < 0)
-                vkf.CmdSetScissor(s->cmd, 0, 1, &view);
-            if (vs != cur_pipe)
             {
+                vkf.CmdSetScissor(s->cmd, 0, 1, &view);
                 vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                                    vk_motion_pipe[vs]);
-                cur_pipe = vs;
+                                    vk_motion_pipe);
+                cur_pipe = 0;
             }
             if (d->vb != cur_vb)
             {
@@ -1205,7 +1201,7 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     memset(&rs, 0, sizeof(rs));
     rs.sType       = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO;
     rs.polygonMode = VK_POLYGON_MODE_FILL;
-    rs.cullMode    = VK_CULL_MODE_NONE;
+    rs.cullMode    = desc->cull ? VK_CULL_MODE_BACK_BIT : VK_CULL_MODE_NONE;
     rs.frontFace   = VK_FRONT_FACE_CLOCKWISE;
     rs.lineWidth   = 1.0f;
     memset(&ms, 0, sizeof(ms));
@@ -1331,7 +1327,7 @@ static qboolean vk_resources_create(void)
     VkFormatProperties              fp;
     unsigned i, mask;
     static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0 };
-    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 0, 1 };
+    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 1, 0 };
 
     vkf.GetPhysicalDeviceMemoryProperties(vk_gpu, &vk_memprops);
     vkf.GetPhysicalDeviceProperties(vk_gpu, &props);
@@ -1415,8 +1411,7 @@ static qboolean vk_resources_create(void)
     if (!vk_render_passes())
         return false;
 
-    vk_vs[HW_VS_WORLD]  = vk_module(spv_hw_vs, spv_hw_vs_size);
-    vk_vs[HW_VS_SCREEN] = vk_module(spv_hw_screen_vs, spv_hw_screen_vs_size);
+    vk_vs               = vk_module(spv_hw_vs, spv_hw_vs_size);
     vk_fs[HW_FS_LIT]    = vk_module(spv_hw_lit_fs, spv_hw_lit_fs_size);
     vk_fs[HW_FS_TURB]   = vk_module(spv_hw_turb_fs, spv_hw_turb_fs_size);
     vk_fs[HW_FS_SKY]    = vk_module(spv_hw_sky_fs, spv_hw_sky_fs_size);
@@ -1425,7 +1420,7 @@ static qboolean vk_resources_create(void)
     vk_mv_fs            = vk_module(spv_hw_mv_fs, spv_hw_mv_fs_size);
     for (i = 0; i < HW_PIPE_COUNT; i++)
     {
-        vk_pipes[i] = vk_pipeline(vk_vs[hw_pipe_desc[i].vs], vk_fs[hw_pipe_desc[i].fs],
+        vk_pipes[i] = vk_pipeline(vk_vs, vk_fs[hw_pipe_desc[i].fs],
                                   &hw_pipe_desc[i], vk_pass, true);
         if (!vk_pipes[i])
             return false;
@@ -1433,17 +1428,12 @@ static qboolean vk_resources_create(void)
     vk_mv_pipe = vk_pipeline(vk_mv_vs, vk_mv_fs, &mv_desc, vk_mv_pass, false);
     if (!vk_mv_pipe)
         return false;
-    vk_motion_vs[HW_VS_WORLD]  = vk_module(spv_hw_motion_vs, spv_hw_motion_vs_size);
-    vk_motion_vs[HW_VS_SCREEN] = vk_module(spv_hw_motion_screen_vs,
-                                           spv_hw_motion_screen_vs_size);
-    vk_motion_fs               = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
-    for (i = 0; i < HW_VS_COUNT; i++)
-    {
-        vk_motion_pipe[i] = vk_pipeline(vk_motion_vs[i], vk_motion_fs, &motion_desc,
-                                        vk_mv_pass, true);
-        if (!vk_motion_pipe[i])
-            return false;
-    }
+    vk_motion_vs = vk_module(spv_hw_motion_vs, spv_hw_motion_vs_size);
+    vk_motion_fs = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
+    vk_motion_pipe = vk_pipeline(vk_motion_vs, vk_motion_fs, &motion_desc,
+                                 vk_mv_pass, true);
+    if (!vk_motion_pipe)
+        return false;
 
     /* A fixed ring: the frame being drawn, and the three before it that
      * the frontend may still be showing or holding for its video thread. */
@@ -1545,19 +1535,13 @@ static void vk_resources_destroy(void)
             vkf.DestroyPipeline(vk_dev, vk_pipes[i], NULL);
     if (vk_mv_pipe)
         vkf.DestroyPipeline(vk_dev, vk_mv_pipe, NULL);
-    for (i = 0; i < HW_VS_COUNT; i++)
-        if (vk_vs[i])
-            vkf.DestroyShaderModule(vk_dev, vk_vs[i], NULL);
+    if (vk_vs)
+        vkf.DestroyShaderModule(vk_dev, vk_vs, NULL);
     for (i = 0; i < HW_FS_COUNT; i++)
         if (vk_fs[i])
             vkf.DestroyShaderModule(vk_dev, vk_fs[i], NULL);
-    for (i = 0; i < HW_VS_COUNT; i++)
-    {
-        if (vk_motion_pipe[i])
-            vkf.DestroyPipeline(vk_dev, vk_motion_pipe[i], NULL);
-        if (vk_motion_vs[i])
-            vkf.DestroyShaderModule(vk_dev, vk_motion_vs[i], NULL);
-    }
+    if (vk_motion_pipe) vkf.DestroyPipeline(vk_dev, vk_motion_pipe, NULL);
+    if (vk_motion_vs) vkf.DestroyShaderModule(vk_dev, vk_motion_vs, NULL);
     if (vk_motion_fs) vkf.DestroyShaderModule(vk_dev, vk_motion_fs, NULL);
     if (vk_mv_vs) vkf.DestroyShaderModule(vk_dev, vk_mv_vs, NULL);
     if (vk_mv_fs) vkf.DestroyShaderModule(vk_dev, vk_mv_fs, NULL);
@@ -1573,13 +1557,13 @@ static void vk_resources_destroy(void)
             vkf.DestroyDescriptorSetLayout(vk_dev, vk_layout_tex[i], NULL);
     if (vk_pool) vkf.DestroyCommandPool(vk_dev, vk_pool, NULL);
     memset(vk_pipes, 0, sizeof(vk_pipes));
-    memset(vk_vs, 0, sizeof(vk_vs));
+    vk_vs = VK_NULL_HANDLE;
     memset(vk_fs, 0, sizeof(vk_fs));
     memset(vk_tex, 0, sizeof(vk_tex));
     vk_mv_pipe = VK_NULL_HANDLE;
     vk_mv_vs = vk_mv_fs = VK_NULL_HANDLE;
-    memset(vk_motion_pipe, 0, sizeof(vk_motion_pipe));
-    memset(vk_motion_vs, 0, sizeof(vk_motion_vs));
+    vk_motion_pipe = VK_NULL_HANDLE;
+    vk_motion_vs   = VK_NULL_HANDLE;
     vk_motion_fs = VK_NULL_HANDLE;
     vk_pass = vk_mv_pass = VK_NULL_HANDLE;
     vk_sampler_point = vk_sampler_linear = VK_NULL_HANDLE;

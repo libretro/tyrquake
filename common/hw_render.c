@@ -5,10 +5,9 @@
  * The world and brush models are drawn as indexed triangles out of one
  * static vertex buffer made when a level starts, textured from RGBA
  * copies of the miptex data and lit from a lightmap atlas.  Alias
- * models, sprites and particles keep the software pipeline's front end
- * (interpolation, lighting, clipping, projection) and arrive here
- * through the dispatch_3d_* hooks already projected; they become
- * triangles with real depth.  2D arrives through the queue_2d_* hooks.
+ * models, sprites and particles arrive in world space (hw_entity.h) and
+ * are drawn with the world's matrix.  2D arrives through the queue_2d_*
+ * hooks.
  */
 
 #include "quakedef.h"
@@ -18,6 +17,8 @@
 #include "d_local.h"
 #include "draw.h"
 #include "host.h"
+#include "hw_entity.h"
+#include "hw_kernel.h"
 #include "hw_render.h"
 #include "model.h"
 #include "r_local.h"
@@ -39,21 +40,20 @@ extern retro_log_printf_t log_cb;
 extern retro_video_refresh_t video_cb;
 extern bool did_flip;
 extern cvar_t v_gamma, v_brightness, v_contrast;
-extern float r_aliasuvscale;
 
 void R_RenderViewHW(void (*draw_world)(void));
 void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch);
 
 const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
-    /* vs            fs           test write blend */
-    { HW_VS_WORLD,  HW_FS_LIT,   1,   1,    0 },   /* WORLD */
-    { HW_VS_WORLD,  HW_FS_TURB,  1,   1,    0 },   /* TURB */
-    { HW_VS_WORLD,  HW_FS_TURB,  1,   0,    1 },   /* TURB_BLEND */
-    { HW_VS_WORLD,  HW_FS_SKY,   1,   1,    0 },   /* SKY */
-    { HW_VS_SCREEN, HW_FS_LIT,   1,   1,    0 },   /* ALIAS */
-    { HW_VS_SCREEN, HW_FS_FLAT,  1,   1,    0 },   /* SPRITE */
-    { HW_VS_WORLD,  HW_FS_FLAT,  0,   0,    1 },   /* 2D */
-    { HW_VS_SCREEN, HW_FS_FLAT,  1,   0,    1 }    /* SHADOW */
+    /* fs          test write blend cull */
+    { HW_FS_LIT,   1,   1,    0,    0 },   /* WORLD */
+    { HW_FS_TURB,  1,   1,    0,    0 },   /* TURB */
+    { HW_FS_TURB,  1,   0,    1,    0 },   /* TURB_BLEND */
+    { HW_FS_SKY,   1,   1,    0,    0 },   /* SKY */
+    { HW_FS_LIT,   1,   1,    0,    1 },   /* ALIAS */
+    { HW_FS_FLAT,  1,   1,    0,    0 },   /* SPRITE */
+    { HW_FS_FLAT,  0,   0,    1,    0 },   /* 2D */
+    { HW_FS_FLAT,  1,   0,    1,    0 }    /* SHADOW */
 };
 
 hw_view_t hw_view;
@@ -67,8 +67,6 @@ static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 #define LM_PAGE      1024
 #define LM_MAX_PAGES 8
 #define LM_MAX_BLOCK 18      /* texels a side the lightmap builder handles */
-
-#define HW_ALIAS_UVSCALE 16.0f   /* sub-pixel bits of projected alias vertices */
 
 typedef struct hw_surf_s {
     unsigned       first_vert;
@@ -111,7 +109,7 @@ static hw_frame_t   hw_frame;
 static hw_draw_t    hw_draws[HW_MAX_DRAWS];
 static unsigned     hw_num_draws, hw_num_verts, hw_num_indices, hw_num_consts;
 static unsigned     hw_consts_2d;      /* constants of this frame's 2D, or ~0 */
-static unsigned     hw_consts_screen;  /* constants of projected vertices, or ~0 */
+static unsigned     hw_consts_world;   /* constants of what is in world space, or ~0 */
 static int          hw_scissor[4];
 
 static hw_texref_t  hw_texrefs[HW_TEXREF_SIZE];
@@ -138,7 +136,6 @@ static float        hw_reproject[16];  /* unjittered clip space to last frame's 
 static qboolean     hw_reproject_ok;
 static unsigned     hw_view_count;
 static unsigned     hw_draw_motion = HW_NO_MOTION;   /* stamped on new draws */
-static unsigned     hw_alias_motion = HW_NO_MOTION;  /* of the alias model in hand */
 static void         hw_motion_forget(void);
 static vec3_t       hw_modelorg;
 
@@ -453,12 +450,15 @@ static void hw_free_textures(qboolean level_only)
 /* Level resources                                                     */
 /* ------------------------------------------------------------------ */
 
+static void hw_mesh_free_all(void);
+
 static void hw_level_free(void)
 {
     int i;
     qboolean live = hw_dev && hw_gen == hw_dev->generation() && hw_gen;
 
     hw_free_textures(true);
+    hw_mesh_free_all();
     if (live)
     {
         if (hw_level_vb >= 0)
@@ -887,6 +887,8 @@ static void hw_preload_pic(const qpic_t *pic)
     hw_pic_make(pic);
 }
 
+static void hw_preload_mesh(const model_t *m, aliashdr_t *hdr);
+
 static void hw_preload(void)
 {
     int i, j, k;
@@ -914,6 +916,7 @@ static void hw_preload(void)
             int frames = 0, bytes;
             if (!hdr || hdr->skinwidth <= 0 || hdr->skinheight <= 0)
                 continue;
+            hw_preload_mesh(m, hdr);
             sd    = (maliasskindesc_t *)((byte *)hdr + hdr->skindesc);
             bytes = hdr->skinwidth * hdr->skinheight;
             for (j = 0; j < hdr->numskins; j++)
@@ -1020,12 +1023,10 @@ static hw_model_t *hw_find_model(const model_t *m)
 /* Under water the view is stretched one way and then the other, about
  * its centre and never to less than its plain size, so nothing outside
  * what the software front end kept comes into view. */
-static float hw_warp[2] = { 1.0f, 1.0f };
-static float hw_warp_centre[2];
-
 static void hw_setup_view(void)
 {
     float w = (float)vid.width, h = (float)vid.height;
+    float warp_x = 1.0f, warp_y = 1.0f;
     float sx, sy;
     float cx = (xcenter + 0.5f) * 2.0f / w - 1.0f
              + hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
@@ -1040,17 +1041,14 @@ static void hw_setup_view(void)
     float oz = DotProduct(r_origin, vpn);
     int i;
 
-    hw_warp[0] = hw_warp[1] = 1.0f;
     if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
     {
         float swing = 0.03f * (float)sin(cl.time * 1.5);
-        hw_warp[0] = 1.03f + swing;
-        hw_warp[1] = 1.03f - swing;
+        warp_x = 1.03f + swing;
+        warp_y = 1.03f - swing;
     }
-    hw_warp_centre[0] = (xcenter + 0.5f) * 2.0f / w - 1.0f;
-    hw_warp_centre[1] = (ycenter + 0.5f) * 2.0f / h - 1.0f;
-    sx = hw_warp[0] * xscale * 2.0f / w;
-    sy = hw_warp[1] * yscale * 2.0f / h;
+    sx = warp_x * xscale * 2.0f / w;
+    sy = warp_y * yscale * 2.0f / h;
 
     /* clip = [sx*xv + cx*zv, -sy*yv + cy*zv, a*zv + b, zv] */
     for (i = 0; i < 3; i++)
@@ -1138,12 +1136,11 @@ static void hw_motion_forget(void)
     memset(hw_motion_tab, 0, sizeof(hw_motion_tab));
 }
 
-/* Constants for the motion of entity id, drawn with mvp (mvp_floats of it are
- * used by the vertex shader), or HW_NO_MOTION when it has not moved
- * since the last view or was not in it. */
+/* Constants for the motion of entity id, drawn with mvp, or
+ * HW_NO_MOTION when it has not moved since the last view or was not in
+ * it. */
 static unsigned hw_motion_consts(int id, const float *model,
-                                 const float *mvp, int mvp_floats,
-                                 qboolean fixed_to_view)
+                                 const float *mvp, qboolean fixed_to_view)
 {
     hw_motion_t *slot = NULL;
     unsigned h = ((unsigned)id * 2654435761u) % HW_MOTION_SLOTS;
@@ -1233,7 +1230,7 @@ static unsigned hw_motion_consts(int id, const float *model,
     }
 
     c = hw_new_consts(&ci);
-    memcpy(c->mvp, mvp, (size_t)mvp_floats * sizeof(float));
+    memcpy(c->mvp, mvp, sizeof(c->mvp));
     for (i = 0; i < 4; i++)
     {
         c->eye_time[i] = r[0 * 4 + i];
@@ -1245,36 +1242,6 @@ static unsigned hw_motion_consts(int id, const float *model,
     c->params[2]   = c->tone[2] = c->color[2] = 0.0f;
     slot->consts   = ci;
     return ci;
-}
-
-/* r_alias.c, before the triangles of an alias model: its axes and
- * origin as drawn. */
-void hw_render_alias_entity(const entity_t *e, const float *forward,
-                            const float *right, const float *up,
-                            const float *origin, int fixed_to_view)
-{
-    float model[16], mvp[8];
-    int i;
-
-    hw_alias_motion = HW_NO_MOTION;
-    if (!hw_in_frame || hw_consts_screen == ~0u || !hw_reproject_ok)
-        return;
-    for (i = 0; i < 3; i++)
-    {
-        model[0 * 4 + i] = forward[i];
-        model[1 * 4 + i] = -right[i];
-        model[2 * 4 + i] = up[i];
-        model[3 * 4 + i] = origin[i];
-    }
-    model[3] = model[7] = model[11] = 0.0f;
-    model[15] = 1.0f;
-    memset(mvp, 0, sizeof(mvp));
-    mvp[0] = 1.0f;
-    mvp[1] = hw_dev->y_up ? -1.0f : 1.0f;
-    mvp[4] = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
-    mvp[5] = mvp[1] * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
-    hw_alias_motion = hw_motion_consts(fixed_to_view ? -1 : e->motion_id, model, mvp, 8,
-                                       fixed_to_view != 0);
 }
 
 static hw_surf_t  *hw_chain_head[HW_MAX_CHAINS];
@@ -1460,7 +1427,7 @@ static void hw_draw_brush_entity(entity_t *e)
     c->eye_time[0] = org[0];
     c->eye_time[1] = org[1];
     c->eye_time[2] = org[2];
-    hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, 16, false);
+    hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, false);
     hw_flush_chains(ci, true);
     hw_draw_motion = HW_NO_MOTION;
 }
@@ -1527,6 +1494,7 @@ static void hw_draw_world(void)
     c->eye_time[0] = r_origin[0];
     c->eye_time[1] = r_origin[1];
     c->eye_time[2] = r_origin[2];
+    hw_consts_world = ci;
     hw_flush_chains(ci, true);
 
     if (r_drawentities.value)
@@ -1536,300 +1504,308 @@ static void hw_draw_world(void)
             if (e->model && e->model->type == mod_brush)
                 hw_draw_brush_entity(e);
         }
-
-    /* Constants for what the software pipeline projects itself. */
-    c = hw_new_consts(&hw_consts_screen);
-    c->mvp[0] = 1.0f;
-    c->mvp[1] = hw_dev->y_up ? -1.0f : 1.0f;
-    c->mvp[4] = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
-    c->mvp[5] = c->mvp[1] * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
 }
 
 /* ------------------------------------------------------------------ */
-/* Entities projected by the software pipeline                         */
+/* Entities, in world space (hw_entity.h)                               */
 /* ------------------------------------------------------------------ */
 
-static float hw_depth(float z)
+/* The parts of an alias model that every pose shares, as they are drawn:
+ * its triangles, and a second vertex for each one on the skin's seam
+ * that a triangle of the back half uses. */
+typedef struct hw_mesh_s {
+    const model_t  *model;
+    int             pose_verts, num_tris;   /* the model's own, to know it by */
+    int             num_verts;
+    unsigned short *src;       /* [num_verts]: which of the pose's it is */
+    float         (*st)[2];    /* [num_verts] */
+    unsigned       *indices;   /* [num_tris * 3] */
+} hw_mesh_t;
+#define HW_NORMALS 162         /* r_avertexnormals has that many */
+#define HW_MESH_SLOTS 4096
+static hw_mesh_t *hw_meshes[HW_MESH_SLOTS];
+
+static void hw_mesh_free_all(void)
 {
-    return (HW_FAR / (HW_FAR - HW_NEAR)) * (1.0f - HW_NEAR / z);
+    int i;
+    for (i = 0; i < HW_MESH_SLOTS; i++)
+    {
+        free(hw_meshes[i]);
+        hw_meshes[i] = NULL;
+    }
 }
 
-static void hw_screen_vertex(hw_vertex_t *v, float u, float vv, float z)
+static hw_mesh_t *hw_mesh_make(const model_t *m, aliashdr_t *hdr)
 {
-    float x = (u + 0.5f) * 2.0f / (float)vid.width - 1.0f;
-    float y = (vv + 0.5f) * 2.0f / (float)vid.height - 1.0f;
-    v->pos[0] = hw_warp_centre[0] + (x - hw_warp_centre[0]) * hw_warp[0];
-    v->pos[1] = hw_warp_centre[1] + (y - hw_warp_centre[1]) * hw_warp[1];
-    v->pos[2] = hw_depth(z);
-    v->lm[0]  = z;
-    v->lm[1]  = 0.0f;
-}
+    static int seam[MAXALIASVERTS_RUNTIME];
+    const stvert_t    *stv = (const stvert_t *)((byte *)hdr + SW_Aliashdr(hdr)->stverts);
+    const mtriangle_t *tri = (const mtriangle_t *)((byte *)hdr + SW_Aliashdr(hdr)->triangles);
+    const float inv_w = 1.0f / (float)hdr->skinwidth;
+    const float inv_h = 1.0f / (float)hdr->skinheight;
+    hw_mesh_t *mesh;
+    size_t st_at, idx_at, size;
+    int i, j, n = hdr->numverts;
 
-static void hw_alias_vertex(hw_vertex_t *out, const finalvert_t *v, int s_adjust,
-                            float inv_w, float inv_h)
-{
-    static const float inv     = 1.0f / HW_ALIAS_UVSCALE;
-    static const float ziscale = (float)0x8000 * (float)0x10000;
-    const int *fv = v->v;
-    float z = fv[5] > 0 ? ziscale / (float)fv[5] : HW_FAR;
-    /* Light is a colormap row in 8.8, 0 the brightest (twice the
-     * texture), 32 the texture as it is; the shader scales by four. */
-    int l = (63 * 256 - fv[4]) / 128;
-    if (l < 0)
-        l = 0;
-    if (l > 255)
-        l = 255;
-    hw_screen_vertex(out, (float)fv[0] * inv, (float)fv[1] * inv, z);
-    out->st[0] = ((float)(fv[2] + s_adjust) / 65536.0f + 0.5f) * inv_w;
-    out->st[1] = ((float)fv[3] / 65536.0f + 0.5f) * inv_h;
-    out->color[0] = out->color[1] = out->color[2] = (unsigned char)l;
-    out->color[3] = 255;
-}
-
-/* D_PolysetDraw under a hardware rasteriser: the projected vertices and
- * the triangle list as the software pipeline has them, whatever their
- * number (a tessellated mesh, r_polysubdiv, runs to tens of thousands).
- * Each vertex is written once and indexed; one that sits on the skin's
- * seam gets a second, shifted copy the first time a back-facing
- * triangle asks for it. */
-void hw_render_alias(const finalvert_t *fv, const mtriangle_t *tris, int num_tris,
-                     int seamfixup, const byte *skin, int skin_w, int skin_h,
-                     const byte *colormap)
-{
-    static unsigned seam_copy[MAXALIASVERTS_RUNTIME];
-    static unsigned seam_stamp[MAXALIASVERTS_RUNTIME];
-    static unsigned stamp;
-    hw_texref_t *r;
-    unsigned *idx;
-    unsigned base, first, n = 0, num_verts = 0;
-    float inv_w, inv_h;
-    int i, j;
-
-    if (!hw_in_frame || hw_consts_screen == ~0u || num_tris <= 0 || !fv || !tris
-        || !skin || skin_w <= 0 || skin_h <= 0)
-        return;
-    for (i = 0; i < num_tris; i++)
+    if (   hdr->numverts < 1 || hdr->numverts > MAXALIASVERTS_RUNTIME
+        || hdr->numtris < 1 || hdr->skinwidth < 1 || hdr->skinheight < 1)
+        return NULL;
+    memset(seam, 0, (size_t)hdr->numverts * sizeof(seam[0]));
+    for (i = 0; i < hdr->numtris; i++)
         for (j = 0; j < 3; j++)
         {
-            unsigned v = (unsigned)tris[i].vertindex[j];
-            if (v >= MAXALIASVERTS_RUNTIME)
-                return;
-            if (v >= num_verts)
-                num_verts = v + 1;
+            int v = tri[i].vertindex[j];
+            if (v < 0 || v >= hdr->numverts)
+                return NULL;
+            if (!tri[i].facesfront && stv[v].onseam && !seam[v])
+                seam[v] = n++;
         }
-    if (!hw_room(num_verts, (unsigned)num_tris * 3))
-        return;
 
-    r = hw_skin_texture(skin, skin_w, skin_h, colormap);
+    st_at  = sizeof(*mesh);
+    idx_at = st_at + (size_t)n * sizeof(mesh->st[0]);
+    size   = idx_at + (size_t)hdr->numtris * 3 * sizeof(unsigned)
+           + (size_t)n * sizeof(unsigned short);
+    mesh   = (hw_mesh_t *)malloc(size);
+    if (!mesh)
+        return NULL;
+    mesh->model      = m;
+    mesh->pose_verts = hdr->numverts;
+    mesh->num_tris   = hdr->numtris;
+    mesh->num_verts  = n;
+    mesh->st         = (float (*)[2])((char *)mesh + st_at);
+    mesh->indices    = (unsigned *)((char *)mesh + idx_at);
+    mesh->src        = (unsigned short *)(mesh->indices + hdr->numtris * 3);
+    for (i = 0; i < hdr->numverts; i++)
+    {
+        const float s = ((float)stv[i].s / 65536.0f + 0.5f) * inv_w;
+        const float t = ((float)stv[i].t / 65536.0f + 0.5f) * inv_h;
+        mesh->src[i]   = (unsigned short)i;
+        mesh->st[i][0] = s;
+        mesh->st[i][1] = t;
+        if (seam[i])
+        {
+            mesh->src[seam[i]]   = (unsigned short)i;
+            mesh->st[seam[i]][0] = s + (float)(hdr->skinwidth >> 1) * inv_w;
+            mesh->st[seam[i]][1] = t;
+        }
+    }
+    for (i = 0; i < hdr->numtris; i++)
+        for (j = 0; j < 3; j++)
+        {
+            int v = tri[i].vertindex[j];
+            mesh->indices[i * 3 + j] = (unsigned)
+                ((!tri[i].facesfront && stv[v].onseam) ? seam[v] : v);
+        }
+    return mesh;
+}
+
+/* Made for every model of the level when it loads. */
+static hw_mesh_t *hw_mesh(const model_t *m, aliashdr_t *hdr)
+{
+    unsigned h = (unsigned)(((size_t)m >> 4) * 2654435761u) % HW_MESH_SLOTS;
+    int i;
+    for (i = 0; i < HW_MESH_SLOTS; i++, h = (h + 1) % HW_MESH_SLOTS)
+    {
+        hw_mesh_t *mesh = hw_meshes[h];
+        if (mesh && mesh->model != m)
+            continue;
+        if (   mesh && mesh->pose_verts == hdr->numverts
+            && mesh->num_tris == hdr->numtris)
+            return mesh;
+        free(mesh);
+        hw_meshes[h] = hw_mesh_make(m, hdr);
+        return hw_meshes[h];
+    }
+    return NULL;
+}
+
+static void hw_preload_mesh(const model_t *m, aliashdr_t *hdr)
+{
+    hw_mesh(m, hdr);
+}
+
+/* The light of a vertex by its normal: a colormap row in 8.8, 0 the
+ * brightest (twice the texture), 32 the texture as it is; the shader
+ * scales by four. */
+static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
+{
+    int i;
+    for (i = 0; i < HW_NORMALS; i++)
+    {
+        float cosine = DotProduct(r_avertexnormals[i], a->plightvec);
+        int   row    = a->ambient, l;
+        if (cosine < 0.0f)
+            row += (int)(a->shade * cosine);
+        if (row < 0)
+            row = 0;
+        l = (63 * 256 - row) / 128;
+        l = l < 0 ? 0 : l > 255 ? 255 : l;
+        light[i][0] = light[i][1] = light[i][2] = (byte)l;
+        light[i][3] = 255;
+    }
+}
+
+void hw_render_alias(const hw_alias_t *a)
+{
+    static byte light[256][4];
+    const hw_mesh_t *mesh;
+    hw_texref_t *r;
+    float m[4][3];
+    unsigned *idx;
+    unsigned base, first, n, k;
+    int i;
+
+    if (hw_consts_world == ~0u)
+        return;
+    mesh = hw_mesh(a->model, a->hdr);
+    if (!mesh)
+        return;
+    n = (unsigned)mesh->num_tris * 3;
+    if (!hw_room((unsigned)mesh->num_verts, n))
+        return;
+    r = hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
     if (!r || r->tex < 0)
         return;
 
-    inv_w = 1.0f / (float)skin_w;
-    inv_h = 1.0f / (float)skin_h;
-    base  = hw_num_verts;
-    for (i = 0; i < (int)num_verts; i++)
-        hw_alias_vertex(&hw_frame.verts[base + i], &fv[i], 0, inv_w, inv_h);
-    hw_num_verts += num_verts;
-    stamp++;
+    for (i = 0; i < 3; i++)
+    {
+        m[0][i] = a->hdr->scale[0] * a->forward[i];
+        m[1][i] = a->hdr->scale[1] * -a->right[i];
+        m[2][i] = a->hdr->scale[2] * a->up[i];
+        m[3][i] = a->origin[i] + a->hdr->scale_origin[0] * a->forward[i]
+                               - a->hdr->scale_origin[1] * a->right[i]
+                               + a->hdr->scale_origin[2] * a->up[i];
+    }
+    /* The weapon is drawn a third of its size a third as far away: the
+     * same picture, and in front of the wall it would reach into. */
+    if (a->viewmodel)
+        for (i = 0; i < 3; i++)
+        {
+            m[0][i] /= 3.0f;
+            m[1][i] /= 3.0f;
+            m[2][i] /= 3.0f;
+            m[3][i]  = r_origin[i] + (m[3][i] - r_origin[i]) / 3.0f;
+        }
+
+    hw_alias_light(light, a);
+    base = hw_num_verts;
+    hwk_alias(&hw_frame.verts[base], mesh->num_verts, mesh->src,
+              (const float (*)[2])mesh->st, a->pose[0], a->pose[1], a->blend,
+              (const float (*)[3])m, (const byte (*)[4])light);
+    hw_num_verts += (unsigned)mesh->num_verts;
 
     first = hw_num_indices;
     idx   = &hw_frame.indices[first];
-    for (i = 0; i < num_tris; i++)
-    {
-        const int *a = fv[tris[i].vertindex[0]].v;
-        const int *b = fv[tris[i].vertindex[1]].v;
-        const int *c = fv[tris[i].vertindex[2]].v;
-        /* The software rasteriser's facing test. */
-        double d = (double)(a[1] - b[1]) * (double)(a[0] - c[0])
-                 - (double)(a[0] - b[0]) * (double)(a[1] - c[1]);
-        if (d >= 0)
-            continue;
-        for (j = 0; j < 3; j++)
-        {
-            unsigned v = (unsigned)tris[i].vertindex[j];
-            if (!tris[i].facesfront && (fv[v].flags & ALIAS_ONSEAM))
-            {
-                if (seam_stamp[v] != stamp)
-                {
-                    if (hw_num_verts >= HW_MAX_VERTS)
-                        break;
-                    seam_stamp[v] = stamp;
-                    seam_copy[v]  = hw_num_verts;
-                    hw_alias_vertex(&hw_frame.verts[hw_num_verts++], &fv[v],
-                                    seamfixup, inv_w, inv_h);
-                }
-                idx[n + j] = seam_copy[v];
-            }
-            else
-                idx[n + j] = base + v;
-        }
-        if (j == 3)
-            n += 3;
-    }
+    for (k = 0; k < n; k++)
+        idx[k] = mesh->indices[k] + base;
     hw_num_indices += n;
-    hw_draw_motion = hw_alias_motion;
+
+    if (a->shadow && hw_num_consts < HW_MAX_CONSTS)
+    {
+        /* The same vertices, along the light onto the floor.  It goes
+         * first: what stands on the floor covers it. */
+        const float sx = -a->shadow_dir[0] / a->shadow_dir[2];
+        const float sy = -a->shadow_dir[1] / a->shadow_dir[2];
+        float flat[16];
+        unsigned ci;
+        hw_consts_t *c = hw_new_consts(&ci);
+        memset(flat, 0, sizeof(flat));
+        flat[0]  = flat[5] = flat[15] = 1.0f;
+        flat[8]  = sx;
+        flat[9]  = sy;
+        flat[12] = -sx * a->floor_z;
+        flat[13] = -sy * a->floor_z;
+        flat[14] = a->floor_z;
+        hw_mat_mul(c->mvp, hw_viewproj, flat);
+        c->color[0] = c->color[1] = c->color[2] = 0.0f;
+        c->color[3] = 0.5f;
+        hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, hw_tex_white, hw_tex_white,
+                    ci, first, n, HW_DRAW_SCISSOR);
+    }
+
+    if (hw_reproject_ok)
+    {
+        float model[16];
+        for (i = 0; i < 3; i++)
+        {
+            model[0 * 4 + i] = a->forward[i];
+            model[1 * 4 + i] = -a->right[i];
+            model[2 * 4 + i] = a->up[i];
+            model[3 * 4 + i] = a->origin[i];
+        }
+        model[3]  = model[7] = model[11] = 0.0f;
+        model[15] = 1.0f;
+        hw_draw_motion = hw_motion_consts(a->viewmodel ? -1 : a->motion_id, model,
+                                          hw_viewproj, a->viewmodel);
+    }
     hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
-                hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+                hw_consts_world, first, n, HW_DRAW_SCISSOR);
     hw_draw_motion = HW_NO_MOTION;
 }
 
-/* The compute path's entry; a hardware rasteriser is fed by
- * hw_render_alias instead. */
-/* r_shadows: the model's triangles flattened onto the floor by the
- * software front end, drawn as a darkening that tests depth and leaves
- * it alone. */
-void hw_render_shadow(const float *screen, const float *inv_z,
-                      const byte *clipped, const mtriangle_t *tris,
-                      int num_tris, int num_verts)
+/* Two triangles over the last four vertices */
+static void hw_quad_indices(unsigned base)
 {
-    static const float inv = 1.0f / HW_ALIAS_UVSCALE;
-    unsigned first = hw_num_indices, n = 0;
-    int i, k;
-
-    if (!hw_in_frame || hw_consts_screen == ~0u)
-        return;
-    for (i = 0; i < num_tris; i++)
-    {
-        hw_vertex_t *out;
-        unsigned *idx;
-        qboolean skip = false;
-        for (k = 0; k < 3; k++)
-        {
-            int v = tris[i].vertindex[k];
-            if (v < 0 || v >= num_verts || clipped[v] || inv_z[v] <= 0.0f)
-                skip = true;
-        }
-        if (skip)
-            continue;
-        if (!hw_room(3, 3))
-            break;
-        out = &hw_frame.verts[hw_num_verts];
-        idx = &hw_frame.indices[hw_num_indices];
-        for (k = 0; k < 3; k++, out++)
-        {
-            int v = tris[i].vertindex[k];
-            hw_screen_vertex(out, screen[v * 2] * inv, screen[v * 2 + 1] * inv,
-                             1.0f / inv_z[v]);
-            out->st[0] = out->st[1] = 0.5f;
-            out->color[0] = out->color[1] = out->color[2] = 0;
-            out->color[3] = 128;
-            idx[k] = hw_num_verts + (unsigned)k;
-        }
-        hw_num_verts   += 3;
-        hw_num_indices += 3;
-        n += 3;
-    }
-    hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, hw_tex_white, hw_tex_white,
-                hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+    unsigned *idx = &hw_frame.indices[hw_num_indices];
+    idx[0] = base; idx[1] = base + 1; idx[2] = base + 2;
+    idx[3] = base; idx[4] = base + 2; idx[5] = base + 3;
+    hw_num_indices += 6;
 }
 
-static void hw_dispatch_alias(const rhi_alias_vert_t *verts, int num_verts,
-                              const rhi_alias_tri_t *tris, int num_tris,
-                              const byte *skin, int skin_w, int skin_h,
-                              const byte *colormap)
+void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
 {
-    (void)verts; (void)num_verts; (void)tris; (void)num_tris;
-    (void)skin; (void)skin_w; (void)skin_h; (void)colormap;
-}
-
-static void hw_dispatch_sprite(const rhi_sprite_vert_t *verts, int nump,
-                               const byte *texdata, int tex_w, int tex_h,
-                               int transparent_idx)
-{
+    static const byte white[4] = { 255, 255, 255, 255 };
     hw_texref_t *r;
-    hw_vertex_t *out;
-    unsigned    *idx;
-    unsigned     base, first, n = 0;
+    unsigned first = hw_num_indices;
     int i;
 
-    if (hw_consts_screen == ~0u || nump < 3
-        || !hw_room((unsigned)nump, (unsigned)(nump - 2) * 3))
+    if (hw_consts_world == ~0u || !hw_room(4, 6))
         return;
-    r = hw_sprite_texture(texdata, tex_w, tex_h, transparent_idx);
+    r = hw_sprite_texture((const byte *)&frame->rdata[0], frame->width,
+                          frame->height, 255);
     if (!r || r->tex < 0)
         return;
-
-    base = hw_num_verts;
-    out  = &hw_frame.verts[base];
-    for (i = 0; i < nump; i++, out++)
-    {
-        float z = verts[i].zi > 0.0f ? 1.0f / verts[i].zi : HW_FAR;
-        hw_screen_vertex(out, verts[i].u, verts[i].v, z);
-        out->st[0] = verts[i].s / (float)tex_w;
-        out->st[1] = verts[i].t / (float)tex_h;
-        out->color[0] = out->color[1] = out->color[2] = out->color[3] = 255;
-    }
-    hw_num_verts += (unsigned)nump;
-    first = hw_num_indices;
-    idx   = &hw_frame.indices[first];
-    for (i = 2; i < nump; i++)
-    {
-        idx[n++] = base;
-        idx[n++] = base + (unsigned)i - 1;
-        idx[n++] = base + (unsigned)i;
-    }
-    hw_num_indices += n;
+    for (i = 0; i < 4; i++)
+        hwk_vertex(&hw_frame.verts[hw_num_verts + (unsigned)i],
+                   hwk_set(corner[i][0], corner[i][1], corner[i][2]),
+                   corner[i][3] / (float)frame->width,
+                   corner[i][4] / (float)frame->height, white);
+    hw_quad_indices(hw_num_verts);
+    hw_num_verts += 4;
     hw_add_draw(HW_PIPE_SPRITE, HW_VB_STREAM, r->tex, hw_tex_white,
-                hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+                hw_consts_world, first, 6, HW_DRAW_SCISSOR);
 }
 
 static void hw_dispatch_particles(struct particle_s *head)
 {
-    particle_t *p;
-    unsigned first = hw_num_indices, n = 0;
-    float pscale = (float)r_refdef.vrect.width / 320.0f;
+    const particle_t *p;
+    const unsigned first = hw_num_indices;
+    /* The software size: 256/z pixels at 320 wide, from one to four of
+     * those pixels.  Held to the sides of a square in the world. */
+    const float width = (float)r_refdef.vrect.width / 320.0f;
+    const float unit  = (width < 1.0f ? 1.0f : width) / xscale;
+    const float tall  = xscale / yscale;
+    const hwk_f4 across = hwk_set(vright[0], vright[1], vright[2]);
+    const hwk_f4 down   = hwk_set(-vup[0] * tall, -vup[1] * tall, -vup[2] * tall);
 
-    if (hw_consts_screen == ~0u)
+    if (hw_consts_world == ~0u)
         return;
-    if (pscale < 1.0f)
-        pscale = 1.0f;
-
     for (p = head; p; p = p->next)
     {
-        vec3_t local;
-        float z, u, v, pix;
-        hw_vertex_t *out;
-        unsigned *idx, base;
-        unsigned char *col;
-        int k;
-
-        if (!hw_room(4, 6))
-            break;
-        VectorSubtract(p->org, r_origin, local);
-        z = DotProduct(local, vpn);
+        const float z = (p->org[0] - r_origin[0]) * vpn[0]
+                      + (p->org[1] - r_origin[1]) * vpn[1]
+                      + (p->org[2] - r_origin[2]) * vpn[2];
         if (z < PARTICLE_Z_CLIP)
             continue;
-        u = xcenter + xscale * DotProduct(local, vright) / z;
-        v = ycenter - yscale * DotProduct(local, vup) / z;
-        /* The software size: 256/z pixels at 320 wide, at least one. */
-        pix = 256.0f * pscale / z;
-        if (pix < pscale)
-            pix = pscale;
-        if (pix > 4.0f * pscale)
-            pix = 4.0f * pscale;
-
-        base = hw_num_verts;
-        out  = &hw_frame.verts[base];
-        col  = (unsigned char *)&hw_rgba_pal[(int)p->color & 255];
-        for (k = 0; k < 4; k++, out++)
-        {
-            hw_screen_vertex(out, u - 0.5f + ((k == 1 || k == 2) ? pix : 0.0f),
-                             v - 0.5f + ((k >= 2) ? pix : 0.0f), z);
-            out->st[0] = out->st[1] = 0.5f;
-            out->color[0] = col[0];
-            out->color[1] = col[1];
-            out->color[2] = col[2];
-            out->color[3] = 255;
-        }
+        if (!hw_room(4, 6))
+            break;
+        hwk_particle(&hw_frame.verts[hw_num_verts], p->org, across, down,
+                     (z < 64.0f ? z * 4.0f : z < 256.0f ? 256.0f : z) * unit,
+                     (const byte *)&hw_rgba_pal[(int)p->color & 255]);
+        hw_quad_indices(hw_num_verts);
         hw_num_verts += 4;
-        idx = &hw_frame.indices[hw_num_indices];
-        idx[0] = base;     idx[1] = base + 1; idx[2] = base + 2;
-        idx[3] = base;     idx[4] = base + 2; idx[5] = base + 3;
-        hw_num_indices += 6;
-        n += 6;
     }
     hw_add_draw(HW_PIPE_SPRITE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
-                hw_consts_screen, first, n, HW_DRAW_SCISSOR);
+                hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
 }
 
 /* The view is warped by nothing here; the entry keeps the software
@@ -2052,7 +2028,6 @@ static void hw_shutdown(void)
     hw_render_context_lost();
     hw_dev          = NULL;
     g_rhi_hw_raster = false;
-    r_aliasuvscale  = 1.0f;
 }
 
 static void hw_begin_frame(void)
@@ -2061,8 +2036,8 @@ static void hw_begin_frame(void)
     hw_num_draws     = hw_num_verts = hw_num_indices = hw_num_consts = 0;
     hw_num_blend     = 0;
     hw_consts_2d     = ~0u;
-    hw_consts_screen = ~0u;
-    hw_draw_motion   = hw_alias_motion = HW_NO_MOTION;
+    hw_consts_world  = ~0u;
+    hw_draw_motion   = HW_NO_MOTION;
     hw_view.valid    = false;
     hw_view.jitter[0] = hw_view.jitter[1] = 0.0f;
     hw_scissor[0] = hw_scissor[1] = 0;
@@ -2071,11 +2046,6 @@ static void hw_begin_frame(void)
 
     if (!hw_dev)
         return;
-    if (r_aliasuvscale != HW_ALIAS_UVSCALE)
-    {
-        r_aliasuvscale     = HW_ALIAS_UVSCALE;
-        vid.recalc_refdef  = 1;
-    }
     if (!hw_dev->generation())
         return;
     hw_rt_w           = (int)vid.width;
@@ -2161,8 +2131,8 @@ static void hw_end_frame(void)
         hw_queue_pic, hw_queue_char, hw_queue_pic_scaled,                   \
         hw_queue_console_background, hw_queue_pic_translate_scaled,         \
         hw_queue_fill, hw_queue_fade_screen,                                \
-        hw_dispatch_particles, hw_dispatch_warp, hw_dispatch_sprite,        \
-        hw_dispatch_alias, hw_notify_invalidate, NULL,                      \
+        hw_dispatch_particles, hw_dispatch_warp, NULL,                      \
+        NULL, hw_notify_invalidate, NULL,                                   \
         NULL, NULL, hw_queue_tile_clear                     \
     }
 

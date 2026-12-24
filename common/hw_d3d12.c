@@ -23,7 +23,6 @@
 #include <libretro_d3d12.h>
 
 #include "shaders/generated/dxil/hw_vs.h"
-#include "shaders/generated/dxil/hw_screen_vs.h"
 #include "shaders/generated/dxil/hw_lit_fs.h"
 #include "shaders/generated/dxil/hw_turb_fs.h"
 #include "shaders/generated/dxil/hw_sky_fs.h"
@@ -31,7 +30,6 @@
 #include "shaders/generated/dxil/hw_mv_vs.h"
 #include "shaders/generated/dxil/hw_mv_fs.h"
 #include "shaders/generated/dxil/hw_motion_vs.h"
-#include "shaders/generated/dxil/hw_motion_screen_vs.h"
 #include "shaders/generated/dxil/hw_motion_fs.h"
 
 extern retro_environment_t environ_cb;
@@ -88,7 +86,7 @@ static qboolean            d12_v2;
 
 static ID3D12RootSignature *d12_rootsig;
 static ID3D12PipelineState *d12_pso[HW_PIPE_COUNT], *d12_mv_pso;
-static ID3D12PipelineState *d12_motion_pso[HW_VS_COUNT];   /* entities that moved */
+static ID3D12PipelineState *d12_motion_pso;   /* entities that moved */
 static ID3D12DescriptorHeap *d12_srv_heap, *d12_sampler_heap, *d12_rtv_heap, *d12_dsv_heap;
 static UINT                d12_srv_size, d12_rtv_size, d12_dsv_size, d12_sampler_size;
 static ID3D12Fence        *d12_fence;
@@ -771,18 +769,16 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         for (i = 0; i < num_draws; i++)
         {
             const hw_draw_t *d = &draws[i];
-            int vs = hw_pipe_desc[d->pipe].vs;
 
             if (d->motion == HW_NO_MOTION || d->motion >= num_consts)
                 continue;
             if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d12_vbs[d->vb]))
                 continue;
             if (cur_pipe < 0)
-                ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[1]);
-            if (vs != cur_pipe)
             {
-                ID3D12GraphicsCommandList_SetPipelineState(l, d12_motion_pso[vs]);
-                cur_pipe = vs;
+                ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[1]);
+                ID3D12GraphicsCommandList_SetPipelineState(l, d12_motion_pso);
+                cur_pipe = 0;
             }
             if (d->vb != cur_vb)
             {
@@ -879,8 +875,7 @@ static void d12_resources_destroy(void)
     for (i = 0; i < HW_PIPE_COUNT; i++)
         D12_RELEASE(d12_pso[i]);
     D12_RELEASE(d12_mv_pso);
-    for (i = 0; i < HW_VS_COUNT; i++)
-        D12_RELEASE(d12_motion_pso[i]);
+    D12_RELEASE(d12_motion_pso);
     D12_RELEASE(d12_rootsig);
     D12_RELEASE(d12_srv_heap);
     D12_RELEASE(d12_sampler_heap);
@@ -992,7 +987,7 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     }
     d.SampleMask                       = 0xffffffffu;
     d.RasterizerState.FillMode         = D3D12_FILL_MODE_SOLID;
-    d.RasterizerState.CullMode         = D3D12_CULL_MODE_NONE;
+    d.RasterizerState.CullMode         = p->cull ? D3D12_CULL_MODE_BACK : D3D12_CULL_MODE_NONE;
     d.RasterizerState.DepthClipEnable  = TRUE;
     d.DepthStencilState.DepthEnable    = p->depth_test ? TRUE : FALSE;
     d.DepthStencilState.DepthWriteMask = p->depth_write ? D3D12_DEPTH_WRITE_MASK_ALL
@@ -1016,14 +1011,12 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
 static qboolean d12_resources_create(void)
 {
     static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0 };
-    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 0, 1 };
-    const void *vs[HW_VS_COUNT], *fs[HW_FS_COUNT];
-    size_t vs_len[HW_VS_COUNT], fs_len[HW_FS_COUNT];
+    static const hw_pipe_desc_t motion_desc = { 0, 0, 0, 1, 0 };
+    const void *fs[HW_FS_COUNT];
+    size_t fs_len[HW_FS_COUNT];
     D3D12_SAMPLER_DESC sd;
     unsigned i, mask;
 
-    vs[HW_VS_WORLD]  = dxil_hw_vs;        vs_len[HW_VS_WORLD]  = sizeof(dxil_hw_vs);
-    vs[HW_VS_SCREEN] = dxil_hw_screen_vs; vs_len[HW_VS_SCREEN] = sizeof(dxil_hw_screen_vs);
     fs[HW_FS_LIT]    = dxil_hw_lit_fs;    fs_len[HW_FS_LIT]    = sizeof(dxil_hw_lit_fs);
     fs[HW_FS_TURB]   = dxil_hw_turb_fs;   fs_len[HW_FS_TURB]   = sizeof(dxil_hw_turb_fs);
     fs[HW_FS_SKY]    = dxil_hw_sky_fs;    fs_len[HW_FS_SKY]    = sizeof(dxil_hw_sky_fs);
@@ -1055,7 +1048,7 @@ static qboolean d12_resources_create(void)
     for (i = 0; i < HW_PIPE_COUNT; i++)
     {
         const hw_pipe_desc_t *p = &hw_pipe_desc[i];
-        d12_pso[i] = d12_pipeline(vs[p->vs], vs_len[p->vs], fs[p->fs], fs_len[p->fs], p,
+        d12_pso[i] = d12_pipeline(dxil_hw_vs, sizeof(dxil_hw_vs), fs[p->fs], fs_len[p->fs], p,
                                   DXGI_FORMAT_R8G8B8A8_UNORM, true, true);
         if (!d12_pso[i])
             return false;
@@ -1065,13 +1058,10 @@ static qboolean d12_resources_create(void)
                               false);
     if (!d12_mv_pso)
         return false;
-    d12_motion_pso[HW_VS_WORLD]  = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
+    d12_motion_pso = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc,
             DXGI_FORMAT_R16G16_FLOAT, true, false);
-    d12_motion_pso[HW_VS_SCREEN] = d12_pipeline(dxil_hw_motion_screen_vs,
-            sizeof(dxil_hw_motion_screen_vs), dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs),
-            &motion_desc, DXGI_FORMAT_R16G16_FLOAT, true, false);
-    if (!d12_motion_pso[HW_VS_WORLD] || !d12_motion_pso[HW_VS_SCREEN])
+    if (!d12_motion_pso)
         return false;
 
     if (FAILED(ID3D12Device_CreateFence(d12_dev, 0, D3D12_FENCE_FLAG_NONE, &d12_iid_fence,

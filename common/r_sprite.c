@@ -22,7 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "model.h"
 #include "quakedef.h"
+#include "hw_entity.h"
 #include "r_local.h"
+#include "rhi.h"
 #include "sys.h"
 
 static int clip_current;
@@ -194,6 +196,12 @@ static void R_SetupAndDrawSprite(void)
    pverts[3][2] = r_entorigin[2] + down[2] + left[2];
    pverts[3][3] = 0;
    pverts[3][4] = sprite_height;
+
+   if (g_rhi_hw_raster)
+   {
+      hw_render_sprite((const float (*)[5])pverts, r_spritedesc.pspriteframe);
+      return;
+   }
 
    /* clip to the frustum in worldspace */
    nump = 4;

@@ -23,7 +23,6 @@
 #include <libretro_d3d11.h>
 
 #include "shaders/generated/dxbc/hw_vs.h"
-#include "shaders/generated/dxbc/hw_screen_vs.h"
 #include "shaders/generated/dxbc/hw_lit_fs.h"
 #include "shaders/generated/dxbc/hw_turb_fs.h"
 #include "shaders/generated/dxbc/hw_sky_fs.h"
@@ -55,12 +54,12 @@ static ID3D11DeviceContext *d11_ctx;
 static unsigned             d11_generation, d11_counter;
 static qboolean             d11_v2;
 
-static ID3D11VertexShader      *d11_vs[HW_VS_COUNT];
+static ID3D11VertexShader      *d11_vs;
 static ID3D11PixelShader       *d11_fs[HW_FS_COUNT];
 static ID3D11InputLayout       *d11_layout;
 static ID3D11BlendState        *d11_blend[2];
 static ID3D11DepthStencilState *d11_depth[3];   /* none, test, test + write */
-static ID3D11RasterizerState   *d11_raster;
+static ID3D11RasterizerState   *d11_raster[2];   /* no culling, back faces */
 static ID3D11SamplerState      *d11_sampler[2]; /* point repeat, linear clamp */
 static ID3D11Buffer            *d11_cbuf, *d11_stream_vb, *d11_stream_ib;
 static ID3D11Buffer            *d11_vbs[D11_MAX_VBS];
@@ -320,12 +319,12 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
     rects[1].right  = scissor[0] + scissor[2] > d11_w ? d11_w : scissor[0] + scissor[2];
     rects[1].bottom = scissor[1] + scissor[3] > d11_h ? d11_h : scissor[1] + scissor[3];
 
-    ID3D11DeviceContext_RSSetState(c, d11_raster);
     ID3D11DeviceContext_IASetInputLayout(c, d11_layout);
     ID3D11DeviceContext_IASetPrimitiveTopology(c, D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     ID3D11DeviceContext_IASetIndexBuffer(c, d11_stream_ib, DXGI_FORMAT_R32_UINT, 0);
     ID3D11DeviceContext_VSSetConstantBuffers(c, 0, 1, &d11_cbuf);
     ID3D11DeviceContext_PSSetConstantBuffers(c, 0, 1, &d11_cbuf);
+    ID3D11DeviceContext_VSSetShader(c, d11_vs, NULL, 0);
     ID3D11DeviceContext_GSSetShader(c, NULL, NULL, 0);
     ID3D11DeviceContext_HSSetShader(c, NULL, NULL, 0);
     ID3D11DeviceContext_DSSetShader(c, NULL, NULL, 0);
@@ -342,7 +341,7 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->pipe != cur_pipe)
         {
-            ID3D11DeviceContext_VSSetShader(c, d11_vs[p->vs], NULL, 0);
+            ID3D11DeviceContext_RSSetState(c, d11_raster[p->cull]);
             ID3D11DeviceContext_PSSetShader(c, d11_fs[p->fs], NULL, 0);
             ID3D11DeviceContext_OMSetBlendState(c, d11_blend[p->blend], NULL, 0xffffffffu);
             ID3D11DeviceContext_OMSetDepthStencilState(c,
@@ -408,8 +407,7 @@ static void d11_resources_destroy(void)
     for (i = 0; i < D11_MAX_VBS; i++)
         D11_RELEASE(d11_vbs[i]);
     d11_targets_destroy();
-    for (i = 0; i < HW_VS_COUNT; i++)
-        D11_RELEASE(d11_vs[i]);
+    D11_RELEASE(d11_vs);
     for (i = 0; i < HW_FS_COUNT; i++)
         D11_RELEASE(d11_fs[i]);
     D11_RELEASE(d11_layout);
@@ -417,7 +415,8 @@ static void d11_resources_destroy(void)
     D11_RELEASE(d11_blend[1]);
     for (i = 0; i < 3; i++)
         D11_RELEASE(d11_depth[i]);
-    D11_RELEASE(d11_raster);
+    D11_RELEASE(d11_raster[0]);
+    D11_RELEASE(d11_raster[1]);
     D11_RELEASE(d11_sampler[0]);
     D11_RELEASE(d11_sampler[1]);
     D11_RELEASE(d11_cbuf);
@@ -447,19 +446,15 @@ static qboolean d11_resources_create(void)
     ID3D11Device *dev = d11_dev;
     unsigned i, mask;
 
-#define D11_VS(slot, code) \
-    if (FAILED(ID3D11Device_CreateVertexShader(dev, code, sizeof(code), NULL, &d11_vs[slot]))) \
-        return false
 #define D11_FS(slot, code) \
     if (FAILED(ID3D11Device_CreatePixelShader(dev, code, sizeof(code), NULL, &d11_fs[slot]))) \
         return false
-    D11_VS(HW_VS_WORLD, dxbc_hw_vs);
-    D11_VS(HW_VS_SCREEN, dxbc_hw_screen_vs);
+    if (FAILED(ID3D11Device_CreateVertexShader(dev, dxbc_hw_vs, sizeof(dxbc_hw_vs), NULL, &d11_vs)))
+        return false;
     D11_FS(HW_FS_LIT, dxbc_hw_lit_fs);
     D11_FS(HW_FS_TURB, dxbc_hw_turb_fs);
     D11_FS(HW_FS_SKY, dxbc_hw_sky_fs);
     D11_FS(HW_FS_FLAT, dxbc_hw_flat_fs);
-#undef D11_VS
 #undef D11_FS
     if (FAILED(ID3D11Device_CreateInputLayout(dev, elems, 4, dxbc_hw_vs,
                     sizeof(dxbc_hw_vs), &d11_layout)))
@@ -498,7 +493,10 @@ static qboolean d11_resources_create(void)
     rd.CullMode        = D3D11_CULL_NONE;
     rd.DepthClipEnable = TRUE;
     rd.ScissorEnable   = TRUE;
-    if (FAILED(ID3D11Device_CreateRasterizerState(dev, &rd, &d11_raster)))
+    if (FAILED(ID3D11Device_CreateRasterizerState(dev, &rd, &d11_raster[0])))
+        return false;
+    rd.CullMode        = D3D11_CULL_BACK;
+    if (FAILED(ID3D11Device_CreateRasterizerState(dev, &rd, &d11_raster[1])))
         return false;
 
     memset(&sd, 0, sizeof(sd));

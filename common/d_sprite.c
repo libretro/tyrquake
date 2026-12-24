@@ -413,9 +413,6 @@ D_DrawSprite(void)
          255);
       return;
    }
-   if (g_rhi_hw_raster)
-      return;
-
    /* find the top and bottom vertices, and make sure there's at least one scan to */
    /* draw */
    ymin = FLT_MAX;

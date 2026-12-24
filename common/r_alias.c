@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cvar.h"
 #include "model.h"
 #include "quakedef.h"
+#include "hw_entity.h"
 #include "r_local.h"
 #include "rhi.h"
 #include "r_subdiv.h"
@@ -101,10 +102,8 @@ float r_avertexnormals[NUMVERTEXNORMALS][3] = {
 #include "anorms.h"
 };
 
-void hw_render_alias_entity(const entity_t *e, const float *forward,
-                            const float *right, const float *up,
-                            const float *origin, int fixed_to_view);
-
+static void R_AliasAxes(const entity_t *e);
+static void R_AliasDrawModelHW(entity_t *e, const alight_t *plighting);
 static void R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr,
 				  int trivial_accept);
 static void R_AliasTransformVector(const vec3_t in, vec3_t out);
@@ -253,6 +252,41 @@ R_ModelLoader(void)
 
 /*
 ================
+R_AliasInView
+
+For a hardware rasteriser, which clips by itself: is any of the sphere
+around this frame of the model in the view?
+================
+*/
+static qboolean
+R_AliasInView(const entity_t *e, const aliashdr_t *pahdr)
+{
+   const maliasframedesc_t *frame =
+      &pahdr->frames[e->frame >= 0 && e->frame < pahdr->numframes ? e->frame : 0];
+   vec3_t mid, half, centre;
+   float radius;
+   int i;
+
+   R_AliasAxes(e);
+   for (i = 0; i < 3; i++)
+   {
+      const float lo = frame->bboxmin.v[i], hi = frame->bboxmax.v[i];
+      mid[i]  = (lo + hi) * 0.5f * pahdr->scale[i] + pahdr->scale_origin[i];
+      half[i] = (hi - lo) * 0.5f * pahdr->scale[i];
+   }
+   radius = Length(half);
+   for (i = 0; i < 3; i++)
+      centre[i] = r_entorigin[i] + alias_forward[i] * mid[0]
+                - alias_right[i] * mid[1] + alias_up[i] * mid[2];
+   for (i = 0; i < 4; i++)
+      if (DotProduct(centre, view_clipplanes[i].plane.normal)
+            - view_clipplanes[i].plane.dist < -radius)
+         return false;
+   return true;
+}
+
+/*
+================
 R_AliasCheckBBox
 ================
 */
@@ -275,6 +309,8 @@ qboolean R_AliasCheckBBox(entity_t *e)
    pahdr = (aliashdr_t*)Mod_Extradata(pmodel);
    if (!pahdr)
       return false;
+   if (g_rhi_hw_raster)
+      return R_AliasInView(e, pahdr);
 
    R_AliasSetUpTransform(e, pahdr, 0);
 
@@ -535,21 +571,16 @@ R_AliasPreparePoints(aliashdr_t *pahdr, finalvert_t *pfinalverts,
 
 /*
 ================
-R_AliasSetUpTransform
+R_AliasAxes
+
+Which way the model faces, into alias_forward, alias_right and alias_up
 ================
 */
 static void
-R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr, int trivial_accept)
+R_AliasAxes(const entity_t *e)
 {
     int i;
-    float rotationmatrix[3][4], t2matrix[3][4];
-    static float tmatrix[3][4];
-    static float viewmatrix[3][4];
     vec3_t angles;
-
-/* TODO: should really be stored with the entity instead of being reconstructed */
-/* TODO: should use a look-up table */
-/* TODO: could cache lazily, stored in the entity */
 
     if (r_lerpmove.value && e->previousanglestime > 0.0f) {
 	/* Countdown semantics: previousanglestime is the duration of
@@ -580,6 +611,26 @@ R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr, int trivial_accept)
 	angles[YAW] = e->angles[YAW];
     }
     AngleVectors(angles, alias_forward, alias_right, alias_up);
+}
+
+/*
+================
+R_AliasSetUpTransform
+================
+*/
+static void
+R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr, int trivial_accept)
+{
+    int i;
+    float rotationmatrix[3][4], t2matrix[3][4];
+    static float tmatrix[3][4];
+    static float viewmatrix[3][4];
+
+/* TODO: should really be stored with the entity instead of being reconstructed */
+/* TODO: should use a look-up table */
+/* TODO: could cache lazily, stored in the entity */
+
+    R_AliasAxes(e);
 
     tmatrix[0][0] = pahdr->scale[0];
     tmatrix[1][1] = pahdr->scale[1];
@@ -1098,24 +1149,20 @@ R_AliasSetupLighting(alight_t *plighting, const vec3_t entity_origin)
 }
 
 static trivertx_t *
-R_AliasBlendPoseVerts(const entity_t *e, aliashdr_t *hdr, float blend)
+R_AliasBlendPoseVerts(const aliashdr_t *hdr, const trivertx_t *pv1,
+		      const trivertx_t *pv2, float blend)
 {
     /* Sized to MAXALIASVERTS_RUNTIME to cover meshes that have been
      * grown by r_polysubdiv at load time.  At the default (no
      * subdivision) only the first numverts entries are touched. */
     static trivertx_t blendverts[MAXALIASVERTS_RUNTIME];
-    trivertx_t *poseverts, *pv1, *pv2, *light;
+    trivertx_t *poseverts = blendverts;
+    const trivertx_t *light = (blend < 0.5f) ? pv1 : pv2;
     int i, blend0, blend1;
 
 #define SHIFT 22
     blend1 = blend * (1 << SHIFT);
     blend0 = (1 << SHIFT) - blend1;
-
-    poseverts = (trivertx_t *)((byte *)hdr + hdr->posedata);
-    pv1 = poseverts + e->previouspose * hdr->numverts;
-    pv2 = poseverts + e->currentpose * hdr->numverts;
-    light = (blend < 0.5f) ? pv1 : pv2;
-    poseverts = blendverts;
 
     for (i = 0; i < hdr->numverts; i++, poseverts++, pv1++, pv2++, light++) {
 	poseverts->v[0] = (pv1->v[0] * blend0 + pv2->v[0] * blend1) >> SHIFT;
@@ -1130,14 +1177,17 @@ R_AliasBlendPoseVerts(const entity_t *e, aliashdr_t *hdr, float blend)
 
 /*
 =================
-R_AliasSetupFrame
+R_AliasPoses
 
-set r_apverts
+The two poses the model stands between, and how far it is from the first
+to the second
 =================
 */
-void
-R_AliasSetupFrame(entity_t *e, aliashdr_t *pahdr)
+static float
+R_AliasPoses(entity_t *e, aliashdr_t *pahdr, const trivertx_t *poses[2])
 {
+   const trivertx_t *posedata =
+      (const trivertx_t *)((byte *)pahdr + pahdr->posedata);
    int pose, numposes;
    float *intervals = NULL;
    int frame = e->frame;
@@ -1227,13 +1277,32 @@ R_AliasSetupFrame(entity_t *e, aliashdr_t *pahdr)
          delta = e->previousframetime;
       }
       blend = qclamp(time / delta, 0.0f, 1.0f);
-      r_apverts = R_AliasBlendPoseVerts(e, pahdr, blend);
-
-      return;
+      poses[0] = posedata + e->previouspose * pahdr->numverts;
+      poses[1] = posedata + e->currentpose * pahdr->numverts;
+      return blend;
    }
 nolerp:
-   r_apverts = (trivertx_t *)((byte *)pahdr + pahdr->posedata);
-   r_apverts += pose * pahdr->numverts;
+   poses[0] = poses[1] = posedata + pose * pahdr->numverts;
+   return 0.0f;
+}
+
+/*
+=================
+R_AliasSetupFrame
+
+set r_apverts
+=================
+*/
+void
+R_AliasSetupFrame(entity_t *e, aliashdr_t *pahdr)
+{
+   const trivertx_t *poses[2];
+   float blend = R_AliasPoses(e, pahdr, poses);
+
+   if (poses[0] == poses[1])
+      r_apverts = (trivertx_t *)poses[0];
+   else
+      r_apverts = R_AliasBlendPoseVerts(pahdr, poses[0], poses[1], blend);
 }
 
 
@@ -1263,6 +1332,12 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    r_amodels_drawn++;
 
+   if (g_rhi_hw_raster)
+   {
+      R_AliasDrawModelHW(e, plighting);
+      return;
+   }
+
    /* cache align */
    pfinalverts = (finalvert_t *)
 			(((uintptr_t)&finalverts[0] + CACHE_SIZE - 1) & ~(uintptr_t)(CACHE_SIZE - 1));
@@ -1274,9 +1349,6 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
-   if (g_rhi_hw_raster)
-      hw_render_alias_entity(e, alias_forward, alias_right, alias_up,
-                             r_entorigin, e == &cl.viewent);
    R_AliasSetupLighting(plighting, e->origin);
    R_AliasSetupFrame(e, pahdr);
 
@@ -1365,9 +1437,31 @@ static const float R_SHADOW_LIGHT_X = 0.249136f;
 static const float R_SHADOW_LIGHT_Y = 0.498273f;
 static const float R_SHADOW_LIGHT_Z = -0.830455f;
 
-void hw_render_shadow(const float *screen, const float *inv_z,
-                      const byte *clipped, const mtriangle_t *tris,
-                      int num_tris, int num_verts);
+/* The height of the floor under an entity, a little over it.  False where
+ * there is none near enough for a shadow. */
+static qboolean
+R_AliasShadowFloor(const entity_t *e, float *floor_z)
+{
+    vec3_t  end;
+    trace_t trace;
+
+    if (!cl.worldmodel)
+	return false;
+    /* Trace 512 units straight down from origin to find a floor. */
+    VectorCopy(e->origin, end);
+    end[2] -= R_SHADOW_MAX_FLOOR_DIST;
+    memset(&trace, 0, sizeof(trace));
+    trace.fraction = 1.0f;
+    trace.allsolid = true;
+    VectorCopy(end, trace.endpos);
+    SV_RecursiveHullCheck(&cl.worldmodel->hulls[0],
+                          cl.worldmodel->hulls[0].firstclipnode,
+                          0, 1, (float *)e->origin, end, &trace);
+    if (trace.fraction == 1.0f)
+	return false;
+    *floor_z = trace.endpos[2] + R_SHADOW_FLOOR_BIAS;
+    return true;
+}
 
 void R_AliasDrawShadow(entity_t *e)
 {
@@ -1375,8 +1469,6 @@ void R_AliasDrawShadow(entity_t *e)
     sw_aliashdr_t *swhdr;
     mtriangle_t *ptri;
     trivertx_t  *pverts;
-    vec3_t       end;
-    trace_t      trace;
     float        floor_z;
     float        yaw_rad, yc, ys;
     int          i;
@@ -1393,22 +1485,8 @@ void R_AliasDrawShadow(entity_t *e)
 	return;
     if (e == &cl.viewent)
 	return;
-    if (!cl.worldmodel)
-	return;
-
-    /* Trace 512 units straight down from origin to find a floor. */
-    VectorCopy(e->origin, end);
-    end[2] -= R_SHADOW_MAX_FLOOR_DIST;
-    memset(&trace, 0, sizeof(trace));
-    trace.fraction = 1.0f;
-    trace.allsolid = true;
-    VectorCopy(end, trace.endpos);
-    SV_RecursiveHullCheck(&cl.worldmodel->hulls[0],
-                          cl.worldmodel->hulls[0].firstclipnode,
-                          0, 1, e->origin, end, &trace);
-    if (trace.fraction == 1.0f)
+    if (!R_AliasShadowFloor(e, &floor_z))
 	return;             /* no floor within trace range */
-    floor_z = trace.endpos[2] + R_SHADOW_FLOOR_BIAS;
 
     pahdr = (aliashdr_t *)Mod_Extradata(e->model);
     if (!pahdr)
@@ -1752,11 +1830,6 @@ void R_AliasDrawShadow(entity_t *e)
     }
 
     /* Walk triangles, rasterize each as a flat black fill. */
-    if (g_rhi_hw_raster) {
-	hw_render_shadow(&shadow_screen[0][0], shadow_depth, shadow_clipped,
-			 ptri, pahdr->numtris, pahdr->numverts);
-	return;
-    }
     for (i = 0; i < pahdr->numtris; i++, ptri++) {
 	int a = ptri->vertindex[0];
 	int b = ptri->vertindex[1];
@@ -1790,4 +1863,47 @@ void R_AliasDrawShadow(entity_t *e)
 	D_DrawShadowTriangle(shadow_screen[a], shadow_screen[b], shadow_screen[c],
 	                     shadow_depth[a], shadow_depth[b], shadow_depth[c]);
     }
+}
+
+/*
+================
+R_AliasDrawModelHW
+
+The model for a hardware rasteriser, with its shadow
+================
+*/
+static void
+R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
+{
+    vec3_t shadow_dir;
+    alight_t light = *plighting;
+    hw_alias_t a;
+
+    a.model = e->model;
+    a.hdr   = (aliashdr_t *)Mod_Extradata(e->model);
+    if (!a.hdr || !e->colormap)
+	return;
+    R_AliasSetupSkin(e, a.hdr);
+    R_AliasAxes(e);
+    R_AliasSetupLighting(&light, e->origin);
+    a.blend      = R_AliasPoses(e, a.hdr, a.pose);
+    a.forward    = alias_forward;
+    a.right      = alias_right;
+    a.up         = alias_up;
+    a.origin     = r_entorigin;
+    a.plightvec  = r_plightvec;
+    a.ambient    = r_ambientlight;
+    a.shade      = r_shadelight;
+    a.skin       = (const byte *)r_affinetridesc.pskin;
+    a.colormap   = e->colormap;
+    a.motion_id  = e->motion_id;
+    a.viewmodel  = e == &cl.viewent;
+    a.floor_z    = 0.0f;
+    shadow_dir[0] = R_SHADOW_LIGHT_X;
+    shadow_dir[1] = R_SHADOW_LIGHT_Y;
+    shadow_dir[2] = R_SHADOW_LIGHT_Z;
+    a.shadow_dir = shadow_dir;
+    a.shadow     = r_shadows.value != 0.0f && !a.viewmodel
+		 && R_AliasShadowFloor(e, &a.floor_z);
+    hw_render_alias(&a);
 }

@@ -61,15 +61,6 @@ static const char d9_source[] =
     "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
     "   return o;\n"
     "}\n"
-    "VOUT vs_screen(VIN i)\n"
-    "{\n"
-    "   VOUT o;\n"
-    "   o.uv    = float4(i.st, 0.5, 0.5);\n"
-    "   o.color = i.color * tint;\n"
-    "   o.wpos  = float4(i.pos, 1.0);\n"
-    "   o.pos   = float4(i.pos.xy * m0.xy + m1.xy + halfpixel.xy, i.pos.z, 1.0) * i.lm.x;\n"
-    "   return o;\n"
-    "}\n"
     "float3 hw_tone(float3 c)\n"
     "{\n"
     "   c = (c + tone.z - 0.5) * tone.y + 0.5;\n"
@@ -134,7 +125,7 @@ static const struct retro_hw_render_interface_d3d9 *d9_if;
 static IDirect3DDevice9 *d9_dev;
 static unsigned          d9_generation, d9_counter;
 
-static IDirect3DVertexShader9      *d9_vs[HW_VS_COUNT];
+static IDirect3DVertexShader9      *d9_vs;
 static IDirect3DPixelShader9       *d9_fs[HW_FS_COUNT];
 static IDirect3DVertexDeclaration9 *d9_decl;
 static IDirect3DVertexBuffer9      *d9_stream_vb, *d9_vbs[D9_MAX_VBS];
@@ -393,6 +384,7 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
     IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     IDirect3DDevice9_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xf);
     IDirect3DDevice9_SetVertexDeclaration(dev, d9_decl);
+    IDirect3DDevice9_SetVertexShader(dev, d9_vs);
     IDirect3DDevice9_SetIndices(dev, d9_stream_ib);
     /* A pixel's centre is half a pixel off where the other APIs have it. */
     half[0] = -1.0f / (float)d9_w;
@@ -413,7 +405,7 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             continue;
         if (d->pipe != cur_pipe)
         {
-            IDirect3DDevice9_SetVertexShader(dev, d9_vs[pd->vs]);
+            IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, pd->cull ? D3DCULL_CCW : D3DCULL_NONE);
             IDirect3DDevice9_SetPixelShader(dev, d9_fs[pd->fs]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, pd->blend ? TRUE : FALSE);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, pd->depth_test ? D3DZB_TRUE : D3DZB_FALSE);
@@ -476,8 +468,7 @@ static void d9_resources_destroy(void)
     for (i = 0; i < D9_MAX_VBS; i++)
         D9_RELEASE(d9_vbs[i]);
     d9_targets_destroy();
-    for (i = 0; i < HW_VS_COUNT; i++)
-        D9_RELEASE(d9_vs[i]);
+    D9_RELEASE(d9_vs);
     for (i = 0; i < HW_FS_COUNT; i++)
         D9_RELEASE(d9_fs[i]);
     D9_RELEASE(d9_decl);
@@ -515,7 +506,6 @@ static qboolean d9_resources_create(void)
         { 0, 28, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,    0 },
         D3DDECL_END()
     };
-    static const char *const vs_entry[HW_VS_COUNT] = { "vs_world", "vs_screen" };
     static const char *const fs_entry[HW_FS_COUNT] = { "ps_lit", "ps_turb", "ps_sky", "ps_flat" };
     IDirect3DDevice9 *dev = d9_dev;
     unsigned i, mask;
@@ -526,13 +516,12 @@ static qboolean d9_resources_create(void)
             log_cb(RETRO_LOG_ERROR, "hw-d3d9: the frontend has no shader compiler\n");
         return false;
     }
-    for (i = 0; i < HW_VS_COUNT; i++)
     {
-        d9_blob *b = d9_compile(vs_entry[i], "vs_2_0");
+        d9_blob *b = d9_compile("vs_world", "vs_2_0");
         HRESULT hr;
         if (!b)
             return false;
-        hr = IDirect3DDevice9_CreateVertexShader(dev, (const DWORD *)b->vtbl->GetBufferPointer(b), &d9_vs[i]);
+        hr = IDirect3DDevice9_CreateVertexShader(dev, (const DWORD *)b->vtbl->GetBufferPointer(b), &d9_vs);
         b->vtbl->Release(b);
         if (FAILED(hr))
             return false;

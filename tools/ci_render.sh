@@ -449,6 +449,12 @@ ${CC:-cc} -O2 -o "${OUT}/snd_kernel_test" tools/snd_kernel_test.c -Icommon -lm \
 ${CC:-cc} -O2 -DSND_KERNEL_NO_SIMD -o "${OUT}/snd_kernel_plain" \
     tools/snd_kernel_test.c -Icommon -lm \
     && kernel_test "mixer loops, plain" "${OUT}/snd_kernel_plain"
+# What writes the vertices of models and particles.
+HWK="tools/hw_kernel_test.c -Icommon -Ilibretro-common/include -DNQ_HACK -DINLINE=inline -lm"
+${CC:-cc} -O2 -o "${OUT}/hw_kernel_test" ${HWK} \
+    && kernel_test "entity vertices, vector" "${OUT}/hw_kernel_test"
+${CC:-cc} -O2 -DHW_KERNEL_NO_SIMD -o "${OUT}/hw_kernel_plain" ${HWK} \
+    && kernel_test "entity vertices, plain" "${OUT}/hw_kernel_plain"
 # The same for music that is started, paused, resumed, turned down,
 # stopped and started again: a test tone, made here.
 WAITS=$(i=0; while [ $i -lt 37 ]; do printf 'wait\\n'; i=$((i+1)); done)
@@ -471,12 +477,16 @@ if command -v aarch64-linux-gnu-gcc > /dev/null 2>&1 \
     aarch64-linux-gnu-gcc -O2 -static -o "${OUT}/snd_kernel_a64" \
         tools/snd_kernel_test.c -Icommon -lm \
         && kernel_test "mixer loops, AArch64 NEON" qemu-aarch64-static "${OUT}/snd_kernel_a64"
+    aarch64-linux-gnu-gcc -O2 -static -o "${OUT}/hw_kernel_a64" ${HWK} \
+        && kernel_test "entity vertices, AArch64 NEON" qemu-aarch64-static "${OUT}/hw_kernel_a64"
 fi
 if command -v arm-linux-gnueabihf-gcc > /dev/null 2>&1 \
    && command -v qemu-arm-static > /dev/null 2>&1; then
     arm-linux-gnueabihf-gcc -O2 -static -mfpu=neon -o "${OUT}/snd_kernel_a32" \
         tools/snd_kernel_test.c -Icommon -lm \
         && kernel_test "mixer loops, ARMv7 NEON" qemu-arm-static "${OUT}/snd_kernel_a32"
+    arm-linux-gnueabihf-gcc -O2 -static -mfpu=neon -o "${OUT}/hw_kernel_a32" ${HWK} \
+        && kernel_test "entity vertices, ARMv7 NEON" qemu-arm-static "${OUT}/hw_kernel_a32"
 fi
 
 # "connect" to a host nobody answers at must come back within the frame:

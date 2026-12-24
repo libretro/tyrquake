@@ -1109,7 +1109,7 @@ R_DrawEntitiesOnList(void)
 		 * touches the floor -- which would also cause the shadow to
 		 * draw OVER those low model verts.  Before-the-model side-steps
 		 * the issue. */
-		if (r_shadows.value != 0.0f)
+		if (r_shadows.value != 0.0f && !g_rhi_hw_raster)
 		    R_AliasDrawShadow(e);
 
 		R_AliasDrawModel(e, &lighting);

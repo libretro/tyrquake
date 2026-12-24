@@ -53,6 +53,9 @@ typedef ptrdiff_t     GLsizeiptr;
 #define GL_GREATER 0x0204
 #define GL_SRC_ALPHA 0x0302
 #define GL_ONE_MINUS_SRC_ALPHA 0x0303
+#define GL_BACK 0x0405
+#define GL_CW 0x0900
+#define GL_CCW 0x0901
 #define GL_CULL_FACE 0x0B44
 #define GL_DEPTH_TEST 0x0B71
 #define GL_ALPHA_TEST 0x0BC0
@@ -115,6 +118,8 @@ typedef ptrdiff_t     GLsizeiptr;
     X(void, Enable, (GLenum)) \
     X(void, Disable, (GLenum)) \
     X(void, DepthFunc, (GLenum)) \
+    X(void, CullFace, (GLenum)) \
+    X(void, FrontFace, (GLenum)) \
     X(void, DepthMask, (GLboolean)) \
     X(void, ColorMask, (GLboolean, GLboolean, GLboolean, GLboolean)) \
     X(void, BlendFunc, (GLenum, GLenum)) \
@@ -215,7 +220,7 @@ static qboolean  gl_core, gl_have_vbo, gl_have_combine, gl_have_multitex;
 static gl_tex_t  gl_tex[HW_MAX_TEXTURES];
 static gl_vb_t   gl_vbs[GL_MAX_VBS];
 static GLuint    gl_stream_vb, gl_stream_ib, gl_vao;
-static GLuint    gl_arb_vp[HW_VS_COUNT], gl_arb_fp[HW_FS_COUNT];
+static GLuint    gl_arb_vp, gl_arb_fp[HW_FS_COUNT];
 static gl_glsl_t gl_glsl[HW_PIPE_COUNT];
 static int       gl_w, gl_h;
 static qboolean  gl_in_frame;
@@ -230,7 +235,7 @@ static hw_consts_t *gl_consts;
 
 /* ARB assembly.  program.local[0..3] is the matrix by columns, then
  * eye_time, params, tone and colour, as in the uniform block. */
-static const char arb_vp_world[] =
+static const char arb_vp[] =
     "!!ARBvp1.0\n"
     "ATTRIB pos = vertex.attrib[0];\n"
     "PARAM c0 = program.local[0];\nPARAM c1 = program.local[1];\n"
@@ -241,23 +246,6 @@ static const char arb_vp_world[] =
     "ADD result.position, r, c3;\n"
     "MOV result.texcoord[0], vertex.attrib[1].xyxy;\n"
     "MOV result.texcoord[0].zw, vertex.attrib[2].xyxy;\n"
-    "MUL result.texcoord[1], vertex.attrib[3], tint;\n"
-    "MOV result.texcoord[2], pos;\n"
-    "END\n";
-
-static const char arb_vp_screen[] =
-    "!!ARBvp1.0\n"
-    "ATTRIB pos = vertex.attrib[0];\n"
-    "PARAM c0 = program.local[0];\nPARAM c1 = program.local[1];\n"
-    "PARAM tint = program.local[7];\n"
-    "PARAM half = { 0.5, 0.5, 0.5, 0.5 };\n"
-    "TEMP r;\n"
-    "MAD r.xy, pos, c0, c1;\n"
-    "MAD r.z, pos.z, 2.0, -1.0;\n"
-    "MOV r.w, 1.0;\n"
-    "MUL result.position, r, vertex.attrib[2].x;\n"
-    "MOV result.texcoord[0], half;\n"
-    "MOV result.texcoord[0].xy, vertex.attrib[1];\n"
     "MUL result.texcoord[1], vertex.attrib[3], tint;\n"
     "MOV result.texcoord[2], pos;\n"
     "END\n";
@@ -337,20 +325,12 @@ static const char glsl_uniforms[] =
     "uniform mat4 u_mvp;\nuniform vec4 u_eye_time;\nuniform vec4 u_params;\n"
     "uniform vec4 u_tone;\nuniform vec4 u_color;\n";
 
-static const char glsl_vs_world[] =
+static const char glsl_vs[] =
     "IN vec3 a_pos;\nIN vec2 a_st;\nIN vec2 a_lm;\nIN vec4 a_color;\n"
     "OUT vec4 v_uv;\nOUT vec4 v_color;\nOUT vec4 v_pos;\n"
     "void main() {\n"
     "   v_uv = vec4(a_st, a_lm);\n   v_color = a_color * u_color;\n"
     "   v_pos = vec4(a_pos, 1.0);\n   gl_Position = u_mvp * vec4(a_pos, 1.0);\n}\n";
-
-static const char glsl_vs_screen[] =
-    "IN vec3 a_pos;\nIN vec2 a_st;\nIN vec2 a_lm;\nIN vec4 a_color;\n"
-    "OUT vec4 v_uv;\nOUT vec4 v_color;\nOUT vec4 v_pos;\n"
-    "void main() {\n"
-    "   v_uv = vec4(a_st, 0.5, 0.5);\n   v_color = a_color * u_color;\n"
-    "   v_pos = vec4(a_pos, 1.0);\n"
-    "   gl_Position = vec4(a_pos.xy * u_mvp[0].xy + u_mvp[1].xy, a_pos.z * 2.0 - 1.0, 1.0) * a_lm.x;\n}\n";
 
 static const char glsl_fs_common[] =
     "uniform sampler2D tex0;\nuniform sampler2D tex1;\n"
@@ -412,21 +392,18 @@ static GLuint gl_compile(GLenum type, const char *head, const char *a, const cha
 
 static qboolean gl_glsl_create(void)
 {
-    const char *vs_src[HW_VS_COUNT], *fs_src[HW_FS_COUNT];
+    const char *fs_src[HW_FS_COUNT];
     const char *vh = gl_core ? glsl_vs_head_330 : glsl_vs_head_110;
     const char *fh = gl_core ? glsl_fs_head_330 : glsl_fs_head_110;
-    GLuint vs[HW_VS_COUNT], fs[HW_FS_COUNT];
+    GLuint vs, fs[HW_FS_COUNT];
     int i;
 
-    vs_src[HW_VS_WORLD]  = glsl_vs_world;
-    vs_src[HW_VS_SCREEN] = glsl_vs_screen;
     fs_src[HW_FS_LIT]    = glsl_fs_lit;
     fs_src[HW_FS_TURB]   = glsl_fs_turb;
     fs_src[HW_FS_SKY]    = glsl_fs_sky;
     fs_src[HW_FS_FLAT]   = glsl_fs_flat;
-    for (i = 0; i < HW_VS_COUNT; i++)
-        if (!(vs[i] = gl_compile(GL_VERTEX_SHADER, vh, vs_src[i], "")))
-            return false;
+    if (!(vs = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, "")))
+        return false;
     for (i = 0; i < HW_FS_COUNT; i++)
         if (!(fs[i] = gl_compile(GL_FRAGMENT_SHADER, fh, glsl_fs_common, fs_src[i])))
             return false;
@@ -435,7 +412,7 @@ static qboolean gl_glsl_create(void)
         gl_glsl_t *g = &gl_glsl[i];
         GLint ok = 0;
         g->prog = gl.CreateProgram();
-        gl.AttachShader(g->prog, vs[hw_pipe_desc[i].vs]);
+        gl.AttachShader(g->prog, vs);
         gl.AttachShader(g->prog, fs[hw_pipe_desc[i].fs]);
         gl.BindAttribLocation(g->prog, 0, "a_pos");
         gl.BindAttribLocation(g->prog, 1, "a_st");
@@ -455,8 +432,7 @@ static qboolean gl_glsl_create(void)
         gl.Uniform1i(gl.GetUniformLocation(g->prog, "tex1"), 1);
     }
     gl.UseProgram(0);
-    for (i = 0; i < HW_VS_COUNT; i++)
-        gl.DeleteShader(vs[i]);
+    gl.DeleteShader(vs);
     for (i = 0; i < HW_FS_COUNT; i++)
         gl.DeleteShader(fs[i]);
     return true;
@@ -481,8 +457,7 @@ static qboolean gl_arb_load(GLenum target, GLuint *id, const char *text)
 static qboolean gl_arb_create(void)
 {
     qboolean ok =
-           gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp[HW_VS_WORLD], arb_vp_world)
-        && gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp[HW_VS_SCREEN], arb_vp_screen)
+           gl_arb_load(GL_VERTEX_PROGRAM_ARB, &gl_arb_vp, arb_vp)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIT], arb_fp_lit)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_TURB], arb_fp_turb)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_SKY], arb_fp_sky)
@@ -662,9 +637,8 @@ static void gl_set_consts(const hw_consts_t *in, int pipe)
     hw_consts_t c = *in;
     int i;
 
-    if (hw_pipe_desc[pipe].vs == HW_VS_WORLD)
-        for (i = 0; i < 4; i++)
-            c.mvp[i * 4 + 2] = 2.0f * c.mvp[i * 4 + 2] - c.mvp[i * 4 + 3];
+    for (i = 0; i < 4; i++)
+        c.mvp[i * 4 + 2] = 2.0f * c.mvp[i * 4 + 2] - c.mvp[i * 4 + 3];
 
     if (gl_mode == GLM_GLSL)
     {
@@ -686,24 +660,8 @@ static void gl_set_consts(const hw_consts_t *in, int pipe)
     }
     else
     {
-        float m[16];
-        if (hw_pipe_desc[pipe].vs == HW_VS_SCREEN)
-        {
-            /* Projected vertices: scale and offset, depth to -1..1.
-             * Texturing is affine, as in the software renderer. */
-            memset(m, 0, sizeof(m));
-            m[0]  = c.mvp[0];
-            m[5]  = c.mvp[1];
-            m[10] = 2.0f;
-            m[12] = c.mvp[4];
-            m[13] = c.mvp[5];
-            m[14] = -1.0f;
-            m[15] = 1.0f;
-        }
-        else
-            memcpy(m, c.mvp, sizeof(m));
         gl.MatrixMode(GL_PROJECTION);
-        gl.LoadMatrixf(m);
+        gl.LoadMatrixf(c.mvp);
         gl.MatrixMode(GL_TEXTURE);
         gl.LoadIdentity();
         if (hw_pipe_desc[pipe].fs == HW_FS_SKY)
@@ -727,12 +685,16 @@ static void gl_set_pipe(int pipe)
         gl.Enable(GL_BLEND);
     else
         gl.Disable(GL_BLEND);
+    if (p->cull)
+        gl.Enable(GL_CULL_FACE);
+    else
+        gl.Disable(GL_CULL_FACE);
 
     if (gl_mode == GLM_GLSL)
         gl.UseProgram(gl_glsl[pipe].prog);
     else if (gl_mode == GLM_ARB2)
     {
-        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp[p->vs]);
+        gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, gl_arb_vp);
         gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, gl_arb_fp[p->fs]);
     }
     else
@@ -740,7 +702,7 @@ static void gl_set_pipe(int pipe)
         /* Unit 1 is the lightmap, on lit world surfaces only. */
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
-                     || pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW);
+                     || pipe == HW_PIPE_2D);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -777,7 +739,7 @@ static void gl_set_pipe(int pipe)
             if (gl_have_combine)
                 gl.TexEnvi(GL_TEXTURE_ENV, GL_RGB_SCALE, 1);
             gl.TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE,
-                       (vcolor || pipe == HW_PIPE_TURB_BLEND) ? GL_MODULATE : GL_REPLACE);
+                       (vcolor || p->blend) ? GL_MODULATE : GL_REPLACE);
         }
         gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D ? 0.004f : 0.25f);
     }
@@ -807,6 +769,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
     gl.ClearColor(0.0f, 0.0f, 0.0f, 1.0f);
     gl.Clear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
     gl.Enable(GL_SCISSOR_TEST);
+    gl.FrontFace(GL_CW);
+    gl.CullFace(GL_BACK);
     gl.DepthFunc(GL_LEQUAL);
     gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
@@ -920,6 +884,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
     }
 
     /* Leave the context as a frontend expects to find it. */
+    gl.Disable(GL_CULL_FACE);
+    gl.FrontFace(GL_CCW);
     if (gl_mode == GLM_FIXED)
     {
         gl.DisableClientState(GL_VERTEX_ARRAY);
@@ -1036,12 +1002,12 @@ static void gl_resources_destroy(void)
                 gl.DeleteProgram(gl_glsl[i].prog);
     if (gl_mode == GLM_ARB2 && gl.DeleteProgramsARB)
     {
-        gl.DeleteProgramsARB(HW_VS_COUNT, gl_arb_vp);
+        gl.DeleteProgramsARB(1, &gl_arb_vp);
         gl.DeleteProgramsARB(HW_FS_COUNT, gl_arb_fp);
     }
     gl_stream_vb = gl_stream_ib = gl_vao = 0;
     memset(gl_glsl, 0, sizeof(gl_glsl));
-    memset(gl_arb_vp, 0, sizeof(gl_arb_vp));
+    gl_arb_vp = 0;
     memset(gl_arb_fp, 0, sizeof(gl_arb_fp));
     free(gl_verts);
     free(gl_indices);
