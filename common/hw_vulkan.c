@@ -26,6 +26,8 @@
 #include "shaders/generated/spv/hw_model_vs.h"
 #include "shaders/generated/spv/hw_motion_model_vs.h"
 #include "shaders/generated/spv/hw_lit_fs.h"
+#include "shaders/generated/spv/hw_world_fs.h"
+#include "shaders/generated/spv/hw_light_fs.h"
 #include "shaders/generated/spv/hw_turb_fs.h"
 #include "shaders/generated/spv/hw_sky_fs.h"
 #include "shaders/generated/spv/hw_flat_fs.h"
@@ -1454,6 +1456,8 @@ static qboolean vk_resources_create(void)
     vk_fs[HW_FS_TURB]   = vk_module(spv_hw_turb_fs, spv_hw_turb_fs_size);
     vk_fs[HW_FS_SKY]    = vk_module(spv_hw_sky_fs, spv_hw_sky_fs_size);
     vk_fs[HW_FS_FLAT]   = vk_module(spv_hw_flat_fs, spv_hw_flat_fs_size);
+    vk_fs[HW_FS_WORLD]  = vk_module(spv_hw_world_fs, spv_hw_world_fs_size);
+    vk_fs[HW_FS_LIGHT]  = vk_module(spv_hw_light_fs, spv_hw_light_fs_size);
     vk_mv_vs            = vk_module(spv_hw_mv_vs, spv_hw_mv_vs_size);
     vk_mv_fs            = vk_module(spv_hw_mv_fs, spv_hw_mv_fs_size);
     for (i = 0; i < HW_PIPE_COUNT; i++)
@@ -1476,7 +1480,7 @@ static qboolean vk_resources_create(void)
         if (!vk_motion_pipe[i])
             return false;
     }
-    hw_gpu_poses = true;
+    hw_gpu_poses = hw_gpu_lights = true;
 
     /* A fixed ring: the frame being drawn, and the three before it that
      * the frontend may still be showing or holding for its video thread. */

@@ -210,7 +210,7 @@ typedef struct {
 
 typedef struct {
     GLuint prog;
-    GLint  u_mvp, u_eye_time, u_params, u_tone, u_color;
+    GLint  u_mvp, u_eye_time, u_params, u_tone, u_color, u_light;
 } gl_glsl_t;
 
 static struct retro_hw_render_callback gl_hw;
@@ -285,6 +285,49 @@ static const char arb_fp_lit[] =
     "TEX t, fragment.texcoord[0], texture[0], 2D;\n"
     "TEX l, fragment.texcoord[0].zwzw, texture[1], 2D;\n"
     "MUL l, l, fragment.texcoord[1];\nMUL l, l, 4.0;\n"
+    "SUB c.a, t.a, 0.25;\nKIL c.a;\n"
+    "SUB c.a, t.a, 0.75;\nCMP l, c.a, 1.0, l;\n"
+    "MUL c.rgb, t, l;\n"
+    ARB_TONE
+    "MOV c.a, 1.0;\nMOV result.color, c;\n"
+    "END\n";
+
+static const char arb_fp_world[] =
+    "!!ARBfp1.0\n"
+    "PARAM tone = program.local[6];\n"
+    "TEMP t, l, c;\n"
+    "TEX t, fragment.texcoord[0], texture[0], 2D;\n"
+    "TEX l, fragment.texcoord[0].zwzw, texture[1], 2D;\n"
+    "MUL l, l, 2.0078431;\n"
+    "SUB c.a, t.a, 0.25;\nKIL c.a;\n"
+    "SUB c.a, t.a, 0.75;\nCMP l, c.a, 1.0, l;\n"
+    "MUL c.rgb, t, l;\n"
+    ARB_TONE
+    "MOV c.a, 1.0;\nMOV result.color, c;\n"
+    "END\n";
+
+static const char arb_fp_light[] =
+    "!!ARBfp1.0\n"
+    "PARAM radius = program.local[4];\nPARAM minlight = program.local[5];\n"
+    "PARAM tone = program.local[6];\n"
+    "PARAM pos[4] = { program.local[8..11] };\n"
+    "PARAM rgb[4] = { program.local[12..15] };\n"
+    "PARAM k = { 2.0078740, -1.0078740, 0.01, 1.0854 };\n"
+    "TEMP t, l, c, n, a, h, q, r;\n"
+    "TEX t, fragment.texcoord[0], texture[0], 2D;\n"
+    "TEX l, fragment.texcoord[0].zwzw, texture[1], 2D;\n"
+    "MAD n, fragment.texcoord[1], k.x, k.y;\n"
+    "SUB a, pos[0], fragment.texcoord[2];\nDP3 h.x, a, n;\nDP3 q.x, a, a;\n"
+    "SUB a, pos[1], fragment.texcoord[2];\nDP3 h.y, a, n;\nDP3 q.y, a, a;\n"
+    "SUB a, pos[2], fragment.texcoord[2];\nDP3 h.z, a, n;\nDP3 q.z, a, a;\n"
+    "SUB a, pos[3], fragment.texcoord[2];\nDP3 h.w, a, n;\nDP3 q.w, a, a;\n"
+    "MAD q, -h, h, q;\nMAX q, q, k.z;\n"
+    "RSQ r.x, q.x;\nRSQ r.y, q.y;\nRSQ r.z, q.z;\nRSQ r.w, q.w;\nMUL r, r, q;\n"
+    "ABS h, h;\nSUB h, radius, h;\nMAD h, -r, k.w, h;\n"
+    "SUB q, h, minlight;\nMAD_SAT q, q, 0.0625, 0.5;\n"
+    "MAX h, h, 0.0;\nMUL h, h, q;\n"
+    "MAD l, rgb[0], h.x, l;\nMAD l, rgb[1], h.y, l;\nMAD l, rgb[2], h.z, l;\n"
+    "MAD_SAT l, rgb[3], h.w, l;\nMUL l, l, 2.0078431;\n"
     "SUB c.a, t.a, 0.25;\nKIL c.a;\n"
     "SUB c.a, t.a, 0.75;\nCMP l, c.a, 1.0, l;\n"
     "MUL c.rgb, t, l;\n"
@@ -381,6 +424,31 @@ static const char glsl_fs_lit[] =
     "   if (t.a < 0.25) discard;\n   if (t.a < 0.75) l = vec3(1.0);\n"
     "   FRAG = vec4(hw_tone(t.rgb * l), 1.0);\n}\n";
 
+static const char glsl_fs_world[] =
+    "void main() {\n"
+    "   vec4 t = TEX(tex0, v_uv.xy);\n"
+    "   vec3 l = TEX(tex1, v_uv.zw).rgb * 2.0078431;\n"
+    "   if (t.a < 0.25) discard;\n   if (t.a < 0.75) l = vec3(1.0);\n"
+    "   FRAG = vec4(hw_tone(t.rgb * l), 1.0);\n}\n";
+
+static const char glsl_fs_light[] =
+    "uniform vec4 u_light[8];\n"
+    "void main() {\n"
+    "   vec4 t = TEX(tex0, v_uv.xy);\n"
+    "   vec3 l = TEX(tex1, v_uv.zw).rgb;\n"
+    "   vec3 n = v_color.rgb * 2.0078740 - 1.0078740;\n"
+    "   vec3 a = u_light[0].xyz - v_pos.xyz;\n   vec3 b = u_light[1].xyz - v_pos.xyz;\n"
+    "   vec3 c = u_light[2].xyz - v_pos.xyz;\n   vec3 d = u_light[3].xyz - v_pos.xyz;\n"
+    "   vec4 h = vec4(dot(a, n), dot(b, n), dot(c, n), dot(d, n));\n"
+    "   vec4 q = vec4(dot(a, a), dot(b, b), dot(c, c), dot(d, d));\n"
+    "   vec4 v = u_eye_time - abs(h) - sqrt(max(q - h * h, vec4(0.01))) * 1.0854;\n"
+    "   v = max(v, vec4(0.0)) * clamp((v - u_params) * 0.0625 + 0.5, 0.0, 1.0);\n"
+    "   l += u_light[4].rgb * v.x + u_light[5].rgb * v.y + u_light[6].rgb * v.z\n"
+    "      + u_light[7].rgb * v.w;\n"
+    "   l = min(l, vec3(1.0)) * 2.0078431;\n"
+    "   if (t.a < 0.25) discard;\n   if (t.a < 0.75) l = vec3(1.0);\n"
+    "   FRAG = vec4(hw_tone(t.rgb * l), 1.0);\n}\n";
+
 static const char glsl_fs_turb[] =
     "void main() {\n"
     "   vec2 st = v_uv.xy + 0.125 * sin(v_uv.yx * 3.14159265 + u_eye_time.w * 0.98174770);\n"
@@ -441,6 +509,8 @@ static qboolean gl_glsl_create(void)
     fs_src[HW_FS_TURB]   = glsl_fs_turb;
     fs_src[HW_FS_SKY]    = glsl_fs_sky;
     fs_src[HW_FS_FLAT]   = glsl_fs_flat;
+    fs_src[HW_FS_WORLD]  = glsl_fs_world;
+    fs_src[HW_FS_LIGHT]  = glsl_fs_light;
     if (   !(vs[0] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs, ""))
         || !(vs[1] = gl_compile(GL_VERTEX_SHADER, vh, glsl_vs_model, "")))
         return false;
@@ -466,6 +536,7 @@ static qboolean gl_glsl_create(void)
         g->u_params   = gl.GetUniformLocation(g->prog, "u_params");
         g->u_tone     = gl.GetUniformLocation(g->prog, "u_tone");
         g->u_color    = gl.GetUniformLocation(g->prog, "u_color");
+        g->u_light    = gl.GetUniformLocation(g->prog, "u_light");
         gl.UseProgram(g->prog);
         gl.Uniform1i(gl.GetUniformLocation(g->prog, "tex0"), 0);
         gl.Uniform1i(gl.GetUniformLocation(g->prog, "tex1"), 1);
@@ -502,7 +573,9 @@ static qboolean gl_arb_create(void)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIT], arb_fp_lit)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_TURB], arb_fp_turb)
         && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_SKY], arb_fp_sky)
-        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_FLAT], arb_fp_flat);
+        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_FLAT], arb_fp_flat)
+        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_WORLD], arb_fp_world)
+        && gl_arb_load(GL_FRAGMENT_PROGRAM_ARB, &gl_arb_fp[HW_FS_LIGHT], arb_fp_light);
     gl.BindProgramARB(GL_VERTEX_PROGRAM_ARB, 0);
     gl.BindProgramARB(GL_FRAGMENT_PROGRAM_ARB, 0);
     return ok;
@@ -703,6 +776,8 @@ static void gl_set_consts(const hw_consts_t *in, int pipe)
         gl.Uniform4fv(g->u_params, 1, c.params);
         gl.Uniform4fv(g->u_tone, 1, c.tone);
         gl.Uniform4fv(g->u_color, 1, c.color);
+        if (pipe == HW_PIPE_LIGHT)
+            gl.Uniform4fv(g->u_light, 2 * HW_DRAW_LIGHTS, &c.light_pos[0][0]);
     }
     else if (gl_mode == GLM_ARB2)
     {
@@ -712,6 +787,9 @@ static void gl_set_consts(const hw_consts_t *in, int pipe)
             gl.ProgramLocalParameter4fvARB(GL_VERTEX_PROGRAM_ARB, (GLuint)i, f + i * 4);
             gl.ProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, (GLuint)i, f + i * 4);
         }
+        if (pipe == HW_PIPE_LIGHT)
+            for (; i < 8 + 2 * HW_DRAW_LIGHTS; i++)
+                gl.ProgramLocalParameter4fvARB(GL_FRAGMENT_PROGRAM_ARB, (GLuint)i, f + i * 4);
     }
     else
     {
@@ -1182,7 +1260,7 @@ static void hwgl_context_reset(void)
             log_cb(RETRO_LOG_ERROR, "hw-gl: could not build the programs\n");
         return;
     }
-    hw_gpu_poses = (gl_mode != GLM_FIXED);
+    hw_gpu_poses = hw_gpu_lights = (gl_mode != GLM_FIXED);
     gl_generation = ++gl_counter;
     if (log_cb)
         log_cb(RETRO_LOG_INFO, "hw-gl: context up, OpenGL %d.%d, %s\n", major, minor,

@@ -26,6 +26,8 @@
 #include "shaders/generated/dxil/hw_model_vs.h"
 #include "shaders/generated/dxil/hw_motion_model_vs.h"
 #include "shaders/generated/dxil/hw_lit_fs.h"
+#include "shaders/generated/dxil/hw_world_fs.h"
+#include "shaders/generated/dxil/hw_light_fs.h"
 #include "shaders/generated/dxil/hw_turb_fs.h"
 #include "shaders/generated/dxil/hw_sky_fs.h"
 #include "shaders/generated/dxil/hw_flat_fs.h"
@@ -1044,6 +1046,8 @@ static qboolean d12_resources_create(void)
     fs[HW_FS_TURB]   = dxil_hw_turb_fs;   fs_len[HW_FS_TURB]   = sizeof(dxil_hw_turb_fs);
     fs[HW_FS_SKY]    = dxil_hw_sky_fs;    fs_len[HW_FS_SKY]    = sizeof(dxil_hw_sky_fs);
     fs[HW_FS_FLAT]   = dxil_hw_flat_fs;   fs_len[HW_FS_FLAT]   = sizeof(dxil_hw_flat_fs);
+    fs[HW_FS_WORLD]  = dxil_hw_world_fs;  fs_len[HW_FS_WORLD]  = sizeof(dxil_hw_world_fs);
+    fs[HW_FS_LIGHT]  = dxil_hw_light_fs;  fs_len[HW_FS_LIGHT]  = sizeof(dxil_hw_light_fs);
 
     d12_srv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     d12_sampler_size = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
@@ -1091,7 +1095,7 @@ static qboolean d12_resources_create(void)
             DXGI_FORMAT_R16G16_FLOAT, true, false);
     if (!d12_motion_pso[0] || !d12_motion_pso[1])
         return false;
-    hw_gpu_poses = true;
+    hw_gpu_poses = hw_gpu_lights = true;
 
     if (FAILED(ID3D12Device_CreateFence(d12_dev, 0, D3D12_FENCE_FLAG_NONE, &d12_iid_fence,
                     (void **)&d12_fence)))

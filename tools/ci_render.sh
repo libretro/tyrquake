@@ -11,8 +11,10 @@
 #   make CC="powerpc-linux-gnu-gcc -DMSB_FIRST -D__ppc__ -DHW_DOL -DHUNK_TEST_MB=8">
 # is run under qemu-ppc-static (BE_RUN to change that) and its picture
 # and sound compared with the core's.
-# CORE_CPUPOSES=<core built with CC="cc -DHW_POSE_MAX_BYTES=0", which
-# blends every model on the CPU> has its picture compared with the core's.
+# CORE_CPUPOSES=<core built with
+#   CC="cc -DHW_POSE_MAX_BYTES=0 -DHW_LIGHT_SETS=0", which blends every
+# model on the CPU and puts moving lights into the lightmaps> has its
+# picture compared with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300">
 # runs the link cable and save states over that one as well.
 #
@@ -85,7 +87,8 @@ run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
     --expect opengl
 
 # Models blended, lit and flattened by the GPU against the same done on
-# the CPU, in every kind of vertex shader there is a driver for.
+# the CPU, in every kind of shader there is a driver for; the second of
+# the frames has a grenade going off, whose light the GPU adds too.
 poses() {
     label="$1"; shift
     for c in "${CORE_CPUPOSES}" "${CORE}"; do
@@ -98,11 +101,13 @@ poses() {
             --out "${out}" "$@" > "${OUT}/log" 2>&1
     done
     for f in 00220 00300; do
-        if python3 tools/be_compare.py shade "${OUT}/poses_cpu_${f}.ppm" \
+        kind=shade
+        [ ${f} = 00220 ] || kind=light
+        if python3 tools/be_compare.py ${kind} "${OUT}/poses_cpu_${f}.ppm" \
                "${OUT}/poses_gpu_${f}.ppm" > "${OUT}/log" 2>&1; then
-            echo "ok    models on the GPU as on the CPU, ${label}, frame ${f}"
+            echo "ok    models and lights on the GPU as on the CPU, ${label}, frame ${f}"
         else
-            echo "FAIL  models on the GPU as on the CPU, ${label}, frame ${f}"
+            echo "FAIL  models and lights on the GPU as on the CPU, ${label}, frame ${f}"
             tail -n 3 "${OUT}/log"
             fail=1
         fi

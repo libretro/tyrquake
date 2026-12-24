@@ -40,13 +40,15 @@ extern retro_log_printf_t log_cb;
 extern retro_video_refresh_t video_cb;
 extern bool did_flip;
 extern cvar_t v_gamma, v_brightness, v_contrast;
+extern int    coloredlights;
 
 void R_RenderViewHW(void (*draw_world)(void));
-void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch);
+void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
+                       qboolean dlights);
 
 const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     /* fs          test write blend cull posed */
-    { HW_FS_LIT,   1,   1,    0,    0,   0 },   /* WORLD */
+    { HW_FS_WORLD, 1,   1,    0,    0,   0 },   /* WORLD */
     { HW_FS_TURB,  1,   1,    0,    0,   0 },   /* TURB */
     { HW_FS_TURB,  1,   0,    1,    0,   0 },   /* TURB_BLEND */
     { HW_FS_SKY,   1,   1,    0,    0,   0 },   /* SKY */
@@ -55,12 +57,13 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_FLAT,  0,   0,    1,    0,   0 },   /* 2D */
     { HW_FS_FLAT,  1,   0,    1,    0,   0 },   /* SHADOW */
     { HW_FS_LIT,   1,   1,    0,    1,   1 },   /* MODEL */
-    { HW_FS_FLAT,  1,   0,    1,    0,   1 }    /* MODEL_SHADOW */
+    { HW_FS_FLAT,  1,   0,    1,    0,   1 },   /* MODEL_SHADOW */
+    { HW_FS_LIGHT, 1,   1,    0,    0,   0 }    /* LIGHT */
 };
 
 hw_view_t hw_view;
 qboolean  hw_upscale_active;
-qboolean  hw_gpu_poses;
+qboolean  hw_gpu_poses, hw_gpu_lights;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
@@ -246,7 +249,7 @@ static hw_consts_t *hw_new_consts(unsigned *index)
     *index = hw_num_consts;
     c      = HW_CONSTS(hw_num_consts);
     hw_num_consts++;
-    memset(c, 0, sizeof(*c));
+    memset(c, 0, HW_CONSTS_BASE);
     c->color[0] = c->color[1] = c->color[2] = c->color[3] = 1.0f;
     c->params[0] = 1.0f;
     c->eye_time[3] = (float)cl.time;
@@ -582,7 +585,7 @@ static int hw_count_model_verts(const model_t *m)
 static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
 {
     const model_t *m = hm->model;
-    int i, j;
+    int i, j, k;
 
     for (i = 0; i < m->numsurfaces; i++)
     {
@@ -643,13 +646,14 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
                 v->lm[0] = 0.5f / LM_PAGE;
                 v->lm[1] = 0.5f / LM_PAGE;
             }
-            v->color[0] = v->color[1] = v->color[2] = 128;
+            for (k = 0; k < 3; k++)
+                v->color[k] = (byte)(s->plane->normal[k] * 127.0f + 128.5f);
             v->color[3] = 255;
         }
     }
 }
 
-static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px)
+static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px, qboolean dlights)
 {
     msurface_t *s = (msurface_t *)hs->surf;
     int smax = (s->extents[0] >> 4) + 1;
@@ -658,11 +662,11 @@ static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px)
 
     for (i = 0; i < MAXLIGHTMAPS; i++)
         hs->styles[i] = (s->styles[i] != 255) ? d_lightstylevalue[s->styles[i]] : 0;
-    hs->dlight = (s->dlightframe == r_framecount);
+    hs->dlight = dlights;
 
     if (page_px)
         R_BuildLightMapHW(s, page_px + ((size_t)hs->lm_y * LM_PAGE + hs->lm_x) * 4,
-                          LM_PAGE * 4);
+                          LM_PAGE * 4, dlights);
     else
     {
         /* Built in the device's own memory where it lends some. */
@@ -672,11 +676,11 @@ static void hw_surf_light(hw_surf_t *hs, unsigned char *page_px)
                                smax, tmax, &pitch)
             : NULL;
         if (lent)
-            R_BuildLightMapHW(s, lent, pitch);
+            R_BuildLightMapHW(s, lent, pitch, dlights);
         else
         {
             unsigned char block[LM_MAX_BLOCK * LM_MAX_BLOCK * 4];
-            R_BuildLightMapHW(s, block, smax * 4);
+            R_BuildLightMapHW(s, block, smax * 4, dlights);
             hw_dev->tex_upload(hw_lm_tex[hs->lm_page], 0, hs->lm_x, hs->lm_y,
                                smax, tmax, block, smax * 4);
         }
@@ -778,7 +782,7 @@ static void hw_level_build(void)
                 continue;
             for (s = 0; s < hm->model->numsurfaces; s++)
                 if (hm->surfs[s].lit && hm->surfs[s].lm_page == i)
-                    hw_surf_light(&hm->surfs[s], px ? px : page_px);
+                    hw_surf_light(&hm->surfs[s], px ? px : page_px, false);
         }
         if (!px)
             hw_dev->tex_upload(hw_lm_tex[i], 0, 0, 0, LM_PAGE, LM_PAGE,
@@ -1102,18 +1106,122 @@ static void hw_setup_view(void)
     hw_scissor[3] = r_refdef.vrect.height;
 }
 
-static void hw_check_light(hw_surf_t *hs)
+/* Brings a surface's lightmap up to date, with the moving lights in it
+ * where the GPU does not add them. */
+static void hw_check_light(hw_surf_t *hs, qboolean dlights)
 {
     const msurface_t *s = hs->surf;
     int i;
-    qboolean dirty = hs->dlight || s->dlightframe == r_framecount;
-    if (!hs->lit)
-        return;
+    qboolean dirty = hs->dlight || dlights;
     for (i = 0; i < MAXLIGHTMAPS && s->styles[i] != 255 && !dirty; i++)
         if (hs->styles[i] != d_lightstylevalue[s->styles[i]])
             dirty = true;
     if (dirty)
-        hw_surf_light(hs, NULL);
+        hw_surf_light(hs, NULL, dlights);
+}
+
+/* The moving lights of the surfaces being chained, in sets a draw can
+ * have; each set has its constants. */
+#ifndef HW_LIGHT_SETS
+#define HW_LIGHT_SETS 32     /* 0: into the lightmaps with all of them */
+#endif
+typedef struct hw_light_set_s {
+    unsigned lights;      /* bits by index into cl_dlights */
+    unsigned consts;
+} hw_light_set_t;
+static hw_light_set_t hw_light_sets[HW_LIGHT_SETS + 1];
+static int            hw_num_light_sets;
+
+static int hw_count_bits(unsigned v)
+{
+    int n;
+    for (n = 0; v; n++)
+        v &= v - 1;
+    return n;
+}
+
+/* The lights that add something to the surface, of those near its node */
+static unsigned hw_surf_dlights(const msurface_t *s)
+{
+    unsigned marked = s->dlightbits[0], out = 0;
+    int i;
+    if (s->dlightframe != r_framecount || r_fullbright.value || !cl.worldmodel->lightdata)
+        return 0;
+    for (i = 0; marked; i++, marked >>= 1)
+        if (marked & 1)
+        {
+            const dlight_t *dl = &cl_dlights[i];
+            float dist = DotProduct(dl->origin, s->plane->normal) - s->plane->dist;
+            if (dl->radius - (float)fabs(dist) >= dl->minlight)
+                out |= 1u << i;
+        }
+    return out;
+}
+
+/* A set with these lights in it, found, added to or begun; -1 where
+ * there is no room. */
+static int hw_light_set(unsigned lights)
+{
+    int i;
+    for (i = 0; i < hw_num_light_sets; i++)
+        if ((hw_light_sets[i].lights & lights) == lights)
+            return i;
+    if (hw_count_bits(lights) > HW_DRAW_LIGHTS)
+        return -1;
+    for (i = 0; i < hw_num_light_sets; i++)
+        if (hw_count_bits(hw_light_sets[i].lights | lights) <= HW_DRAW_LIGHTS)
+        {
+            hw_light_sets[i].lights |= lights;
+            return i;
+        }
+    if (i == HW_LIGHT_SETS)
+        return -1;
+    hw_light_sets[i].lights = lights;
+    hw_num_light_sets++;
+    return i;
+}
+
+/* The constants of the sets, once they are complete */
+static void hw_light_set_consts(const float *mvp)
+{
+    int i, k, n;
+    for (i = 0; i < hw_num_light_sets; i++)
+    {
+        unsigned bits  = hw_light_sets[i].lights;
+        hw_consts_t *c = hw_new_consts(&hw_light_sets[i].consts);
+        memcpy(c->mvp, mvp, sizeof(c->mvp));
+        for (n = 0, k = 0; n < HW_DRAW_LIGHTS; n++)
+        {
+            const dlight_t *dl;
+            /* What one unit of light is in the lightmap */
+            float unit = 1.0f / 255.0f;
+            while (bits && !(bits & 1))
+            {
+                bits >>= 1;
+                k++;
+            }
+            dl = bits ? &cl_dlights[k] : NULL;
+            c->eye_time[n] = dl ? dl->radius : 0.0f;
+            c->params[n]   = dl ? dl->minlight : 0.0f;
+            c->light_pos[n][0] = dl ? dl->origin[0] : 0.0f;
+            c->light_pos[n][1] = dl ? dl->origin[1] : 0.0f;
+            c->light_pos[n][2] = dl ? dl->origin[2] : 0.0f;
+            c->light_pos[n][3] = 0.0f;
+            if (!dl)
+                unit = 0.0f;
+            if (dl && coloredlights && dl->color)
+            {
+                c->light_rgb[n][0] = dl->color[0] * 2.0f * unit;
+                c->light_rgb[n][1] = dl->color[1] * 2.0f * unit;
+                c->light_rgb[n][2] = dl->color[2] * 2.0f * unit;
+            }
+            else
+                c->light_rgb[n][0] = c->light_rgb[n][1] = c->light_rgb[n][2] = unit;
+            c->light_rgb[n][3] = 0.0f;
+            bits >>= 1;
+            k++;
+        }
+    }
 }
 
 /* Per-texture chains of visible surfaces. */
@@ -1255,13 +1363,14 @@ static unsigned hw_motion_consts(int id, const float *model,
 
 static hw_surf_t  *hw_chain_head[HW_MAX_CHAINS];
 static texture_t  *hw_chain_tex[HW_MAX_CHAINS];
+static short       hw_chain_set[HW_MAX_CHAINS];   /* of lights, or -1 */
 static int         hw_num_chains;
 
-static void hw_chain_add(hw_surf_t *hs, texture_t *t)
+static void hw_chain_add(hw_surf_t *hs, texture_t *t, int set)
 {
     int i;
     for (i = hw_num_chains - 1; i >= 0; i--)
-        if (hw_chain_tex[i] == t)
+        if (hw_chain_tex[i] == t && hw_chain_set[i] == set)
             break;
     if (i < 0)
     {
@@ -1269,6 +1378,7 @@ static void hw_chain_add(hw_surf_t *hs, texture_t *t)
             return;
         i = hw_num_chains++;
         hw_chain_tex[i]  = t;
+        hw_chain_set[i]  = (short)set;
         hw_chain_head[i] = NULL;
     }
     hs->chain        = hw_chain_head[i];
@@ -1339,7 +1449,7 @@ static void hw_flush_chains(unsigned consts, qboolean translucent_ok)
                  * range and replay it from hw_flush_blend. */
                 unsigned ci;
                 hw_consts_t *c = hw_new_consts(&ci);
-                *c = *HW_CONSTS(consts);
+                memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
                 c->params[0] = alpha;
                 if (hw_blend_count_add(r->tex, ci, first, n))
                     continue;
@@ -1357,12 +1467,18 @@ static void hw_flush_chains(unsigned consts, qboolean translucent_ok)
                     if (   p->lm_page == page
                         && hw_num_indices + hw_surf_indices(p) <= HW_MAX_INDICES)
                         n += hw_emit_fan(p);
-                hw_add_draw(HW_PIPE_WORLD, hw_level_vb, r->tex, hw_lm_tex[page],
-                            consts, first, n, HW_DRAW_SCISSOR);
+                if (hw_chain_set[i] >= 0)
+                    hw_add_draw(HW_PIPE_LIGHT, hw_level_vb, r->tex, hw_lm_tex[page],
+                                hw_light_sets[hw_chain_set[i]].consts, first, n,
+                                HW_DRAW_SCISSOR);
+                else
+                    hw_add_draw(HW_PIPE_WORLD, hw_level_vb, r->tex, hw_lm_tex[page],
+                                consts, first, n, HW_DRAW_SCISSOR);
             }
         }
     }
-    hw_num_chains = 0;
+    hw_num_chains     = 0;
+    hw_num_light_sets = 0;
 }
 
 static void hw_flush_blend(void)
@@ -1380,6 +1496,7 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
 {
     hw_surf_t *hs = &hm->surfs[s - hm->surfaces];
     float d;
+    int set = -1;
 
     if (hs->drawframe == hw_drawframe || hs->num_verts < 3)
         return;
@@ -1389,8 +1506,14 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
     if (d < -0.01f && !(s->flags & SURF_DRAWTURB))
         return;
     hs->drawframe = hw_drawframe;
-    hw_check_light(hs);
-    hw_chain_add(hs, R_TextureAnimation(e, s->texinfo->texture));
+    if (hs->lit)
+    {
+        const unsigned lights = hw_surf_dlights(s);
+        if (lights && hw_gpu_lights)
+            set = hw_light_set(lights);
+        hw_check_light(hs, lights && set < 0);
+    }
+    hw_chain_add(hs, R_TextureAnimation(e, s->texinfo->texture), set);
 }
 
 static void hw_draw_brush_entity(entity_t *e)
@@ -1437,6 +1560,7 @@ static void hw_draw_brush_entity(entity_t *e)
     c->eye_time[1] = org[1];
     c->eye_time[2] = org[2];
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, false);
+    hw_light_set_consts(mvp);
     hw_flush_chains(ci, true);
     hw_draw_motion = HW_NO_MOTION;
 }
@@ -1504,6 +1628,7 @@ static void hw_draw_world(void)
     c->eye_time[1] = r_origin[1];
     c->eye_time[2] = r_origin[2];
     hw_consts_world = ci;
+    hw_light_set_consts(hw_viewproj);
     hw_flush_chains(ci, true);
 
     if (r_drawentities.value)

@@ -16,8 +16,9 @@
 #include "qtypes.h"
 #include "rhi.h"
 
-/* 32 bytes.  The level's and its brush models' are in model space, those
- * of other entities (hw_entity.h) in world space. */
+/* 32 bytes.  The level's and its brush models' are in model space, and
+ * their color is the surface's normal, 128 for 0; those of other
+ * entities (hw_entity.h) are in world space. */
 typedef struct hw_vertex_s {
     float         pos[3];
     float         st[2];
@@ -34,17 +35,26 @@ typedef struct hw_pose_s {
     unsigned char normal[4];    /* 0..255 for -1..1 */
 } hw_pose_t;
 
-/* The shaders' uniform block (std140), 128 bytes. */
+/* Moving lights a draw can have (hw_light.frag) */
+#define HW_DRAW_LIGHTS 4
+
+/* The shaders' uniform block (std140), 256 bytes; all but HW_PIPE_LIGHT
+ * have the first 128. */
 typedef struct hw_consts_s {
     float mvp[16];
     float eye_time[4];
     float params[4];
     float tone[4];
     float color[4];
+    /* The lights' places, and their colours; their radii and what they
+     * add at least are in eye_time and params. */
+    float light_pos[HW_DRAW_LIGHTS][4];
+    float light_rgb[HW_DRAW_LIGHTS][4];
 } hw_consts_t;
+#define HW_CONSTS_BASE 128u
 
 enum {
-    HW_PIPE_WORLD = 0,   /* lit fs, depth test + write */
+    HW_PIPE_WORLD = 0,   /* world fs, depth test + write */
     HW_PIPE_TURB,        /* turb fs, depth test + write */
     HW_PIPE_TURB_BLEND,  /* as TURB, alpha blended, no depth write */
     HW_PIPE_SKY,         /* sky fs, depth test + write */
@@ -54,12 +64,14 @@ enum {
     HW_PIPE_SHADOW,      /* flat fs, alpha blended, depth test */
     HW_PIPE_MODEL,       /* as ALIAS, posed */
     HW_PIPE_MODEL_SHADOW,/* as SHADOW, posed */
+    HW_PIPE_LIGHT,       /* light fs, as WORLD: with moving lights */
     HW_PIPE_COUNT
 };
 
 /* Fragment shaders, for the devices' tables.  There are two vertex
  * shaders, hw.vert and, for the posed pipelines, hw_model.vert. */
-enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT, HW_FS_COUNT };
+enum { HW_FS_LIT = 0, HW_FS_TURB, HW_FS_SKY, HW_FS_FLAT,
+       HW_FS_WORLD, HW_FS_LIGHT, HW_FS_COUNT };
 
 typedef struct hw_pipe_desc_s {
     unsigned char fs;
@@ -180,6 +192,9 @@ extern hw_view_t hw_view;
 /* Set by a device while its context comes up: whether it takes the posed
  * pipelines.  Without them models are blended and lit on the CPU. */
 extern qboolean hw_gpu_poses;
+/* The same for HW_PIPE_LIGHT; without it moving lights go into the
+ * lightmaps. */
+extern qboolean hw_gpu_lights;
 
 /* Set by a device before frame_begin returns when the frontend's
  * upscaler takes this frame. */

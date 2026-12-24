@@ -97,6 +97,40 @@ static const char d9_source[] =
     "      l = float3(1.0, 1.0, 1.0);\n"
     "   return float4(hw_tone(t.rgb * l), 1.0);\n"
     "}\n"
+    "float4 ps_world(VOUT i) : COLOR0\n"
+    "{\n"
+    "   float4 t = tex2D(tex0, i.uv.xy);\n"
+    "   float3 l = tex2D(tex1, i.uv.zw).rgb * 2.0078431;\n"
+    "   clip(t.a - 0.25);\n"
+    "   if (t.a < 0.75)\n"
+    "      l = float3(1.0, 1.0, 1.0);\n"
+    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
+    "}\n"
+    "float4 light_pos[4] : register(c16);\n"
+    "float4 light_rgb[4] : register(c20);\n"
+    "float4 ps_light(VOUT i) : COLOR0\n"
+    "{\n"
+    "   float4 t = tex2D(tex0, i.uv.xy);\n"
+    "   float3 l = tex2D(tex1, i.uv.zw).rgb;\n"
+    "   float3 n = i.color.rgb * 2.0078740 - 1.0078740;\n"
+    "   float3 a = light_pos[0].xyz - i.wpos.xyz;\n"
+    "   float3 b = light_pos[1].xyz - i.wpos.xyz;\n"
+    "   float3 c = light_pos[2].xyz - i.wpos.xyz;\n"
+    "   float3 d = light_pos[3].xyz - i.wpos.xyz;\n"
+    "   float4 h = float4(dot(a, n), dot(b, n), dot(c, n), dot(d, n));\n"
+    "   float4 q = float4(dot(a, a), dot(b, b), dot(c, c), dot(d, d));\n"
+    "   float4 v;\n"
+    "   q  = max(q - h * h, 0.01);\n"
+    "   v  = eye_time - abs(h) - q * rsqrt(q) * 1.0854;\n"
+    "   v  = max(v, 0.0) * saturate((v - params) * 0.0625 + 0.5);\n"
+    "   l += light_rgb[0].rgb * v.x + light_rgb[1].rgb * v.y\n"
+    "      + light_rgb[2].rgb * v.z + light_rgb[3].rgb * v.w;\n"
+    "   l  = saturate(l) * 2.0078431;\n"
+    "   clip(t.a - 0.25);\n"
+    "   if (t.a < 0.75)\n"
+    "      l = float3(1.0, 1.0, 1.0);\n"
+    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
+    "}\n"
     "float4 ps_turb(VOUT i) : COLOR0\n"
     "{\n"
     "   float2 st = i.uv.xy + 0.125 * sin(i.uv.yx * 3.14159265 + eye_time.w * 0.98174770);\n"
@@ -457,6 +491,9 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
         {
             IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, (const float *)&d9_consts[d->consts], 8);
             IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, (const float *)&d9_consts[d->consts], 8);
+            if (d->pipe == HW_PIPE_LIGHT)
+                IDirect3DDevice9_SetPixelShaderConstantF(dev, 16,
+                        &d9_consts[d->consts].light_pos[0][0], 2 * HW_DRAW_LIGHTS);
             cur_consts = d->consts;
         }
         if (d->tex0 != cur_t0)
@@ -547,7 +584,9 @@ static qboolean d9_resources_create(void)
         D3DDECL_END()
     };
     static const char *const vs_entry[2] = { "vs_world", "vs_model" };
-    static const char *const fs_entry[HW_FS_COUNT] = { "ps_lit", "ps_turb", "ps_sky", "ps_flat" };
+    static const char *const fs_entry[HW_FS_COUNT] = {
+        "ps_lit", "ps_turb", "ps_sky", "ps_flat", "ps_world", "ps_light"
+    };
     IDirect3DDevice9 *dev = d9_dev;
     D3DCAPS9 caps;
     unsigned i, mask;
@@ -573,6 +612,10 @@ static qboolean d9_resources_create(void)
     {
         d9_blob *b = d9_compile(fs_entry[i], "ps_2_0");
         HRESULT hr;
+        /* The light shader is close to what ps_2_0 may be long; the
+         * lights go into the lightmaps where it does not compile. */
+        if (!b && i == HW_FS_LIGHT)
+            continue;
         if (!b)
             return false;
         hr = IDirect3DDevice9_CreatePixelShader(dev, (const DWORD *)b->vtbl->GetBufferPointer(b), &d9_fs[i]);
@@ -595,6 +638,7 @@ static qboolean d9_resources_create(void)
     if (!d9_verts || !d9_indices || !d9_consts)
         return false;
 
+    hw_gpu_lights = d9_fs[HW_FS_LIGHT] != NULL;
     /* A pose is found by its offset in a stream. */
     memset(&caps, 0, sizeof(caps));
     hw_gpu_poses = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dev, &caps))

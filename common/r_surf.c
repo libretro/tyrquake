@@ -679,12 +679,13 @@ R_BuildLightMapHW
 
 The surface's lightmap for a hardware rasteriser: one RGBA texel per
 lightmap sample, 255 being twice the texture's brightness as the
-colormap has it.
+colormap has it.  dlights: with the moving lights that touch it.
 ===============
 */
 extern int coloredlights;
 
-void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch)
+void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
+                       qboolean dlights)
 {
    int smax = (surf->extents[0] >> 4) + 1;
    int tmax = (surf->extents[1] >> 4) + 1;
@@ -711,7 +712,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch)
                R_LightMapAccum(blocklights, lightmap, size, r_drawsurf.lightadj[maps]);
                lightmap += size;
             }
-         if (surf->dlightframe == r_framecount)
+         if (dlights)
             R_AddDynamicLightsRGB();
       }
       for (t = 0; t < tmax; t++, out += pitch)
@@ -737,7 +738,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch)
             R_LightMapAccum(blocklights, lightmap, size, r_drawsurf.lightadj[maps]);
             lightmap += size;
          }
-      if (surf->dlightframe == r_framecount)
+      if (dlights)
          R_AddDynamicLights();
    }
    for (t = 0; t < tmax; t++, out += pitch)

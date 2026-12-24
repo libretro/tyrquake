@@ -25,6 +25,8 @@
 #include "shaders/generated/dxbc/hw_vs.h"
 #include "shaders/generated/dxbc/hw_model_vs.h"
 #include "shaders/generated/dxbc/hw_lit_fs.h"
+#include "shaders/generated/dxbc/hw_world_fs.h"
+#include "shaders/generated/dxbc/hw_light_fs.h"
 #include "shaders/generated/dxbc/hw_turb_fs.h"
 #include "shaders/generated/dxbc/hw_sky_fs.h"
 #include "shaders/generated/dxbc/hw_flat_fs.h"
@@ -381,7 +383,8 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
             if (SUCCEEDED(ID3D11DeviceContext_Map(c, (ID3D11Resource *)d11_cbuf, 0,
                             D3D11_MAP_WRITE_DISCARD, 0, &map)))
             {
-                memcpy(map.pData, &d11_consts[d->consts], sizeof(hw_consts_t));
+                memcpy(map.pData, &d11_consts[d->consts],
+                       d->pipe == HW_PIPE_LIGHT ? sizeof(hw_consts_t) : HW_CONSTS_BASE);
                 ID3D11DeviceContext_Unmap(c, (ID3D11Resource *)d11_cbuf, 0);
             }
             cur_consts = d->consts;
@@ -483,13 +486,15 @@ static qboolean d11_resources_create(void)
     D11_FS(HW_FS_TURB, dxbc_hw_turb_fs);
     D11_FS(HW_FS_SKY, dxbc_hw_sky_fs);
     D11_FS(HW_FS_FLAT, dxbc_hw_flat_fs);
+    D11_FS(HW_FS_WORLD, dxbc_hw_world_fs);
+    D11_FS(HW_FS_LIGHT, dxbc_hw_light_fs);
 #undef D11_FS
     if (   FAILED(ID3D11Device_CreateInputLayout(dev, elems, 4, dxbc_hw_vs,
                     sizeof(dxbc_hw_vs), &d11_layout[0]))
         || FAILED(ID3D11Device_CreateInputLayout(dev, posed, 5, dxbc_hw_model_vs,
                     sizeof(dxbc_hw_model_vs), &d11_layout[1])))
         return false;
-    hw_gpu_poses = true;
+    hw_gpu_poses = hw_gpu_lights = true;
 
     memset(&bd, 0, sizeof(bd));
     bd.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;

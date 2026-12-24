@@ -133,6 +133,8 @@ if [ -n "${RSLC_DIR:-}" ]; then
     rslc_shader vert hw_motion vs
     rslc_shader vert hw_motion_model vs
     rslc_shader frag hw_lit    fs
+    rslc_shader frag hw_world  fs
+    rslc_shader frag hw_light  fs
     rslc_shader frag hw_turb   fs
     rslc_shader frag hw_sky    fs
     rslc_shader frag hw_flat   fs

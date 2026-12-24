@@ -3,11 +3,13 @@
 
   be_compare.py frame A.ppm B.ppm     pictures alike (floats round apart)
   be_compare.py shade A.ppm B.ppm     the same but for how a colour rounds
+  be_compare.py light A.ppm B.ppm     and for the shape of a moving light
   be_compare.py wav   BE.wav LE.wav   16-bit sound alike, BE's samples swapped
 
 Exit 0 when at most one pixel in a hundred differs, or one sample in a
 thousand and none by more than 2; for shade, when at most one pixel in ten
-thousand is off by more than 16.
+thousand is off by more than 16; for light, one in a thousand by more
+than 32 (the lightmap stretches a light along a slope).
 """
 import struct
 import sys
@@ -26,16 +28,20 @@ def frame(a, b):
     return 0 if bad * 100 <= n else 1
 
 
-def shade(a, b):
+def shade(a, b, share=10000, off=16):
     da = open(a, "rb").read().split(b"\n", 3)
     db = open(b, "rb").read().split(b"\n", 3)
     if da[1] != db[1] or len(da[3]) != len(db[3]):
         print("sizes differ")
         return 1
     n = len(da[3]) // 3
-    bad = len({i // 3 for i, (x, y) in enumerate(zip(da[3], db[3])) if abs(x - y) > 16})
-    print("%d of %d pixels are off by more than 16" % (bad, n))
-    return 0 if bad * 10000 <= n else 1
+    bad = len({i // 3 for i, (x, y) in enumerate(zip(da[3], db[3])) if abs(x - y) > off})
+    print("%d of %d pixels are off by more than %d" % (bad, n, off))
+    return 0 if bad * share <= n else 1
+
+
+def light(a, b):
+    return shade(a, b, 1000, 32)
 
 
 def wav(be, le):
@@ -58,7 +64,7 @@ def wav(be, le):
 
 
 if __name__ == "__main__":
-    checks = {"frame": frame, "shade": shade, "wav": wav}
+    checks = {"frame": frame, "shade": shade, "light": light, "wav": wav}
     if len(sys.argv) != 4 or sys.argv[1] not in checks:
         print(__doc__)
         sys.exit(2)

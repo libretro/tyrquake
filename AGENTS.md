@@ -76,6 +76,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   (`hw_entity.h`). `hw_kernel.h` does a model on the CPU for fixed
   function OpenGL and for what does not fit; the two paths give the
   same picture, which `ci_render.sh` checks with `CORE_CPUPOSES`.
+- **Moving lights are the fragment shader's** (`hw_light.frag`), up to
+  four a draw; only surfaces one reaches are drawn with it. The
+  lightmap atlas changes when a light style does. What needs more than
+  four, and fixed function OpenGL, gets them in the lightmap.
 - **Shaders ship as bytecode.** One GLSL source per stage in
   `common/shaders/src`, compiled offline by `tools/shaders_regen.sh`
   into SPIR-V, DXBC and DXIL headers. The core links no shader compiler
