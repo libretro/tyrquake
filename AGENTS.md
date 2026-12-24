@@ -87,6 +87,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   lists the potentially visible ones, and their triangles, when the view
   enters another leaf. A frame copies the lists, takes out the surfaces
   a moving light reaches, and leaves clipping and back faces to the GPU.
+- **What is in the menu works on every renderer.** `ci_render.sh` sets each
+  option on each of them and fails where the picture stays as it was; a
+  new option goes into its table. Where the hardware has the real thing a
+  software option stands in for, it is that: `dither_filter` is bilinear
+  filtering, `d_mipscale` 0 no mipmaps (`hw_level_filter`, for textures
+  with levels; every device has a sampler for each).
 - **A shading option reaches every renderer.** `r_phongshading` is
   `hw_phong.frag` with the constants and the vertex shader of any model;
   coloured light is the tint in `hw_alias_t`. Fixed function OpenGL, which

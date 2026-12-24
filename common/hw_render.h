@@ -236,6 +236,18 @@ extern qboolean hw_gpu_lights;
  * picture's upper one and -1 when it is the lowest (OpenGL). */
 extern int hw_can_grab;
 
+/* How the level's textures are sampled, which are those with more than one
+ * level of detail: HW_FILTER_* together.  Fixed for a frame. */
+#define HW_FILTER_LINEAR  1   /* dither_filter: what the dither is instead of */
+#define HW_FILTER_NO_MIPS 2   /* d_mipscale 0 */
+#define HW_FILTER_COUNT   4
+extern int hw_level_filter;
+/* A device's samplers: point repeat, linear clamp, one for each filter */
+#define HW_SAMPLER_LEVEL(filter) (2 + (filter))
+#define HW_SAMPLER_COUNT  HW_SAMPLER_LEVEL(HW_FILTER_COUNT)
+#define HW_SAMPLER(levels, linear) \
+    ((levels) > 1 ? HW_SAMPLER_LEVEL(hw_level_filter) : (linear) ? 1 : 0)
+
 /* Set by a device before frame_begin returns when the frontend's
  * upscaler takes this frame. */
 extern qboolean hw_upscale_active;

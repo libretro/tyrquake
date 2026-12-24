@@ -214,7 +214,7 @@ typedef struct d9_blob { const d9_blob_vtbl *vtbl; } d9_blob;
 
 typedef struct {
     IDirect3DTexture9 *tex;
-    unsigned char      used, linear;
+    unsigned char      used, linear, levels;
 } d9_tex_t;
 
 static struct retro_hw_render_callback d9_hw;
@@ -265,6 +265,7 @@ static int hwd9_tex_create(int w, int h, int levels, unsigned flags)
     d9_if->unlock_context(d9_if->handle);
     d9_tex[i].used   = 1;
     d9_tex[i].linear = (flags & HW_TEX_LINEAR_CLAMP) ? 1 : 0;
+    d9_tex[i].levels = (unsigned char)levels;
     return i;
 }
 
@@ -401,13 +402,15 @@ static qboolean hwd9_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     return true;
 }
 
-static void d9_sampler(DWORD stage, int linear)
+static void d9_sampler(DWORD stage, const d9_tex_t *t)
 {
-    DWORD filter = linear ? D3DTEXF_LINEAR : D3DTEXF_POINT;
-    DWORD addr   = linear ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP;
+    const int level = t->levels > 1 ? hw_level_filter : 0;
+    DWORD filter = t->linear || (level & HW_FILTER_LINEAR) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
+    DWORD addr   = t->linear ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP;
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MINFILTER, filter);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MAGFILTER, filter);
-    IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MIPFILTER, D3DTEXF_POINT);
+    IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MIPFILTER,
+                                     (level & HW_FILTER_NO_MIPS) ? D3DTEXF_NONE : D3DTEXF_POINT);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_ADDRESSU, addr);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_ADDRESSV, addr);
 }
@@ -561,13 +564,13 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->tex0 != cur_t0)
         {
             IDirect3DDevice9_SetTexture(dev, 0, (IDirect3DBaseTexture9 *)d9_tex[d->tex0].tex);
-            d9_sampler(0, d9_tex[d->tex0].linear);
+            d9_sampler(0, &d9_tex[d->tex0]);
             cur_t0 = d->tex0;
         }
         if (d->tex1 != cur_t1)
         {
             IDirect3DDevice9_SetTexture(dev, 1, (IDirect3DBaseTexture9 *)d9_tex[d->tex1].tex);
-            d9_sampler(1, d9_tex[d->tex1].linear);
+            d9_sampler(1, &d9_tex[d->tex1]);
             cur_t1 = d->tex1;
         }
         nverts = pd->input != HW_IN_VERTEX ? d->verts : d->vb == HW_VB_STREAM ? (num_verts ? num_verts : 1) : d9_vb_count[d->vb];

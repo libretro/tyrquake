@@ -151,6 +151,54 @@ model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt 
 rm -f "${OUT}"/ph[02]* "${OUT}"/co[01]* "${DATA}/id1/maps/e1m1.lit"
 CFG='playdemo demo1\n'
 
+# What is in the menus does something on every renderer.  (Light Dither is
+# for a palette's steps and the software renderer's alone; fixed function
+# OpenGL has no contrast and lights models by the vertex.)
+options() {
+    name="$1"; skip="$2"; shift 2
+    SEEN="--opt tyrquake_resolution=320x240 --frames 439 --dump 438"
+    CFG='playdemo demo1\n'
+    run "options, ${name}" "" "$@" ${SEEN} --out "${OUT}/opt"
+    while read -r least option; do
+        case " ${skip} " in *" ${option%% *} "*) continue ;; esac
+        CFG="${option}\\nplaydemo demo1\\n"
+        rm -rf "${OUT}/save" "${OUT}"/set_*
+        printf '%b' "${CFG}" > "${DATA}/id1/autoexec.cfg"
+        "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet --save "${OUT}/save" "$@" ${SEEN} \
+            --every 100000 --out "${OUT}/set" > /dev/null 2>&1 < /dev/null
+        if python3 tools/option_check.py "${OUT}/opt_00438.ppm" "${OUT}/set_00438.ppm" "${least}" \
+               > "${OUT}/log" 2>&1; then
+            echo "ok    ${option}, ${name}"
+        else
+            echo "FAIL  ${option}, ${name}"
+            cat "${OUT}/log"
+            fail=1
+        fi
+    done <<OPTIONS
+2.0  viewsize 80
+2.0  brightness 0.2
+2.0  contrast 1.4
+1.0  chase_active 1
+0.01 crosshair 1
+0.5  dither_filter 1
+0.05 d_mipscale 0
+0.02 r_lerpmodels 1
+0.01 r_lerpmove 1
+0.05 r_phongshading 2
+0.02 r_shadows 1
+0.02 r_polysubdiv 2
+20.0 r_fullbright 1
+OPTIONS
+    rm -f "${OUT}"/opt_* "${OUT}"/set_*
+    CFG='playdemo demo1\n'
+}
+options "software"          ""
+options "vulkan compute"    "" --vulkan --opt tyrquake_compute_rendering=enabled
+options "vulkan rasteriser" "" --vulkan --opt tyrquake_renderer=vulkan
+options "opengl core"       "" --glcore --opt tyrquake_renderer=opengl
+options "opengl arb2"       "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+options "opengl fixed"      "brightness contrast r_phongshading" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+
 # The view from under water ripples on them, by a copy of the picture.
 ripple() {
     name="$1"; envs="$2"; shift 2

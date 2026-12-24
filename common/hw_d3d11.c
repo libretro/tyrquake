@@ -42,7 +42,7 @@ extern retro_log_printf_t  log_cb;
 typedef struct {
     ID3D11Texture2D          *tex;
     ID3D11ShaderResourceView *srv;
-    unsigned char             used, linear;
+    unsigned char             used, linear, levels;
 } d11_tex_t;
 
 typedef struct {
@@ -65,7 +65,7 @@ static ID3D11InputLayout       *d11_layout[HW_IN_COUNT];
 static ID3D11BlendState        *d11_blend[2];
 static ID3D11DepthStencilState *d11_depth[3];   /* none, test, test + write */
 static ID3D11RasterizerState   *d11_raster[2];   /* no culling, back faces */
-static ID3D11SamplerState      *d11_sampler[2]; /* point repeat, linear clamp */
+static ID3D11SamplerState      *d11_sampler[HW_SAMPLER_COUNT];
 static ID3D11Buffer            *d11_cbuf, *d11_stream_vb, *d11_stream_ib;
 static ID3D11Buffer            *d11_vbs[D11_MAX_VBS];
 static d11_tex_t                d11_tex[HW_MAX_TEXTURES];
@@ -128,6 +128,7 @@ static int hwd11_tex_create(int w, int h, int levels, unsigned flags)
     }
     t->used   = 1;
     t->linear = (flags & HW_TEX_LINEAR_CLAMP) ? 1 : 0;
+    t->levels = (unsigned char)levels;
     return i;
 }
 
@@ -408,13 +409,15 @@ static void hwd11_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->tex0 != cur_t0)
         {
             ID3D11DeviceContext_PSSetShaderResources(c, 1, 1, &d11_tex[d->tex0].srv);
-            ID3D11DeviceContext_PSSetSamplers(c, 1, 1, &d11_sampler[d11_tex[d->tex0].linear]);
+            ID3D11DeviceContext_PSSetSamplers(c, 1, 1, &d11_sampler[
+                    HW_SAMPLER(d11_tex[d->tex0].levels, d11_tex[d->tex0].linear)]);
             cur_t0 = d->tex0;
         }
         if (d->tex1 != cur_t1)
         {
             ID3D11DeviceContext_PSSetShaderResources(c, 2, 1, &d11_tex[d->tex1].srv);
-            ID3D11DeviceContext_PSSetSamplers(c, 2, 1, &d11_sampler[d11_tex[d->tex1].linear]);
+            ID3D11DeviceContext_PSSetSamplers(c, 2, 1, &d11_sampler[
+                    HW_SAMPLER(d11_tex[d->tex1].levels, d11_tex[d->tex1].linear)]);
             cur_t1 = d->tex1;
         }
         if (p->input == HW_IN_PARTICLES)
@@ -458,8 +461,8 @@ static void d11_resources_destroy(void)
         D11_RELEASE(d11_depth[i]);
     D11_RELEASE(d11_raster[0]);
     D11_RELEASE(d11_raster[1]);
-    D11_RELEASE(d11_sampler[0]);
-    D11_RELEASE(d11_sampler[1]);
+    for (i = 0; i < HW_SAMPLER_COUNT; i++)
+        D11_RELEASE(d11_sampler[i]);
     D11_RELEASE(d11_cbuf);
     D11_RELEASE(d11_stream_vb);
     D11_RELEASE(d11_stream_ib);
@@ -573,6 +576,15 @@ static qboolean d11_resources_create(void)
     sd.MaxLOD         = D3D11_FLOAT32_MAX;
     if (FAILED(ID3D11Device_CreateSamplerState(dev, &sd, &d11_sampler[0])))
         return false;
+    for (i = 0; i < HW_FILTER_COUNT; i++)
+    {
+        sd.Filter = (i & HW_FILTER_LINEAR) ? D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT
+                                           : D3D11_FILTER_MIN_MAG_MIP_POINT;
+        sd.MaxLOD = (i & HW_FILTER_NO_MIPS) ? 0.0f : D3D11_FLOAT32_MAX;
+        if (FAILED(ID3D11Device_CreateSamplerState(dev, &sd, &d11_sampler[HW_SAMPLER_LEVEL(i)])))
+            return false;
+    }
+    sd.MaxLOD   = D3D11_FLOAT32_MAX;
     sd.Filter   = D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     if (FAILED(ID3D11Device_CreateSamplerState(dev, &sd, &d11_sampler[1])))

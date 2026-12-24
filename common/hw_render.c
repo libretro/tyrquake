@@ -40,6 +40,7 @@ extern retro_log_printf_t log_cb;
 extern retro_video_refresh_t video_cb;
 extern bool did_flip;
 extern cvar_t v_gamma, v_brightness, v_contrast;
+extern cvar_t dither_filter, d_mipscale;
 extern int    coloredlights;
 extern float  r_particle_step;
 
@@ -68,7 +69,7 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
 hw_view_t hw_view;
 qboolean  hw_upscale_active;
 qboolean  hw_gpu_poses, hw_gpu_lights, hw_gpu_particles;
-int       hw_can_grab;
+int       hw_can_grab, hw_level_filter;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
@@ -999,6 +1000,7 @@ static void hw_preload(void)
 
 static qboolean hw_sync(void)
 {
+    static float fullbright;
     unsigned gen = hw_dev->generation();
     if (!gen)
         return false;
@@ -1010,6 +1012,11 @@ static qboolean hw_sync(void)
         hw_build_palette();
     }
     hw_base_textures();
+    if (r_fullbright.value != fullbright)
+    {
+        fullbright = r_fullbright.value;
+        hw_world   = NULL;           /* every lightmap is another */
+    }
     if (cl.worldmodel != hw_world && cl.worldmodel)
     {
         hw_level_build();
@@ -2874,6 +2881,8 @@ static void hw_begin_frame(void)
     hw_rt_w           = (int)vid.width;
     hw_rt_h           = (int)vid.height;
     hw_upscale_active = false;
+    hw_level_filter   = (dither_filter.value == 1.0f ? HW_FILTER_LINEAR : 0)
+                      | (d_mipscale.value <= 0.0f ? HW_FILTER_NO_MIPS : 0);
     if (!hw_dev->frame_begin(&hw_rt_w, &hw_rt_h, &hw_frame))
         return;
     if (hw_upscale_active)

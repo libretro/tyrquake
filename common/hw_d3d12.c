@@ -60,7 +60,7 @@ static const GUID d12_iid_rootsig   = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5
 
 typedef struct {
     ID3D12Resource *res;
-    unsigned char   used, linear;
+    unsigned char   used, linear, levels;
 } d12_tex_t;
 
 typedef struct {
@@ -285,6 +285,7 @@ static int hwd12_tex_create(int w, int h, int levels, unsigned flags)
             d12_cpu(d12_srv_heap, d12_srv_size, (unsigned)i));
     t->used   = 1;
     t->linear = (flags & HW_TEX_LINEAR_CLAMP) ? 1 : 0;
+    t->levels = (unsigned char)levels;
     return i;
 }
 
@@ -776,7 +777,8 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1,
                     d12_gpu(d12_srv_heap, d12_srv_size, (unsigned)d->tex0));
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 3,
-                    d12_gpu(d12_sampler_heap, d12_sampler_size, d12_tex[d->tex0].linear));
+                    d12_gpu(d12_sampler_heap, d12_sampler_size, (unsigned)
+                            HW_SAMPLER(d12_tex[d->tex0].levels, d12_tex[d->tex0].linear)));
             cur_t0 = d->tex0;
         }
         if (d->tex1 != cur_t1)
@@ -784,7 +786,8 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 2,
                     d12_gpu(d12_srv_heap, d12_srv_size, (unsigned)d->tex1));
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 4,
-                    d12_gpu(d12_sampler_heap, d12_sampler_size, d12_tex[d->tex1].linear));
+                    d12_gpu(d12_sampler_heap, d12_sampler_size, (unsigned)
+                            HW_SAMPLER(d12_tex[d->tex1].levels, d12_tex[d->tex1].linear)));
             cur_t1 = d->tex1;
         }
         ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, d->instances, d->first, 0, 0);
@@ -1109,7 +1112,7 @@ static qboolean d12_resources_create(void)
     d12_rtv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     d12_dsv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HW_MAX_TEXTURES + D12_MAX_SLOTS, true);
-    d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, 2, true);
+    d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, HW_SAMPLER_COUNT, true);
     d12_rtv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D12_MAX_SLOTS * 2, false);
     d12_dsv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D12_MAX_SLOTS, false);
     if (!d12_srv_heap || !d12_sampler_heap || !d12_rtv_heap || !d12_dsv_heap)
@@ -1121,6 +1124,15 @@ static qboolean d12_resources_create(void)
     sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     sd.MaxLOD         = D3D12_FLOAT32_MAX;
     ID3D12Device_CreateSampler(d12_dev, &sd, d12_cpu(d12_sampler_heap, d12_sampler_size, 0));
+    for (i = 0; i < HW_FILTER_COUNT; i++)
+    {
+        sd.Filter = (i & HW_FILTER_LINEAR) ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
+                                           : D3D12_FILTER_MIN_MAG_MIP_POINT;
+        sd.MaxLOD = (i & HW_FILTER_NO_MIPS) ? 0.0f : D3D12_FLOAT32_MAX;
+        ID3D12Device_CreateSampler(d12_dev, &sd,
+                d12_cpu(d12_sampler_heap, d12_sampler_size, HW_SAMPLER_LEVEL(i)));
+    }
+    sd.MaxLOD   = D3D12_FLOAT32_MAX;
     sd.Filter   = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
     ID3D12Device_CreateSampler(d12_dev, &sd, d12_cpu(d12_sampler_heap, d12_sampler_size, 1));

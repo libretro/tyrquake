@@ -78,6 +78,7 @@ typedef ptrdiff_t     GLsizeiptr;
 #define GL_NEAREST 0x2600
 #define GL_LINEAR 0x2601
 #define GL_NEAREST_MIPMAP_NEAREST 0x2700
+#define GL_LINEAR_MIPMAP_NEAREST 0x2701
 #define GL_TEXTURE_MAG_FILTER 0x2800
 #define GL_TEXTURE_MIN_FILTER 0x2801
 #define GL_TEXTURE_WRAP_S 0x2802
@@ -203,7 +204,7 @@ enum { GLO_AUTO = 0, GLO_FIXED, GLO_ARB2, GLO_GLSL, GLO_CORE };
 
 typedef struct {
     GLuint        id;
-    unsigned char used;
+    unsigned char used, levels, filter;
 } gl_tex_t;
 
 typedef struct {
@@ -671,7 +672,9 @@ static int hwgl_tex_create(int w, int h, int levels, unsigned flags)
         gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     }
     gl.BindTexture(GL_TEXTURE_2D, 0);
-    gl_tex[i].used = 1;
+    gl_tex[i].used   = 1;
+    gl_tex[i].levels = (unsigned char)levels;
+    gl_tex[i].filter = 0;
     return i;
 }
 
@@ -1080,7 +1083,19 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
         }
         if (d->tex0 != cur_t0)
         {
-            gl.BindTexture(GL_TEXTURE_2D, gl_tex[d->tex0].id);
+            gl_tex_t *t = &gl_tex[d->tex0];
+            gl.BindTexture(GL_TEXTURE_2D, t->id);
+            /* A filter is the texture's own state here */
+            if (t->levels > 1 && t->filter != hw_level_filter)
+            {
+                const int f = hw_level_filter & HW_FILTER_LINEAR;
+                t->filter = (unsigned char)hw_level_filter;
+                gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, f ? GL_LINEAR : GL_NEAREST);
+                gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                 (hw_level_filter & HW_FILTER_NO_MIPS)
+                                 ? (f ? GL_LINEAR : GL_NEAREST)
+                                 : (f ? GL_LINEAR_MIPMAP_NEAREST : GL_NEAREST_MIPMAP_NEAREST));
+            }
             cur_t0 = d->tex0;
         }
         if (d->flags & HW_DRAW_GRAB)

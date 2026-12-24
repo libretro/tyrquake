@@ -728,7 +728,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
    }
 
    if (r_fullbright.value || !cl.worldmodel->lightdata)
-      R_LightMapFill(blocklights, size, 128 << 8);
+      R_LightMapFill(blocklights, size, 255 << 8);
    else
    {
       R_LightMapFill(blocklights, size, r_refdef.ambientlight << 8);
