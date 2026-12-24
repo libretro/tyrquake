@@ -122,6 +122,27 @@ if [ -n "${CORE_CPUPOSES:-}" ]; then
 fi
 
 
+# The motion vectors must say where a thing was: zombies knocked about and
+# the sparks of a grenade, seen by a player who stands still.
+MOVING="${UP} ${VK} --opt tyrquake_resolution=640x480 --frames 311"
+run "motion, the picture"               "" ${MOVING} --dump 304,305,309,310 --out "${OUT}/seen"
+# (the test frontend copies the vectors out of an image that is not made
+# for it, which the validation layer remarks on)
+rm -rf "${OUT}/save"
+printf 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
+HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+    --save "${OUT}/save" ${MOVING} --dump 305,310 --out "${OUT}/moved" > /dev/null 2>&1
+for f in 305 310; do
+    if python3 tools/motion_check.py "${OUT}/seen_00$((f-1)).ppm" "${OUT}/seen_00${f}.ppm" \
+           "${OUT}/moved_00${f}.mv" > "${OUT}/log" 2>&1; then
+        echo "ok    motion, where things were, frame ${f}"
+    else
+        echo "FAIL  motion, where things were, frame ${f}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+done
+
 # A light that flickers (e1m1, style 10), filmed from one place by the
 # software renderer and by the rasteriser: the lightmaps must be rebuilt
 # on the same frames in both.

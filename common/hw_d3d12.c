@@ -26,6 +26,7 @@
 #include "shaders/generated/dxil/hw_model_vs.h"
 #include "shaders/generated/dxil/hw_particle_vs.h"
 #include "shaders/generated/dxil/hw_motion_model_vs.h"
+#include "shaders/generated/dxil/hw_motion_particle_vs.h"
 #include "shaders/generated/dxil/hw_lit_fs.h"
 #include "shaders/generated/dxil/hw_world_fs.h"
 #include "shaders/generated/dxil/hw_light_fs.h"
@@ -91,7 +92,7 @@ static qboolean            d12_v2;
 
 static ID3D12RootSignature *d12_rootsig;
 static ID3D12PipelineState *d12_pso[HW_PIPE_COUNT], *d12_mv_pso;
-static ID3D12PipelineState *d12_motion_pso[2];   /* entities that moved, by HW_IN_* */
+static ID3D12PipelineState *d12_motion_pso[HW_IN_COUNT];   /* entities that moved, by HW_IN_* */
 static ID3D12DescriptorHeap *d12_srv_heap, *d12_sampler_heap, *d12_rtv_heap, *d12_dsv_heap;
 static UINT                d12_srv_size, d12_rtv_size, d12_dsv_size, d12_sampler_size;
 static ID3D12Fence        *d12_fence;
@@ -614,26 +615,28 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 }
 
 /* Binds what a draw reads its vertices from; *cur is the buffer that is
- * bound now, -2 for none that another draw could go on with. */
+ * bound now, -2 for none that another draw could go on with.  was: those
+ * of the last frame too, for the motion pass. */
 static void d12_bind_vertices(d12_slot_t *s, const hw_draw_t *d, unsigned num_verts,
-                              int *cur)
+                              qboolean was, int *cur)
 {
     const int input = hw_pipe_desc[d->pipe].input;
-    D3D12_VERTEX_BUFFER_VIEW vbv[3];
+    D3D12_VERTEX_BUFFER_VIEW vbv[5];
+    int i;
 
     if (input == HW_IN_POSES)
     {
         const D3D12_GPU_VIRTUAL_ADDRESS at = ID3D12Resource_GetGPUVirtualAddress(d12_vbs[d->vb]);
         vbv[0].BufferLocation = at + d->st;
         vbv[0].StrideInBytes  = 2 * sizeof(float);
-        vbv[1].BufferLocation = at + d->pose[0];
-        vbv[1].StrideInBytes  = sizeof(hw_pose_t);
-        vbv[2].BufferLocation = at + d->pose[1];
-        vbv[2].StrideInBytes  = sizeof(hw_pose_t);
         vbv[0].SizeInBytes    = d->verts * vbv[0].StrideInBytes;
-        vbv[1].SizeInBytes    = d->verts * vbv[1].StrideInBytes;
-        vbv[2].SizeInBytes    = d->verts * vbv[2].StrideInBytes;
-        ID3D12GraphicsCommandList_IASetVertexBuffers(s->list, 0, 3, vbv);
+        for (i = 0; i < 4; i++)
+        {
+            vbv[i + 1].BufferLocation = at + (i < 2 ? d->pose[i] : d->was[i - 2]);
+            vbv[i + 1].StrideInBytes  = sizeof(hw_pose_t);
+            vbv[i + 1].SizeInBytes    = d->verts * (UINT)sizeof(hw_pose_t);
+        }
+        ID3D12GraphicsCommandList_IASetVertexBuffers(s->list, 0, was ? 5 : 3, vbv);
         *cur = -2;
     }
     else if (input == HW_IN_PARTICLES)
@@ -645,7 +648,9 @@ static void d12_bind_vertices(d12_slot_t *s, const hw_draw_t *d, unsigned num_ve
         vbv[1].BufferLocation = at + d->pose[0];
         vbv[1].StrideInBytes  = sizeof(hw_particle_t);
         vbv[1].SizeInBytes    = d->instances * vbv[1].StrideInBytes;
-        ID3D12GraphicsCommandList_IASetVertexBuffers(s->list, 0, 2, vbv);
+        vbv[2]                = vbv[1];
+        vbv[2].BufferLocation = at + d->was[0];
+        ID3D12GraphicsCommandList_IASetVertexBuffers(s->list, 0, was ? 3 : 2, vbv);
         *cur = -2;
     }
     else if (d->vb != *cur)
@@ -744,7 +749,7 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
             ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[sc]);
             cur_sc = sc;
         }
-        d12_bind_vertices(s, d, num_verts, &cur_vb);
+        d12_bind_vertices(s, d, num_verts, false, &cur_vb);
         if (d->consts != cur_consts)
         {
             ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
@@ -823,11 +828,11 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                 cur_pipe = hw_pipe_desc[d->pipe].input;
                 ID3D12GraphicsCommandList_SetPipelineState(l, d12_motion_pso[cur_pipe]);
             }
-            d12_bind_vertices(s, d, num_verts, &cur_vb);
+            d12_bind_vertices(s, d, num_verts, true, &cur_vb);
             ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
                     ID3D12Resource_GetGPUVirtualAddress(s->consts)
                     + (UINT64)d->motion * D12_CB_STRIDE);
-            ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, 1, d->first, 0, 0);
+            ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, d->instances, d->first, 0, 0);
         }
         d12_transition(s->mv, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
@@ -903,8 +908,8 @@ static void d12_resources_destroy(void)
     for (i = 0; i < HW_PIPE_COUNT; i++)
         D12_RELEASE(d12_pso[i]);
     D12_RELEASE(d12_mv_pso);
-    D12_RELEASE(d12_motion_pso[0]);
-    D12_RELEASE(d12_motion_pso[1]);
+    for (i = 0; i < HW_IN_COUNT; i++)
+        D12_RELEASE(d12_motion_pso[i]);
     D12_RELEASE(d12_rootsig);
     D12_RELEASE(d12_srv_heap);
     D12_RELEASE(d12_sampler_heap);
@@ -990,21 +995,27 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
         { "TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT,    0, 20, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM,  0, 28, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
     };
-    /* texture coordinates, then the two poses */
-    static const D3D12_INPUT_ELEMENT_DESC posed[5] = {
+    /* texture coordinates, then the two poses, and in the motion pass
+     * those of the last frame */
+    static const D3D12_INPUT_ELEMENT_DESC posed[7] = {
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,   0, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 1, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM, 1, 4, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
         { "TEXCOORD", 3, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
-        { "TEXCOORD", 4, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 4, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
+        { "TEXCOORD", 4, DXGI_FORMAT_R8G8B8A8_UNORM, 2, 4, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 5, DXGI_FORMAT_R8G8B8A8_UNORM, 3, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
+        { "TEXCOORD", 6, DXGI_FORMAT_R8G8B8A8_UNORM, 4, 0, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 }
     };
-    static const D3D12_INPUT_ELEMENT_DESC particles[3] = {
+    static const D3D12_INPUT_ELEMENT_DESC particles[4] = {
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 0,  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,   0 },
         { "TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1, 0,  D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
-        { "TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM,  1, 12, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 }
+        { "TEXCOORD", 2, DXGI_FORMAT_R8G8B8A8_UNORM,  1, 12, D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 },
+        { "TEXCOORD", 3, DXGI_FORMAT_R32G32B32_FLOAT, 2, 0,  D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1 }
     };
-    static const D3D12_INPUT_ELEMENT_DESC *const inputs[HW_IN_COUNT] = { elems, posed, particles };
-    static const UINT num_inputs[HW_IN_COUNT] = { 4, 5, 3 };
+    static const D3D12_INPUT_ELEMENT_DESC *const inputs[HW_IN_ALL] = {
+        elems, posed, particles, posed, particles
+    };
+    static const UINT num_inputs[HW_IN_ALL] = { 4, 5, 3, 7, 4 };
     D3D12_GRAPHICS_PIPELINE_STATE_DESC d;
     ID3D12PipelineState *pso = NULL;
 
@@ -1055,8 +1066,10 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
 static qboolean d12_resources_create(void)
 {
     static const hw_pipe_desc_t mv_desc = { 0, 0, 0, 0, 0, 0 };
-    static const hw_pipe_desc_t motion_desc[2] = {
-        { 0, 0, 0, 1, 0, 0 }, { 0, 0, 0, 1, 0, 1 }
+    static const hw_pipe_desc_t motion_desc[HW_IN_COUNT] = {
+        { 0, 0, 0, 1, 0, HW_IN_VERTEX },
+        { 0, 0, 0, 1, 0, HW_IN_POSES_WAS },
+        { 0, 0, 0, 1, 0, HW_IN_PARTICLES_WAS }
     };
     static const void *const vs[HW_IN_COUNT] = {
         dxil_hw_vs, dxil_hw_model_vs, dxil_hw_particle_vs
@@ -1119,7 +1132,11 @@ static qboolean d12_resources_create(void)
     d12_motion_pso[1] = d12_pipeline(dxil_hw_motion_model_vs, sizeof(dxil_hw_motion_model_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[1],
             DXGI_FORMAT_R16G16_FLOAT, true, false);
-    if (!d12_motion_pso[0] || !d12_motion_pso[1])
+    d12_motion_pso[2] = d12_pipeline(dxil_hw_motion_particle_vs,
+            sizeof(dxil_hw_motion_particle_vs),
+            dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[2],
+            DXGI_FORMAT_R16G16_FLOAT, true, false);
+    if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2])
         return false;
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
 

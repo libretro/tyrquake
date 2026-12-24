@@ -67,7 +67,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   An entity whose transform changed since the last view (`motion_id`
   on its `entity_t`) is drawn again into the motion image with
   `hw_draw_t.motion`; anything that draws a moving, depth-writing
-  entity goes through `hw_motion_consts`. `HL_SHOW_MOTION=8` with
+  entity goes through `hw_motion_consts`. The draw reads the poses or
+  the particles of the last frame beside this one's, so a limb, a
+  recoil and a spark each have their own motion. Vectors are checked by
+  what they predict (`tools/motion_check.py`), not by looking right. `HL_SHOW_MOTION=8` with
   `tools/headless.c --upscale` writes the motion image to look at.
 - **Models live on the GPU.** Every pose of a level's alias models goes
   into one static buffer when the level loads; a draw names two of them

@@ -87,7 +87,11 @@ enum {
     HW_IN_POSES,         /* two of hw_pose_t, and texture coordinates */
     HW_IN_PARTICLES,     /* corners (two floats), and a hw_particle_t for
                           * each instance */
-    HW_IN_COUNT
+    HW_IN_COUNT,
+    /* The same in the motion pass, with those of the last frame */
+    HW_IN_POSES_WAS = HW_IN_COUNT,
+    HW_IN_PARTICLES_WAS,
+    HW_IN_ALL
 };
 
 typedef struct hw_pipe_desc_s {
@@ -121,8 +125,9 @@ typedef struct hw_draw_s {
     unsigned short consts;   /* index into the frame's constants */
     /* Constants to draw this again with for the motion of an entity
      * that moved, or HW_NO_MOTION: mvp as in consts, the four vectors
-     * after it the columns of the matrix from this frame's clip space
-     * to the last frame's (z unused; eye_time.z is the device's y_up). */
+     * after it the columns of the matrix that took the same vertices to
+     * the last frame's clip space.  Their z is free: eye_time.z is the device's
+     * y_up, params.z and tone.z are the vertex shader's. */
     unsigned short motion;
     short          tex0, tex1;
     short          vb;       /* static buffer, or HW_VB_STREAM */
@@ -133,6 +138,9 @@ typedef struct hw_draw_s {
      * many vertices those have. */
     unsigned       pose[2], st, verts;
     unsigned       instances;
+    /* The motion pass: where the poses or the particles of the last frame
+     * are, set when motion is. */
+    unsigned       was[2];
 } hw_draw_t;
 
 /* Storage the device lends for one frame, write only. */

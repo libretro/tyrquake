@@ -41,6 +41,7 @@ extern retro_video_refresh_t video_cb;
 extern bool did_flip;
 extern cvar_t v_gamma, v_brightness, v_contrast;
 extern int    coloredlights;
+extern float  r_particle_step;
 
 void R_RenderViewHW(void (*draw_world)(void));
 void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
@@ -144,7 +145,6 @@ static float        hw_viewproj[16];
 static float        hw_viewproj_still[16];
 static float        hw_prev_viewproj[16];
 static qboolean     hw_prev_valid;
-static float        hw_reproject[16];  /* unjittered clip space to last frame's */
 static qboolean     hw_reproject_ok;
 static unsigned     hw_view_count;
 static unsigned     hw_draw_motion = HW_NO_MOTION;   /* stamped on new draws */
@@ -298,6 +298,7 @@ static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
     d->flags  = (unsigned char)flags;
     d->pose[0] = d->pose[1] = d->st = d->verts = 0;
     d->instances = 1;
+    d->was[0] = d->was[1] = 0;
 }
 
 static qboolean hw_room(unsigned verts, unsigned indices)
@@ -554,7 +555,7 @@ static void hw_level_texture(texture_t *t)
     if (!strncmp(t->name, "sky", 3) && t->width == 256 && t->height == 128)
     {
         /* Left half: the masked front layer; right half: the back. */
-        byte layer[128 * 128];
+        static byte layer[128 * 128];
         int  y;
         for (y = 0; y < 128; y++)
             memcpy(layer + y * 128, src + y * 256 + 128, 128);
@@ -703,7 +704,7 @@ static void hw_level_build(void)
     unsigned cursor = 0;
     hw_vertex_t *verts;
     unsigned char *page_px;
-    const model_t *list[MAX_MODELS];
+    static const model_t *list[MAX_MODELS];
 
     hw_level_free();
     hw_build_palette();
@@ -1102,16 +1103,7 @@ static void hw_setup_view(void)
     }
 
     hw_view_count++;
-    hw_reproject_ok = false;
-    if (hw_upscale_active && hw_prev_valid)
-    {
-        float inv[16];
-        if (hw_mat_inverse(inv, hw_viewproj_still))
-        {
-            hw_mat_mul(hw_reproject, hw_prev_viewproj, inv);
-            hw_reproject_ok = true;
-        }
-    }
+    hw_reproject_ok = hw_upscale_active && hw_prev_valid;
 
     hw_scissor[0] = r_refdef.vrect.x;
     hw_scissor[1] = r_refdef.vrect.y;
@@ -1252,11 +1244,19 @@ static void hw_light_set_consts(const float *mvp)
 /* Further than this in one frame is a teleport, not a movement. */
 #define HW_MOTION_MAX_STEP 96.0f
 
+/* What a model is drawn as: two of its poses, and where between them */
+typedef struct hw_between_s {
+    const void *mesh;
+    unsigned    pose[2];
+    float       blend;
+} hw_between_t;
+
 typedef struct hw_motion_s {
     int             id;        /* entity_t.motion_id, 0 for a free slot */
     float           m[16];     /* model to world when last drawn */
     unsigned        view;      /* hw_view_count of that draw */
     unsigned        consts;    /* its constants in that view */
+    hw_between_t    between;
 } hw_motion_t;
 
 static hw_motion_t hw_motion_tab[HW_MOTION_SLOTS];
@@ -1266,17 +1266,72 @@ static void hw_motion_forget(void)
     memset(hw_motion_tab, 0, sizeof(hw_motion_tab));
 }
 
-/* Constants for the motion of entity id, drawn with mvp, or
+/* Motion constants for what is drawn with mvp.  place takes its vertices
+ * to the world and d the world now to the world then, each NULL for the
+ * identity; stays: it is where it was on the screen. */
+static hw_consts_t *hw_motion_new(const float *mvp, const float *place,
+                                  const float *d, qboolean stays, unsigned *ci)
+{
+    float then[16], r[16];
+    hw_consts_t *c;
+    int i;
+
+    if (stays)
+        memcpy(r, mvp, sizeof(r));
+    else
+    {
+        /* The draw is jittered, so the last view's matrix is given the
+         * same jitter, and it cancels in the difference. */
+        const float jx = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
+        const float jy = (hw_dev->y_up ? -1.0f : 1.0f)
+                       * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
+        memcpy(r, hw_prev_viewproj, sizeof(r));
+        if (d)
+        {
+            hw_mat_mul(then, r, d);
+            memcpy(r, then, sizeof(r));
+        }
+        if (place)
+        {
+            hw_mat_mul(then, r, place);
+            memcpy(r, then, sizeof(r));
+        }
+        for (i = 0; i < 4; i++)
+        {
+            r[i * 4 + 0] += jx * r[i * 4 + 3];
+            r[i * 4 + 1] += jy * r[i * 4 + 3];
+        }
+    }
+
+    c = hw_new_consts(ci);
+    memcpy(c->mvp, mvp, sizeof(c->mvp));
+    for (i = 0; i < 4; i++)
+    {
+        c->eye_time[i] = r[0 * 4 + i];
+        c->params[i]   = r[1 * 4 + i];
+        c->tone[i]     = r[2 * 4 + i];
+        c->color[i]    = r[3 * 4 + i];
+    }
+    c->eye_time[2] = hw_dev->y_up ? 1.0f : 0.0f;
+    c->params[2]   = c->tone[2] = c->color[2] = 0.0f;
+    return c;
+}
+
+/* Constants for the motion of entity id, whose vertices place takes to
+ * the world (NULL: they are there) and mvp to the picture, or
  * HW_NO_MOTION when it has not moved since the last view or was not in
- * it. */
-static unsigned hw_motion_consts(int id, const float *model,
-                                 const float *mvp, qboolean fixed_to_view)
+ * it.  between, for a posed draw, goes in as it is now and comes out as
+ * it was. */
+static unsigned hw_motion_consts(int id, const float *model, const float *mvp,
+                                 const float *place, qboolean fixed_to_view, hw_between_t *between)
 {
     hw_motion_t *slot = NULL;
     unsigned h = ((unsigned)id * 2654435761u) % HW_MOTION_SLOTS;
-    float prev[16], inv[16], d[16], t[16], r[16];
-    float jx, jy, step;
+    float prev[16], inv[16], d[16];
+    float step;
+    hw_between_t was;
     hw_consts_t *c;
+    qboolean posed_anew = false;
     unsigned ci;
     int i;
 
@@ -1304,29 +1359,34 @@ static unsigned hw_motion_consts(int id, const float *model,
         slot->view   = hw_view_count;
         slot->consts = HW_NO_MOTION;
         memcpy(slot->m, model, sizeof(slot->m));
+        memset(&slot->between, 0, sizeof(slot->between));
+        if (between)
+            slot->between = *between;
         return HW_NO_MOTION;
     }
     memcpy(prev, slot->m, sizeof(prev));
     memcpy(slot->m, model, sizeof(slot->m));
     slot->view   = hw_view_count;
     slot->consts = HW_NO_MOTION;
+    if (between)
+    {
+        /* Another model in its place is not a movement of this one. */
+        was = slot->between.mesh == between->mesh ? slot->between : *between;
+        slot->between = *between;
+        posed_anew = was.pose[0] != between->pose[0] || was.pose[1] != between->pose[1]
+                  || (was.blend != between->blend && was.pose[0] != was.pose[1]);
+    }
 
     step =  (float)fabs(prev[12] - model[12]) + (float)fabs(prev[13] - model[13])
           + (float)fabs(prev[14] - model[14]);
     if (step > HW_MOTION_MAX_STEP)
         return HW_NO_MOTION;
-    if (!fixed_to_view && !memcmp(prev, model, sizeof(prev)))
+    if (!fixed_to_view && !posed_anew && !memcmp(prev, model, sizeof(prev)))
         return HW_NO_MOTION;
     if (hw_num_consts >= HW_MAX_CONSTS)
         return HW_NO_MOTION;
 
-    if (fixed_to_view)
-    {
-        /* The weapon rides with the eye: it stays where it is. */
-        memset(r, 0, sizeof(r));
-        r[0] = r[5] = r[10] = r[15] = 1.0f;
-    }
-    else
+    if (!fixed_to_view)
     {
         /* Inverse of a rotation and a translation. */
         memset(inv, 0, sizeof(inv));
@@ -1341,36 +1401,16 @@ static unsigned hw_motion_consts(int id, const float *model,
         }
         inv[15] = 1.0f;
         hw_mat_mul(d, prev, inv);          /* world now to world then */
-        hw_mat_mul(t, hw_reproject, d);
-        /* hw_reproject is between unjittered clip spaces, the draw is
-         * in the jittered one: take the jitter off going in and put it
-         * on coming out, so the two cancel in the difference. */
-        jx = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
-        jy = (hw_dev->y_up ? -1.0f : 1.0f)
-           * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
-        /* r = T(j) * t * T(-j), written out */
-        memcpy(r, t, sizeof(r));
-        for (i = 0; i < 4; i++)
-        {
-            r[i * 4 + 0] += jx * t[i * 4 + 3];
-            r[i * 4 + 1] += jy * t[i * 4 + 3];
-        }
-        for (i = 0; i < 4; i++)
-            r[12 + i] -= jx * r[i] + jy * r[4 + i];
     }
-
-    c = hw_new_consts(&ci);
-    memcpy(c->mvp, mvp, sizeof(c->mvp));
-    for (i = 0; i < 4; i++)
+    /* The weapon rides with the eye. */
+    c = hw_motion_new(mvp, place, d, fixed_to_view, &ci);
+    if (between)
     {
-        c->eye_time[i] = r[0 * 4 + i];
-        c->params[i]   = r[1 * 4 + i];
-        c->tone[i]     = r[2 * 4 + i];
-        c->color[i]    = r[3 * 4 + i];
+        c->params[2] = between->blend;
+        c->tone[2]   = was.blend;
+        *between     = was;
     }
-    c->eye_time[2] = hw_dev->y_up ? 1.0f : 0.0f;
-    c->params[2]   = c->tone[2] = c->color[2] = 0.0f;
-    slot->consts   = ci;
+    slot->consts = ci;
     return ci;
 }
 
@@ -1568,7 +1608,7 @@ static void hw_draw_brush_entity(entity_t *e)
     c->eye_time[0] = org[0];
     c->eye_time[1] = org[1];
     c->eye_time[2] = org[2];
-    hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, false);
+    hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
     hw_light_set_consts(mvp);
     hw_flush_chains(ci);
     hw_draw_motion = HW_NO_MOTION;
@@ -2130,10 +2170,9 @@ static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
 }
 
 static void hw_add_posed(int pipe, int tex0, const hw_mesh_t *mesh,
-                               const hw_alias_t *a, unsigned consts, unsigned first)
+                         const hw_between_t *now, const hw_between_t *was,
+                         unsigned consts, unsigned first)
 {
-    const trivertx_t *poses = (const trivertx_t *)((const byte *)a->hdr + a->hdr->posedata);
-    const unsigned size = (unsigned)mesh->num_verts * (unsigned)sizeof(hw_pose_t);
     const unsigned before = hw_num_draws;
     hw_draw_t *d;
     int i;
@@ -2144,25 +2183,38 @@ static void hw_add_posed(int pipe, int tex0, const hw_mesh_t *mesh,
         return;
     d = &hw_draws[before];
     for (i = 0; i < 2; i++)
-        d->pose[i] = mesh->pose_at
-                   + (unsigned)((a->pose[i] - poses) / a->hdr->numverts) * size;
+    {
+        d->pose[i] = now->pose[i];
+        d->was[i]  = was->pose[i];
+    }
     d->st    = mesh->st_at;
     d->verts = (unsigned)mesh->num_verts;
 }
 
+/* Where in the poses' buffer the model's two are */
+static void hw_alias_between(hw_between_t *b, const hw_alias_t *a, const hw_mesh_t *mesh)
+{
+    const trivertx_t *poses = (const trivertx_t *)((const byte *)a->hdr + a->hdr->posedata);
+    const unsigned size = (unsigned)mesh->num_verts * (unsigned)sizeof(hw_pose_t);
+    int i;
+    for (i = 0; i < 2; i++)
+        b->pose[i] = mesh->pose_at
+                   + (unsigned)((a->pose[i] - poses) / a->hdr->numverts) * size;
+    b->blend = a->blend;
+    b->mesh  = mesh;
+}
+
 /* model takes the bytes of a pose to the world; the shader has them as
  * 0..1. */
-static void hw_posed_mvp(float *out, const float *viewproj, const float (*model)[3])
+static void hw_posed_place(float *out, const float (*model)[3])
 {
-    float m[16];
     int i, j;
     for (i = 0; i < 4; i++)
     {
         for (j = 0; j < 3; j++)
-            m[i * 4 + j] = i < 3 ? model[i][j] * 255.0f : model[i][j];
-        m[i * 4 + 3] = i < 3 ? 0.0f : 1.0f;
+            out[i * 4 + j] = i < 3 ? model[i][j] * 255.0f : model[i][j];
+        out[i * 4 + 3] = i < 3 ? 0.0f : 1.0f;
     }
-    hw_mat_mul(out, viewproj, m);
 }
 
 /* The constants of a posed draw (hw_model.vert) */
@@ -2221,8 +2273,9 @@ void hw_render_alias(const hw_alias_t *a)
     const hw_mesh_t *mesh;
     hw_texref_t *r;
     hw_consts_t *c;
-    float m[4][3], shadow[16], mvp[16];
+    float m[4][3], place[16], shadow[16], mvp[16];
     unsigned first, n, k, ci = hw_consts_world;
+    hw_between_t now, was;
     qboolean posed;
     int i;
 
@@ -2262,7 +2315,12 @@ void hw_render_alias(const hw_alias_t *a)
 
     first = hw_num_indices;
     if (posed)
+    {
         memcpy(&hw_frame.indices[first], mesh->indices, n * sizeof(unsigned));
+        hw_posed_place(place, (const float (*)[3])m);
+        hw_alias_between(&now, a, mesh);
+        was = now;
+    }
     else
     {
         const unsigned base = hw_alias_vertices(a, mesh, (const float (*)[3])m);
@@ -2280,9 +2338,9 @@ void hw_render_alias(const hw_alias_t *a)
         hw_shadow_viewproj(shadow, a);
         if (posed)
         {
-            hw_posed_mvp(mvp, shadow, (const float (*)[3])m);
+            hw_mat_mul(mvp, shadow, place);
             hw_shadow_color(hw_posed_consts(a, mvp, &si));
-            hw_add_posed(HW_PIPE_MODEL_SHADOW, hw_tex_white, mesh, a, si, first);
+            hw_add_posed(HW_PIPE_MODEL_SHADOW, hw_tex_white, mesh, &now, &now, si, first);
         }
         else
         {
@@ -2296,7 +2354,7 @@ void hw_render_alias(const hw_alias_t *a)
 
     if (posed)
     {
-        hw_posed_mvp(mvp, hw_viewproj, (const float (*)[3])m);
+        hw_mat_mul(mvp, hw_viewproj, place);
         hw_posed_consts(a, mvp, &ci);
     }
     else
@@ -2313,13 +2371,12 @@ void hw_render_alias(const hw_alias_t *a)
         }
         model[3]  = model[7] = model[11] = 0.0f;
         model[15] = 1.0f;
-        hw_draw_motion = hw_motion_consts(a->viewmodel ? -1 : a->motion_id, model,
-                                          mvp, a->viewmodel);
-        if (posed && hw_draw_motion != HW_NO_MOTION)
-            HW_CONSTS(hw_draw_motion)->params[2] = a->blend;
+        hw_draw_motion = hw_motion_consts(a->viewmodel ? -1 : a->motion_id, model, mvp,
+                                          posed ? place : NULL, a->viewmodel,
+                                          posed ? &was : NULL);
     }
     if (posed)
-        hw_add_posed(HW_PIPE_MODEL, r->tex, mesh, a, ci, first);
+        hw_add_posed(HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
     else
         hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
                     ci, first, n, HW_DRAW_SCISSOR);
@@ -2372,13 +2429,15 @@ static void hw_particle_instances(const particle_t *p, float unit, float tall)
     const unsigned at = hw_num_verts * (unsigned)sizeof(hw_vertex_t);
     hw_particle_t *out;
     hw_consts_t *c;
-    unsigned ci, n = 0, room;
+    unsigned ci, n = 0, room, count;
     float across = 0.0f, down = 0.0f;
+    const particle_t *head = p;
     int i;
 
     if (!p || !hw_room(2, 6) || hw_num_consts >= HW_MAX_CONSTS)
         return;
-    room = (HW_MAX_VERTS - hw_num_verts - 1) * 2;
+    /* twice as many with those of the last frame, a multiple of two */
+    room = (HW_MAX_VERTS - hw_num_verts - 1) / 2 * 2;
     memcpy(&hw_frame.verts[hw_num_verts], corners, sizeof(corners));
     out  = (hw_particle_t *)&hw_frame.verts[hw_num_verts + 1];
     for (; p && n < room; p = p->next, n++, out++)
@@ -2397,6 +2456,24 @@ static void hw_particle_instances(const particle_t *p, float unit, float tall)
     c->params[0] = across * unit;
     c->params[1] = down * unit * tall;
 
+    count = (n + 1) / 2;
+    if (hw_reproject_ok && hw_num_consts < HW_MAX_CONSTS)
+    {
+        /* And where they were in the last view, for the motion pass */
+        unsigned k;
+        out = (hw_particle_t *)&hw_frame.verts[hw_num_verts + 1 + count];
+        for (p = head, k = 0; k < n; p = p->next, k++, out++)
+        {
+            out->pos[0] = p->org[0] - p->vel[0] * r_particle_step;
+            out->pos[1] = p->org[1] - p->vel[1] * r_particle_step;
+            out->pos[2] = p->org[2] - p->vel[2] * r_particle_step;
+        }
+        count *= 2;
+        c = hw_motion_new(hw_viewproj, NULL, NULL, false, &hw_draw_motion);
+        c->params[2] = across * unit;
+        c->tone[2]   = down * unit * tall;
+    }
+
     hw_quad_indices(0);
     hw_add_draw(HW_PIPE_PARTICLE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
                 ci, first, 6, HW_DRAW_SCISSOR);
@@ -2407,8 +2484,10 @@ static void hw_particle_instances(const particle_t *p, float unit, float tall)
         d->pose[0]   = at + (unsigned)sizeof(hw_vertex_t);
         d->verts     = 4;
         d->instances = n;
+        d->was[0]    = d->pose[0] + (n + 1) / 2 * (unsigned)sizeof(hw_vertex_t);
     }
-    hw_num_verts += 1 + (n + 1) / 2;
+    hw_draw_motion = HW_NO_MOTION;
+    hw_num_verts  += 1 + count;
 }
 
 static void hw_dispatch_particles(struct particle_s *head)

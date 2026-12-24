@@ -588,6 +588,8 @@ void R_RocketTrail(vec3_t start, vec3_t end, int type)
 CL_RunParticles
 ===============
 */
+float r_particle_step;	/* seconds the particles last moved on */
+
 void CL_RunParticles(void)
 {
    particle_t *p, *kill;
@@ -598,6 +600,8 @@ void CL_RunParticles(void)
    float time2     = frametime * 10;	/* 15; */
    float time1     = frametime * 5;
    float dvel      = frametime * 4;
+
+   r_particle_step = frametime;
 
    for (;;) {
       kill = active_particles;
