@@ -240,6 +240,7 @@ void HL_ChangeAngle(hl_edict_t *e, int axis, float ideal, float speed);
 /* hl_save.c */
 qboolean HL_OpenForLoad(const char *map);
 void HL_LevelsState(state_t *st);
+void HL_ClientMoreState(state_t *st, qboolean older);
 void HL_ForgetLevels(void);
 qboolean HL_LastSave(char *name, size_t size);
 qboolean HL_ChangeLevel(const char *map, const char *spot, qboolean landmark);

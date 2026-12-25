@@ -74,6 +74,30 @@ static hl_sprite_t hl_sprites[HL_SPRITES];
 static entity_t hl_spriteents[HL_SPRITES];
 static hl_look_t hl_spritelooks[HL_SPRITES];
 
+/* What the client keeps of a beam; one that follows something leaves lines */
+enum { BEAM_FREE, BEAM_LINE, BEAM_RING, BEAM_CYLINDER, BEAM_DISK, BEAM_TORUS, BEAM_FOLLOW };
+#define HL_BEAMS 128
+typedef struct {
+    int kind, model;
+    int ends[2];		/* whom it is tied to, or 0 */
+    vec3_t from, to;
+    float start, die, life;
+    float width, noise, bright, rate, scroll;
+    int frame, fades, serial, colour;
+} hl_kept_beam_t;
+static hl_kept_beam_t hl_kept[HL_BEAMS];
+static hl_beam_t hl_beams[HL_BEAMS + 64];	/* as they are shown */
+static int hl_num_beams;
+
+/* Whose mouth moves to what he says */
+#define HL_VOICES 16
+typedef struct {
+    int ent;			/* 0: free */
+    float start;
+    char name[64];
+} hl_voice_t;
+static hl_voice_t hl_voices[HL_VOICES];
+
 static int hl_duck, hl_attack2, hl_reload;
 static char hl_msgnames[256][32];
 static char *hl_sentences;
@@ -210,6 +234,46 @@ HL_ClientWaveLength(const char *name)
     if (!strncmp(name, "sound/", 6))
 	name += 6;
     return (unsigned)(HL_SoundLength(name) * 1000.0f);
+}
+
+/* He says this now, or nothing (NULL) */
+static void
+HL_Voice(int ent, const char *name)
+{
+    hl_voice_t *v = NULL;
+    int i;
+
+    for (i = 0; i < HL_VOICES; i++)
+	if (hl_voices[i].ent == ent)
+	    v = &hl_voices[i];
+    for (i = 0; !v && name && i < HL_VOICES; i++)
+	if (!hl_voices[i].ent)
+	    v = &hl_voices[i];
+    if (!v || ent < 2)
+	return;
+    memset(v, 0, sizeof(*v));
+    if (!name)
+	return;
+    v->ent = ent;
+    v->start = (float)hls.time;
+    strlcpy(v->name, name, sizeof(v->name));
+}
+
+/* How far his mouth is open: as loud as he is just now */
+static byte
+HL_Mouth(int ent)
+{
+    int i;
+
+    for (i = 0; i < HL_VOICES; i++)
+	if (hl_voices[i].ent == ent) {
+	    const float now = (float)hls.time - hl_voices[i].start;
+	    const int loud = S_Loudness(S_PrecacheSound(hl_voices[i].name), now);
+	    if (loud < 0)
+		hl_voices[i].ent = 0;	/* it is over */
+	    return (byte)(loud < 0 ? 0 : loud > 255 ? 255 : loud);
+	}
+    return 0;
 }
 
 /* A line of sentences.txt by its name or its number, or NULL */
@@ -353,6 +417,8 @@ HL_Speak(void)
 	    sp->wait += HL_SoundLength(w);
 	    S_StartSound(sp->ent, sp->channel, S_PrecacheSound(w), sp->org, sp->volume,
 			 sp->attenuation);
+	    if (sp->channel == 2)
+		HL_Voice(sp->ent, w);
 	}
     }
 }
@@ -371,6 +437,8 @@ HL_ClientSound(int ent, int channel, const char *sample, const float *org,
 	channel = 2;
     if (flags & 32) {
 	S_StopSound(ent, channel);
+	if (channel == 2)
+	    HL_Voice(ent, NULL);
 	for (i = 0; i < HL_SPEAKERS; i++)
 	    if (hl_speakers[i].ent == ent && hl_speakers[i].channel == channel)
 		hl_speakers[i].count = 0;
@@ -385,10 +453,12 @@ HL_ClientSound(int ent, int channel, const char *sample, const float *org,
     }
     if (*sample == '*')
 	sample++;
-    if (channel == 2)
+    if (channel == 2) {
 	for (i = 0; i < HL_SPEAKERS; i++)
 	    if (hl_speakers[i].ent == ent && hl_speakers[i].channel == channel)
 		hl_speakers[i].count = 0;
+	HL_Voice(ent, sample);
+    }
     /* (the player is always at his own ears) */
     S_StartSound(ent == 1 ? cl.viewentity : ent, channel, S_PrecacheSound(sample), at,
 		 volume > 1 ? 1 : volume, attenuation);
@@ -441,13 +511,13 @@ HL_Colour(int r, int g, int b)
     return c;
 }
 
-/* A beam, as a line of specks */
+/* The way of a bullet, as a line of specks */
 static void
-HL_Beam(const vec3_t from, const vec3_t to, float life, int noise, byte colour)
+HL_Tracer(const vec3_t from, const vec3_t to, float life, byte colour)
 {
     vec3_t dir, p;
     float len;
-    int i, j, n;
+    int i, n;
 
     VectorSubtract(to, from, dir);
     len = VectorNormalize(dir);
@@ -456,11 +526,48 @@ HL_Beam(const vec3_t from, const vec3_t to, float life, int noise, byte colour)
 	n = 256;
     for (i = 0; i <= n; i++) {
 	VectorMA(from, n ? len * i / n : 0, dir, p);
-	if (noise)
-	    for (j = 0; j < 3; j++)
-		p[j] += HL_RandomFloat(-1, 1) * noise * 0.1f;
 	R_AddSpeck(p, colour, life);
     }
+}
+
+static qboolean
+HL_IsSprite(int model)
+{
+    return model > 0 && model < HL_MODELS && hls.models[model]
+	&& hls.models[model]->type == mod_sprite;
+}
+
+/* One in the place of which another may be put is the one that ends first */
+static hl_kept_beam_t *
+HL_AddBeam(int kind, int model, const vec3_t from, const vec3_t to, float life)
+{
+    hl_kept_beam_t *b = NULL;
+    int i;
+
+    if (!HL_IsSprite(model))
+	return NULL;
+    for (i = 0; i < HL_BEAMS; i++) {
+	if (hl_kept[i].kind == BEAM_FREE) {
+	    b = &hl_kept[i];
+	    break;
+	}
+	if (hl_kept[i].kind != BEAM_FOLLOW && (!b || hl_kept[i].die < b->die))
+	    b = &hl_kept[i];
+    }
+    if (!b)
+	return NULL;
+    memset(b, 0, sizeof(*b));
+    b->kind = kind;
+    b->model = model;
+    VectorCopy(from, b->from);
+    VectorCopy(to, b->to);
+    b->start = (float)hls.time;
+    b->life = life;
+    b->die = b->start + life;
+    b->width = 1;
+    b->bright = 1;
+    b->colour = 0xffffff;
+    return b;
 }
 
 static void
@@ -522,15 +629,22 @@ HL_Sparks(const vec3_t org, const vec3_t dir, int count)
     R_RunParticleEffect(o, d, 224, count);
 }
 
+static const hl_edict_t *
+HL_EdictOf(int code)
+{
+    const int num = code & 0xfff;
+
+    return num > 0 && num < hls.num_edicts && !HL_Edict(num)->isfree ? HL_Edict(num) : NULL;
+}
+
 static qboolean
 HL_BeamEnd(int code, vec3_t org)
 {
     const int num = code & 0xfff, att = (code >> 12) & 15;
-    const hl_edict_t *e;
+    const hl_edict_t *e = HL_EdictOf(code);
 
-    if (num <= 0 || num >= hls.num_edicts || HL_Edict(num)->isfree)
+    if (!e)
 	return false;
-    e = (HL_Edict(num));
     if (num == 1) {
 	/* (out of the gun he holds) */
 	vec3_t f, r, u;
@@ -575,6 +689,27 @@ HL_Explosion(const vec3_t org, int sprite, float scale, float rate, int flags)
 	HL_ClientSound(0, 0, sounds[HL_RandomLong(0, 2)], o, 1, 0.3f, 0, 100);
 }
 
+/* What all beams are told of but where they are; it may have found no room */
+static void
+HL_ReadBeam(hl_read_t *r, hl_kept_beam_t *b)
+{
+    int v[10], i;
+
+    for (i = 0; i < 10; i++)
+	v[i] = HL_ReadByte(r);
+    if (!b)
+	return;
+    b->frame = v[0];
+    b->rate = v[1] * 0.1f;
+    b->life = v[2] * 0.1f;
+    b->die = b->start + b->life;
+    b->width = v[3] * 0.1f;
+    b->noise = v[4] * 0.01f;
+    b->colour = v[5] << 16 | v[6] << 8 | v[7];
+    b->bright = v[8] / 255.0f;
+    b->scroll = v[9] * 0.1f;
+}
+
 static void
 HL_TempEntity(hl_read_t *r)
 {
@@ -588,8 +723,9 @@ HL_TempEntity(hl_read_t *r)
     case 7:
     case 8:			/* ... between two */
     case 24: {
-	int s, e, frame, rate, life, width, noise, red, green, blue;
+	int s = 0, e = 0, life, width, noise;
 	qboolean ok = true;
+	hl_kept_beam_t *beam;
 	if (type == 0 || type == 7)
 	    HL_ReadCoords(r, a);
 	else {
@@ -602,21 +738,23 @@ HL_TempEntity(hl_read_t *r)
 	} else
 	    HL_ReadCoords(r, b);
 	if (type == 7) {
-	    HL_Beam(a, b, 0.2f, 20, HL_Colour(255, 255, 255));
+	    life = HL_ReadByte(r);
+	    width = HL_ReadByte(r);
+	    noise = HL_ReadByte(r);
+	    beam = HL_AddBeam(BEAM_LINE, HL_ReadShort(r), a, b, life * 0.1f);
+	    if (beam) {
+		beam->width = width * 0.1f;
+		beam->noise = noise * 0.01f;
+	    }
 	    break;
 	}
-	HL_ReadShort(r);
-	frame = HL_ReadByte(r);
-	rate = HL_ReadByte(r);
-	life = HL_ReadByte(r);
-	width = HL_ReadByte(r);
-	noise = HL_ReadByte(r);
-	red = HL_ReadByte(r);
-	green = HL_ReadByte(r);
-	blue = HL_ReadByte(r);
-	(void)frame; (void)rate; (void)width;
-	if (ok)
-	    HL_Beam(a, b, life * 0.1f, noise, HL_Colour(red, green, blue));
+	i = HL_ReadShort(r);
+	beam = ok ? HL_AddBeam(type == 24 ? BEAM_RING : BEAM_LINE, i, a, b, 0) : NULL;
+	HL_ReadBeam(r, beam);
+	if (beam) {
+	    beam->ends[0] = s;
+	    beam->ends[1] = e;
+	}
 	break;
     }
     case 2:			/* a shot in a wall */
@@ -650,7 +788,7 @@ HL_TempEntity(hl_read_t *r)
     case 6:			/* a bullet seen going by */
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
-	HL_Beam(a, b, 0.05f, 0, HL_Colour(255, 220, 120));
+	HL_Tracer(a, b, 0.05f, HL_Colour(255, 220, 120));
 	break;
     case 9:
 	HL_ReadCoords(r, a);
@@ -699,40 +837,49 @@ HL_TempEntity(hl_read_t *r)
     case 18:
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
-	HL_Beam(a, b, 0.1f, 0, HL_Colour(255, 255, 255));
+	HL_Tracer(a, b, 0.1f, HL_Colour(255, 255, 255));
 	i = HL_ReadShort(r);
 	i = HL_ReadShort(r);
 	HL_AddSprite(i, b, 1, 10, 0, HL_RENDER_ADD, 255);
 	break;
     case 19:			/* rings that grow: ... */
     case 20:
-    case 21: {
-	int life, red, green, blue;
-	float radius;
-	byte c;
+    case 21:
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
-	HL_ReadShort(r);
-	HL_ReadByte(r);
-	HL_ReadByte(r);
-	life = HL_ReadByte(r);
-	HL_ReadByte(r);
-	HL_ReadByte(r);
-	red = HL_ReadByte(r);
-	green = HL_ReadByte(r);
-	blue = HL_ReadByte(r);
-	c = HL_Colour(red, green, blue);
-	radius = (b[2] - a[2]) * 0.5f;
-	for (i = 0; i < 64; i++) {	/* (... where they come to) */
-	    float t = (float)(i * M_PI / 32);
-	    vec3_t p;
-	    p[0] = a[0] + cosf(t) * radius;
-	    p[1] = a[1] + sinf(t) * radius;
-	    p[2] = a[2];
-	    R_AddSpeck(p, c, life * 0.1f);
+	i = HL_ReadShort(r);
+	HL_ReadBeam(r, HL_AddBeam(type == 19 ? BEAM_TORUS : type == 20 ? BEAM_DISK
+				  : BEAM_CYLINDER, i, a, b, 0));
+	break;
+    case 22: {			/* what follows somebody */
+	hl_kept_beam_t *beam;
+	i = HL_ReadShort(r);
+	j = HL_ReadShort(r);
+	beam = HL_BeamEnd(i, a) ? HL_AddBeam(BEAM_FOLLOW, j, a, a, 0) : NULL;
+	j = HL_ReadByte(r);
+	k = HL_ReadByte(r);
+	if (beam) {
+	    beam->ends[0] = i;
+	    beam->serial = HL_EdictOf(i)->serial;
+	    beam->life = j * 0.1f;
+	    beam->width = k * 0.1f;
+	}
+	i = HL_ReadByte(r) << 16;
+	i |= HL_ReadByte(r) << 8;
+	i |= HL_ReadByte(r);
+	j = HL_ReadByte(r);
+	if (beam) {
+	    beam->colour = i;
+	    beam->bright = j / 255.0f;
 	}
 	break;
     }
+    case 99:			/* no more of somebody's */
+	j = HL_ReadShort(r) & 0xfff;
+	for (i = 0; i < HL_BEAMS; i++)
+	    if ((hl_kept[i].ends[0] & 0xfff) == j && j)
+		hl_kept[i].kind = BEAM_FREE;
+	break;
     case 23:			/* a glow that goes out */
 	HL_ReadCoords(r, a);
 	i = HL_ReadShort(r);
@@ -973,9 +1120,13 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 		HL_BulletHole(&tr, ev->name);
 	    }
 	    if (!strcmp(ev->name, "gauss")) {
+		hl_kept_beam_t *b;
 		VectorMA(eye, 6, r, eye);
 		VectorMA(eye, -6, u, eye);
-		HL_Beam(eye, tr.endpos, 0.1f, 0, HL_Colour(255, 170, 40));
+		b = HL_AddBeam(BEAM_LINE, HL_ModelIndex("sprites/smoke.spr", false),
+			       eye, tr.endpos, 0.1f);
+		if (b)
+		    b->colour = 0xff8000;
 	    }
 	}
 	break;
@@ -1114,6 +1265,9 @@ HL_ClientNewMap(void)
     memset(hl_seen, 0, sizeof(hl_seen));
     memset(hl_sprites, 0, sizeof(hl_sprites));
     memset(hl_speakers, 0, sizeof(hl_speakers));
+    memset(hl_kept, 0, sizeof(hl_kept));
+    memset(hl_voices, 0, sizeof(hl_voices));
+    hl_num_beams = 0;
     S_StopAllSounds(true);
 
     cl.maxclients = 1;
@@ -1191,6 +1345,29 @@ HL_ClientState(state_t *st)
 	for (j = 0; j < HL_WORDS; j++)
 	    hl_speakers[i].words[j][39] = 0;
     }
+}
+
+/* What came to it with the second version of the states: an older one has
+ * none of it */
+void
+HL_ClientMoreState(state_t *st, qboolean older)
+{
+    int i;
+
+    if (older) {
+	memset(hl_kept, 0, sizeof(hl_kept));
+	memset(hl_voices, 0, sizeof(hl_voices));
+	return;
+    }
+    State_Block(st, hl_kept, (int)(sizeof(hl_kept) / 4));
+    State_Block(st, hl_voices, (int)(sizeof(hl_voices) / 4));
+    if (!st->loading)
+	return;
+    for (i = 0; i < HL_BEAMS; i++)
+	if (hl_kept[i].kind < BEAM_FREE || hl_kept[i].kind > BEAM_FOLLOW)
+	    hl_kept[i].kind = BEAM_FREE;
+    for (i = 0; i < HL_VOICES; i++)
+	hl_voices[i].name[sizeof(hl_voices[i].name) - 1] = 0;
 }
 
 /* Everything is loaded: the player opens his eyes. */
@@ -1311,6 +1488,7 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 	    look->left = 1;
 	}
 	HL_EdictPose(e, &look->pose);
+	look->pose.mouth = HL_Mouth(num);
 	frame = seq ? Studio_Frame(seq, &look->pose, hls.time) : 0;
 	if (look->left > 0) {
 	    look->left -= (float)host_frametime * 5;
@@ -1334,11 +1512,44 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 	cl_visedicts[cl_numvisedicts++] = *ent;
 }
 
+/* One more to draw, or NULL */
+static hl_beam_t *
+HL_NewBeam(int model, int shape, const vec3_t from, const vec3_t to)
+{
+    hl_beam_t *b;
+
+    if (!HL_IsSprite(model) || hl_num_beams == HL_BEAMS + 64)
+	return NULL;
+    b = &hl_beams[hl_num_beams++];
+    memset(b, 0, sizeof(*b));
+    b->sprite = hls.models[model];
+    b->shape = shape;
+    VectorCopy(from, b->from);
+    VectorCopy(to, b->to);
+    b->time = (float)hls.time;
+    /* (another way sixty times a second, the same whoever asks) */
+    b->seed = ((unsigned)(int)(hls.time * 60) * 2654435761u) ^ (unsigned)(hl_num_beams * 40503);
+    return b;
+}
+
+/* A ring that has its two ends across from each other */
+static void
+HL_RingBetween(hl_beam_t *b)
+{
+    vec3_t way;
+
+    VectorSubtract(b->to, b->from, way);
+    b->radius = Length(way) * 0.5f;
+    VectorMA(b->from, 0.5f, way, b->from);
+}
+
 static void
 HL_ShowBeam(const hl_edict_t *e)
 {
     vec3_t a, b;
     qboolean ok = true;
+    hl_beam_t *beam;
+    int i;
 
     if (EV2(e)->effects & HL_EF_NODRAW)
 	return;
@@ -1349,15 +1560,94 @@ HL_ShowBeam(const hl_edict_t *e)
 	ok = HL_BeamEnd(EV2(e)->skin, b);
 	break;
     case 2:			/* two */
+    case 3:
 	ok = HL_BeamEnd(EV2(e)->sequence, a) && HL_BeamEnd(EV2(e)->skin, b);
 	break;
     default:
 	break;
     }
-    if (ok)
-	HL_Beam(a, b, 0.001f, EV2(e)->body, HL_Colour((int)EV2(e)->rendercolor[0],
-						   (int)EV2(e)->rendercolor[1],
-						   (int)EV2(e)->rendercolor[2]));
+    beam = ok ? HL_NewBeam(EV2(e)->modelindex, (EV2(e)->rendermode & 15) == 3
+			   ? HL_BEAM_TORUS : HL_BEAM_LINE, a, b) : NULL;
+    if (!beam)
+	return;
+    beam->flags = EV2(e)->rendermode & 0xf0;
+    beam->frame = (int)EV2(e)->frame;
+    beam->width = EV2(e)->scale * 0.1f;
+    beam->noise = EV2(e)->body * 0.01f;
+    beam->scroll = EV2(e)->animtime * 0.1f;
+    beam->bright = HL_RenderAmount(e, HL_NUM(e)) / 255.0f;
+    for (i = 0; i < 3; i++)
+	beam->color[i] = (byte)EV2(e)->rendercolor[i];
+    if (beam->shape == HL_BEAM_TORUS)
+	HL_RingBetween(beam);
+}
+
+static void
+HL_ShowBeams(void)
+{
+    static const int shapes[] = {
+	0, HL_BEAM_LINE, HL_BEAM_TORUS, HL_BEAM_CYLINDER, HL_BEAM_DISK, HL_BEAM_TORUS, HL_BEAM_LINE
+    };
+    const float now = (float)hls.time;
+    int i;
+
+    for (i = 0; i < HL_BEAMS; i++) {
+	hl_kept_beam_t *k = &hl_kept[i], *left;
+	const qboolean grows = k->kind >= BEAM_CYLINDER && k->kind <= BEAM_TORUS;
+	hl_beam_t *b;
+	if (k->kind == BEAM_FREE)
+	    continue;
+	if (k->kind == BEAM_FOLLOW) {
+	    const hl_edict_t *e = HL_EdictOf(k->ends[0]);
+	    if (!e || e->serial != k->serial || !HL_BeamEnd(k->ends[0], k->to)) {
+		k->kind = BEAM_FREE;
+		continue;
+	    }
+	    if (now - k->start >= 0.05f) {
+		left = HL_AddBeam(BEAM_LINE, k->model, k->from, k->to, k->life);
+		if (left) {
+		    left->width = k->width;
+		    left->colour = k->colour;
+		    left->bright = k->bright;
+		    left->fades = 1;
+		}
+		VectorCopy(k->to, k->from);
+		k->start = now;
+	    }
+	} else if (k->die < now
+		   || (k->ends[0] && !HL_BeamEnd(k->ends[0], k->from))
+		   || (k->ends[1] && !HL_BeamEnd(k->ends[1], k->to))) {
+	    k->kind = BEAM_FREE;
+	    continue;
+	}
+	b = HL_NewBeam(k->model, shapes[k->kind], k->from, k->to);
+	if (!b)
+	    continue;
+	b->frame = k->frame + (int)((now - k->start) * k->rate);
+	if (b->sprite->numframes > 0)
+	    b->frame %= b->sprite->numframes;
+	b->width = k->width;
+	b->noise = k->noise;
+	b->scroll = k->scroll;
+	b->bright = k->bright;
+	b->color[0] = (byte)(k->colour >> 16);
+	b->color[1] = (byte)(k->colour >> 8);
+	b->color[2] = (byte)k->colour;
+	if (k->fades && k->life > 0)
+	    b->bright *= (k->die - now) / k->life;
+	if (k->kind == BEAM_RING)
+	    HL_RingBetween(b);
+	else if (grows)
+	    b->radius = k->life > 0
+		? fabsf(k->to[2] - k->from[2]) * (now - k->start) / k->life : 0;
+    }
+}
+
+int
+HL_Beams(const hl_beam_t **list)
+{
+    *list = hl_beams;
+    return hls.active ? hl_num_beams : 0;
 }
 
 static void
@@ -1549,6 +1839,7 @@ HL_ReadFromServer(void)
     HL_HudFrame();
     HL_PlayerState();
     cl_numvisedicts = 0;
+    hl_num_beams = 0;
     if (hls.view && !hls.view->isfree) {
 	/* through a camera */
 	entity_t *ent = &cl_entities[1];
@@ -1595,6 +1886,7 @@ HL_ReadFromServer(void)
 	if (EV2(e)->effects & (EF_DIMLIGHT | HL_EF_LIGHT))
 	    HL_Light(EV1(e)->origin, 200, 0.001f, i);
     }
+    HL_ShowBeams();
     HL_ShowSprites();
     HL_Speak();
     CL_UpdateTEnts();

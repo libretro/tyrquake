@@ -47,7 +47,7 @@
 #endif
 
 #define STATE_MAGIC   0x54535154	/* "TQST" */
-#define STATE_VERSION 1
+#define STATE_VERSION 2	/* (1 is read too: see HL_ClientMoreState) */
 
 enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2 };
 
@@ -435,8 +435,10 @@ State_Game(state_t *st, const state_header_t *h)
 	H2_State(st);
     Cmd_State(st);
     S_State(st);
-    if (h->kind == STATE_HALFLIFE)
+    if (h->kind == STATE_HALFLIFE) {
 	HL_LevelsState(st);
+	HL_ClientMoreState(st, h->version < 2);
+    }
     if (h->kind == STATE_HEXEN2)
 	H2_PartState(st);
     else if (h->kind != STATE_IDLE)
@@ -820,7 +822,7 @@ State_Load(const void *data, size_t size)
     st->size    = size;
     st->loading = true;
     State_Words(st, h, HEADER_WORDS);
-    if (h->magic != STATE_MAGIC || h->version != STATE_VERSION
+    if (h->magic != STATE_MAGIC || h->version < 1 || h->version > STATE_VERSION
 	|| h->used < (int)(HEADER_WORDS * sizeof(int)) || (h->used & 3)
 	|| (size_t)h->used > size)
 	return false;

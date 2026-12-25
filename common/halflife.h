@@ -52,6 +52,16 @@ byte *HL_OwnPalette(const byte *rgb, int hole);
 /* Colours of red, green and blue in Quake's palette, away from those that
  * ignore light */
 void HL_PaletteMap(byte *map, const byte *rgb, int colours);
+/* Its light.  Half-Life lights a texture up to its own colours and no more,
+ * and bends light and textures so that what is dark is seen.  hl_light: for
+ * each of 256 sums of a surface's light, the 8.8 value that Quake's drawing
+ * takes, 128 the texture as it is; NULL where Quake's level is drawn. */
+extern const unsigned short *hl_light;
+extern struct cvar_s r_hl_light;	/* 0: lit as Quake is, from the next level on */
+void HL_UseLight(qboolean halflife);
+int HL_ModelLight(int light);		/* the same for models, 0 to 255 */
+/* 256 colours of a texture as they are shown */
+void HL_BendPalette(byte *out, const byte *rgb, int colours);
 /* Animations with a frame missing stand still. */
 void HL_CheckAnimations(texture_t **textures, int count);
 

@@ -104,7 +104,8 @@ static void Init(void)
 
 static int frames, settled = -1;	/* those of the level before there is a player */
 static int ruled, moves, crated;
-static hl_edict_t *turner, *crate;
+static hl_edict_t *turner, *crate, *speaker;
+static int beam;
 
 static hl_edict_t *Thing(const float *at, int solid, int movetype, const float *mins,
 			 const float *maxs)
@@ -254,9 +255,15 @@ static int Spawn(hl_edict_t *e)
     if (o->kind == BOX) {
 	eng.precache_model("models/test.mdl");
 	eng.set_model(e, "models/test.mdl");
+	eng.precache_sound("test.wav");
+	speaker = e;
 	E2(e)->framerate = 1;
 	E2(e)->animtime = globals->time;
 	eng.set_origin(e, E1(e)->origin);
+    }
+    if (o->kind == WORLD) {
+	beam = eng.precache_model("sprites/beam.spr");
+	speaker = 0;
     }
     if (o->kind == GLASS) {
 	eng.set_model(e, "*1");
@@ -475,6 +482,20 @@ static void Mark(hl_edict_t *e)
     eng.write_byte(eng.decal_index("{mark"));
     eng.message_end();
 }
+/* "test_beam": a straight one across the view, for ten seconds */
+static void Beam(hl_edict_t *e)
+{
+    static const int rest[] = { 0, 0, 100, 60, 0, 0, 200, 0, 255, 0 };
+    int i;
+    eng.message_begin(0, 23, 0, 0);
+    eng.write_byte(0);
+    for (i = 0; i < 6; i++)
+	eng.write_coord(E1(e)->origin[i % 3] + (i % 3 == 2 ? 28 : i % 3 ? 100 : i ? 60 : -60));
+    eng.write_short(beam);
+    for (i = 0; i < 10; i++)
+	eng.write_byte(rest[i]);
+    eng.message_end();
+}
 static void Command(hl_edict_t *e)
 {
     static const int weapon[] = { 2, 90, 255, 255, 1, 1, 2, 0 }, current[] = { 1, 2, 30 };
@@ -485,6 +506,15 @@ static void Command(hl_edict_t *e)
     int far_y = (int)(E1(e)->origin[1] + 400) * 8, x = (int)E1(e)->origin[0] * 8;
     if (Same(eng.cmd_argv(0), "test_mark")) {
 	Mark(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_beam")) {
+	Beam(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_say")) {
+	if (speaker)
+	    eng.emit_sound(speaker, 2, "test.wav", 1, 0.8f, 0, 100);
 	return;
     }
     if (!Same(eng.cmd_argv(0), "test_show"))

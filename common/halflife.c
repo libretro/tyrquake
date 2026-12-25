@@ -35,6 +35,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  */
 
 #include <ctype.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -293,6 +294,66 @@ HL_PaletteMap(byte *map, const byte *rgb, int colours)
 
     for (i = 0; i < colours; i++, rgb += 3)
 	map[i] = HL_NearestColour(rgb[0], rgb[1], rgb[2]);
+}
+
+/*
+================
+Light
+
+By the settings that its config.cfg comes with: gamma 2.5, brightness 1, and
+2.5 and 2 for what the light and the textures were made with.
+================
+*/
+#define HL_GAMMA 2.5f
+#define HL_TEXGAMMA 2.0f
+#define HL_DARK 0.05f	/* (brightness 1) up to here is raised to an eighth */
+
+cvar_t r_hl_light = { "r_hl_light", "1", true };
+const unsigned short *hl_light;
+static unsigned short hl_surflight[256], hl_modellight[256];
+
+static float
+HL_Bent(float light)
+{
+    float f = powf(light > 1 ? 1 : light, HL_GAMMA);
+
+    f = f <= HL_DARK ? f / HL_DARK * 0.125f
+	: 0.125f + (f - HL_DARK) / (1 - HL_DARK) * 0.875f;
+    return powf(f, 1 / HL_GAMMA);
+}
+
+void
+HL_UseLight(qboolean halflife)
+{
+    /* what a style of full light comes to there, Quake's (264) taken out */
+    const float scale = powf(2, 1 / HL_GAMMA) * 256 / 255 / 256;
+    int i;
+
+    halflife = halflife && r_hl_light.value;
+    hl_light = halflife ? hl_surflight : NULL;
+    for (i = 0; i < 256 && halflife; i++) {
+	hl_surflight[i] = (unsigned short)(HL_Bent(i * scale) * (128 << 8));
+	hl_modellight[i] = (unsigned short)(HL_Bent(i / 255.0f) * 128 + 0.5f);
+    }
+}
+
+int
+HL_ModelLight(int light)
+{
+    return hl_light ? hl_modellight[light < 0 ? 0 : light > 255 ? 255 : light] : light;
+}
+
+void
+HL_BendPalette(byte *out, const byte *rgb, int colours)
+{
+    int i;
+
+    if (!r_hl_light.value) {
+	memcpy(out, rgb, (size_t)colours * 3);
+	return;
+    }
+    for (i = 0; i < colours * 3; i++)
+	out[i] = (byte)(powf(rgb[i] / 255.0f, HL_TEXGAMMA / HL_GAMMA) * 255 + 0.5f);
 }
 
 static hl_own_t *
@@ -564,9 +625,11 @@ HL_BuildTexture(const miptex_t *mt, int avail)
 	colours = 256;
     if ((unsigned)avail - end - 2 < (unsigned)colours * 3)
 	return NULL;
+    memset(colour, 0, sizeof(colour));
+    HL_BendPalette(colour, pal, colours);
+    pal = colour;
     memset(map, 0, sizeof(map));
-    for (i = 0; i < colours; i++)
-	map[i] = HL_NearestColour(pal[i * 3], pal[i * 3 + 1], pal[i * 3 + 2]);
+    HL_PaletteMap(map, pal, colours);
     if (fence)
 	map[HL_HOLE] = HL_HOLE;
 
@@ -589,8 +652,6 @@ HL_BuildTexture(const miptex_t *mt, int avail)
     pixels = (int)(w * h / 64 * 85);
     tx = (texture_t *)Hunk_Alloc(sizeof(*tx) + pixels);
     own = raw = (byte *)Hunk_Alloc(pixels);
-    memset(colour, 0, sizeof(colour));
-    memcpy(colour, pal, (size_t)colours * 3);
     HL_KeepOwn((const byte *)tx + sizeof(*tx), own,
 	       HL_OwnPalette(colour, fence ? HL_HOLE : -1));
     memcpy(tx->name, mt->name, sizeof(tx->name) - 1);

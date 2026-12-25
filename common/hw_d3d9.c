@@ -521,6 +521,8 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             IDirect3DDevice9_SetPixelShader(dev, pd->input == HW_IN_PARTICLES
                                             ? d9_particle_fs : d9_fs[pd->fs]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, pd->blend ? TRUE : FALSE);
+            IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND,
+                                            pd->blend == 2 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ZENABLE, pd->depth_test ? D3DZB_TRUE : D3DZB_FALSE);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ZWRITEENABLE, pd->depth_write ? TRUE : FALSE);
             cur_pipe = d->pipe;

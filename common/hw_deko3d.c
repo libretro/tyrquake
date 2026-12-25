@@ -838,7 +838,8 @@ static void dkr_bind_pipe(const hw_pipe_desc_t *p, const hw_pipe_desc_t *was)
         {
             DkBlendState bs;
             dkBlendStateDefaults(&bs);
-            dkBlendStateSetFactors(&bs, DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha,
+            dkBlendStateSetFactors(&bs, DkBlendFactor_SrcAlpha,
+                                   p->blend == 2 ? DkBlendFactor_One : DkBlendFactor_InvSrcAlpha,
                                    DkBlendFactor_SrcAlpha, DkBlendFactor_InvSrcAlpha);
             dkCmdBufBindBlendStates(cmd, 0, &bs, 1);
         }

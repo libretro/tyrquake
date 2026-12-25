@@ -105,7 +105,8 @@ def pack(files):
 
 def model():
     """Two cubes, one on top of the other, each on a bone; the upper one
-    turns.  Its skin has four colours and a hole."""
+    turns, and rises as he who has it speaks.  Its skin has four colours and
+    a hole."""
     out = bytearray(244)
 
     def put(data):
@@ -119,9 +120,10 @@ def model():
 
     bones = b""
     for i, z in enumerate((0.0, 40.0)):
-        bones += name("bone%d" % i, 32) + struct.pack("<2i6i", i - 1, 0, *[-1] * 6)
+        bones += name("bone%d" % i, 32) + struct.pack("<2i6i", i - 1, 0, -1, -1, i - 1, -1, -1, -1)
         bones += struct.pack("<12f", 0, 0, z, 0, 0, 0, *[1 / 64.0] * 6)
     bones = put(bones)
+    mouth = put(struct.pack("<2i2f2i", 1, 4, 0, 40, 0, 4))
     box = put(struct.pack("<2i6f", 0, 1, -16, -16, 0, 16, 16, 32))
     # 20 pictures: the upper bone goes round by a turn, in 1/64 of a radian
     turn = [int(k * 402 / 20) for k in range(20)]
@@ -165,11 +167,18 @@ def model():
     ref = put(struct.pack("<h", 0))
     head = b"IDST" + struct.pack("<i", 10) + name("test.mdl", 64) + struct.pack("<i", len(out))
     head += struct.pack("<3f6f6fi", 0, 0, 60, -16, -16, 0, 16, 16, 64, *[0] * 6, 0)
-    head += struct.pack("<8i", 2, bones, 0, 0, 1, box, 1, seq) + struct.pack("<2i", 1, group)
+    head += struct.pack("<8i", 2, bones, 1, mouth, 1, box, 1, seq) + struct.pack("<2i", 1, group)
     head += struct.pack("<3i3i2i2i", 1, tex, pic, 1, 1, ref, 1, body, 0, 0) + b"\0" * 24
     assert len(head) == 244, len(head)
     out[:244] = head
     return bytes(out)
+
+
+def voice():
+    """Four seconds as loud as can be"""
+    data = bytes(255 if i // 25 & 1 else 1 for i in range(11025 * 4))
+    return (b"RIFF" + struct.pack("<i", 36 + len(data)) + b"WAVEfmt " + struct.pack("<ihhiihh", 16, 1, 1, 11025, 11025, 1, 8)
+            + b"data" + struct.pack("<i", len(data)) + data)
 
 
 def main():
@@ -179,7 +188,7 @@ def main():
     filler = b"".join(rnd.randbytes(700) + bytes([i & 255]) * 324 for i in range(5 * 1024))
     src = open(levels + "/hl/valve/pak0.pak", "rb").read()
     ofs, size = struct.unpack("<ii", src[4:12])
-    inside = [("filler.bin", filler), ("models/test.mdl", model())]
+    inside = [("filler.bin", filler), ("models/test.mdl", model()), ("sound/test.wav", voice())]
     for i in range(size // 64):
         e = src[ofs + i * 64:ofs + (i + 1) * 64]
         at, n = struct.unpack("<ii", e[56:])

@@ -391,3 +391,29 @@ wavinfo_t *GetWavinfo (const char *name, byte *wav, int wavlength)
 
    return &info;
 }
+
+int
+S_Loudness(sfx_t *s, float at)
+{
+    const short *in = s ? S_LoadSound(s) : NULL;
+    const float speed = snd_speed > 0 ? (float)snd_speed : 44100.0f;
+    int from, to, i, sum = 0;
+
+    if (!in || s->length <= 0 || at * speed >= (float)s->length)
+	return -1;
+    from = (int)((at - 0.025f) * speed);
+    to = from + (int)(speed * 0.05f);
+    from = from < 0 ? 0 : from;
+    to = to > s->length ? s->length : to;
+    for (i = from; i < to; i += 8) {
+#ifdef SND_SMALL_HEAP
+	const int j = (int)((float)i / (float)s->length * s->count);
+	const int v = s->width == 2 ? SNDK_SRC16((const byte *)in, j) >> 8
+				    : SNDK_SRC8((const byte *)in, j) >> 8;
+#else
+	const int v = in[i] >> 8;
+#endif
+	sum += v < 0 ? -v : v;
+    }
+    return to > from ? sum / ((to - from + 7) / 8) : 0;
+}

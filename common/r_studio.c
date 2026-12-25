@@ -156,6 +156,10 @@ R_StudioMeshHW(const studiomesh_t *mesh, void *arg)
     hw_render_studio(mesh, (const entity_t *)arg);
 }
 
+extern int coloredlights;
+extern vec3_t lightcolor;	/* r_light.c */
+float r_studiotint[3];
+
 void
 R_DrawStudioModel(entity_t *e)
 {
@@ -167,6 +171,8 @@ R_DrawStudioModel(entity_t *e)
 	return;
 
     ambient = shade = R_LightPoint(e->origin);
+    for (i = 0; i < 3; i++)
+	r_studiotint[i] = coloredlights && ambient > 0 ? lightcolor[i] / ambient : 1.0f;
     if (e == &cl.viewent && ambient < 24)
 	ambient = shade = 24;
     for (i = 0; i < MAX_DLIGHTS; i++)

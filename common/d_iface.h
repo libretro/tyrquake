@@ -109,7 +109,9 @@ typedef struct {
 /* How a sprite of Half-Life's is drawn: its size, and whether it is laid
  * over what is there (its colours added, or so much of them mixed in) */
 typedef struct {
-    float scale;
+    float scale;		/* units to a texel, across */
+    float along, shift;		/* and down it; how many texels down its middle is
+				 * from the picture's (a beam's are not a sprite's) */
     enum { SPRITE_SOLID = 0, SPRITE_MIX, SPRITE_ADD } mode;
     int alpha;
     byte color[3];

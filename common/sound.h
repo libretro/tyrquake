@@ -123,6 +123,9 @@ int S_ValidSfx(const sfx_t *sfx);
 /* The samples of a sound, read on the first call: NULL when it cannot be
  * played.  The pointer is good until the next call for another sound. */
 const short *S_LoadSound(sfx_t *s);
+/* How loud it is so many seconds after its beginning: 0 to 255, for the
+ * twentieth of a second around then; -1 when it is over */
+int S_Loudness(sfx_t *s, float at);
 wavinfo_t *GetWavinfo (const char *name, byte *wav, int wavlength);
 
 void S_LocalSound(const char *s);

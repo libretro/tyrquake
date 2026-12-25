@@ -197,6 +197,16 @@ The draw path is everything `retro_run` reaches while a level plays.
   picture's own palette under the pointer to its Quake-coloured bytes and
   the hardware renderers ask `HL_Own` for it. The software renderer has the
   one palette, which Quake's 2D and particles index too.
+- **Its light is its own.** A texture is lit up to its own colours and no
+  further, by the curves in `halflife.c` (`hl_light`, `HL_ModelLight`,
+  `HL_BendPalette`): what makes a surface's light, a model's or a picture's
+  colours for Half-Life goes through them, and Quake's never does.
+  `r_hl_light 0` lights it as Quake is, which is how the suite lays the same
+  level of both beside each other.
+- **What is added is added.** Glows and beams go through `HW_PIPE_ADD`, or
+  `SPRITE_ADD` in software; laid over by their alpha they are dull lines.
+- **Nothing that is seen asks the mixer.** Run-ahead's second core has no
+  sound: a mouth moves by the time since the word began (`HL_Mouth`).
 - **What the library does not say is in the state by hand.** Its memory is
   saved whole (`HL_GameState`); what is kept beside it (`HL_HudState`,
   the decals) has a function of its own there, or run-ahead shows

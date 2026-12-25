@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <compat/intrinsics.h>
 
 #include "quakedef.h"
+#include "halflife.h"
 #include "hl_decal.h"
 #include "r_local.h"
 #include "sys.h"
@@ -261,6 +262,17 @@ static void R_LightMapBound(int *bl, int size)
  * Used by R_BuildLightMapRGB's final bound loop (sample/shifted clamp).
  * shifted is always 0 and sample is always 65536 in the caller, so the
  * shift drops out and this is a pure integer clamp. */
+/* Half-Life's light, before it is bounded */
+static void R_LightMapBend(int *bl, int size)
+{
+   const unsigned short *bent = hl_light;
+   int i;
+
+   if (bent)
+      for (i = 0; i < size; i++)
+         bl[i] = bent[bl[i] > 255 << 8 ? 255 : bl[i] >> 8];
+}
+
 static void R_LightMapClampRGB(int *bl, int size, int lo, int hi)
 {
 #if defined(LMAP_SSE2)
@@ -628,6 +640,8 @@ static void R_BuildLightMap(void)
    if (surf->dlightframe == r_framecount)
       R_AddDynamicLights();
 
+   R_LightMapBend(blocklights, size);
+
    /* bound, invert, and shift */
    R_LightMapBound(blocklights, size);
 }
@@ -688,6 +702,8 @@ static void R_BuildLightMapRGB (void)
 	if (surf->dlightframe == r_framecount)
 		R_AddDynamicLightsRGB ();
 
+	R_LightMapBend(blocklights, size);
+
 /* clamp blocklights to [256, sample].  leilei's note from the original
  * scalar loop: "made min 256 to rid visual artifacts and gain speed". */
 	R_LightMapClampRGB(blocklights, size, 256, sample);
@@ -736,6 +752,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
             }
          if (dlights)
             R_AddDynamicLightsRGB();
+         R_LightMapBend(blocklights, size);
       }
       for (t = 0; t < tmax; t++, out += pitch)
          for (s = 0; s < smax; s++, bl += 3)
@@ -762,6 +779,7 @@ void R_BuildLightMapHW(msurface_t *surf, unsigned char *out, int pitch,
          }
       if (dlights)
          R_AddDynamicLights();
+      R_LightMapBend(blocklights, size);
    }
    for (t = 0; t < tmax; t++, out += pitch)
       for (s = 0; s < smax; s++, bl++)

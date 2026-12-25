@@ -1053,7 +1053,8 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     {
         d.BlendState.RenderTarget[0].BlendEnable    = TRUE;
         d.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_SRC_ALPHA;
-        d.BlendState.RenderTarget[0].DestBlend      = D3D12_BLEND_INV_SRC_ALPHA;
+        d.BlendState.RenderTarget[0].DestBlend      = p->blend == 2 ? D3D12_BLEND_ONE
+                                                       : D3D12_BLEND_INV_SRC_ALPHA;
         d.BlendState.RenderTarget[0].SrcBlendAlpha  = D3D12_BLEND_ZERO;
         d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
     }

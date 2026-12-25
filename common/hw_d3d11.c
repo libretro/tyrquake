@@ -62,7 +62,7 @@ static qboolean             d11_v2;
 static ID3D11VertexShader      *d11_vs[HW_IN_COUNT];
 static ID3D11PixelShader       *d11_fs[HW_FS_COUNT];
 static ID3D11InputLayout       *d11_layout[HW_IN_COUNT];
-static ID3D11BlendState        *d11_blend[2];
+static ID3D11BlendState        *d11_blend[3];
 static ID3D11DepthStencilState *d11_depth[3];   /* none, test, test + write */
 static ID3D11RasterizerState   *d11_raster[2];   /* no culling, back faces */
 static ID3D11SamplerState      *d11_sampler[HW_SAMPLER_COUNT];
@@ -457,6 +457,7 @@ static void d11_resources_destroy(void)
         D11_RELEASE(d11_fs[i]);
     D11_RELEASE(d11_blend[0]);
     D11_RELEASE(d11_blend[1]);
+    D11_RELEASE(d11_blend[2]);
     for (i = 0; i < 3; i++)
         D11_RELEASE(d11_depth[i]);
     D11_RELEASE(d11_raster[0]);
@@ -546,6 +547,9 @@ static qboolean d11_resources_create(void)
     bd.RenderTarget[0].SrcBlendAlpha  = D3D11_BLEND_ZERO;
     bd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
     if (FAILED(ID3D11Device_CreateBlendState(dev, &bd, &d11_blend[1])))
+        return false;
+    bd.RenderTarget[0].DestBlend      = D3D11_BLEND_ONE;
+    if (FAILED(ID3D11Device_CreateBlendState(dev, &bd, &d11_blend[2])))
         return false;
 
     memset(&dd, 0, sizeof(dd));

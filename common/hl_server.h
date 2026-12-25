@@ -48,6 +48,7 @@ qboolean HL_LoadGame(const char *name);	/* false: not one of Half-Life's */
 qboolean HL_EnterState(state_t *st);
 void HL_GameState(state_t *st);
 void HL_LevelsState(state_t *st);
+void HL_ClientMoreState(state_t *st, qboolean older);
 void HL_AbandonGame(void);	/* its library is not to be asked any more */
 
 #else
@@ -72,6 +73,7 @@ void HL_AbandonGame(void);	/* its library is not to be asked any more */
 #define HL_EnterState(st) (false)
 #define HL_GameState(st) ((void)0)
 #define HL_LevelsState(st) ((void)0)
+#define HL_ClientMoreState(st, older) ((void)0)
 #define HL_AbandonGame() ((void)0)
 
 #endif

@@ -43,7 +43,16 @@ static void D_SpriteOverTables(void)
    const byte *pal = host_basepal;
    const int alpha = r_spritelook.alpha;
    const int left  = r_spritelook.mode == SPRITE_ADD ? 255 : 255 - alpha;
+   static spritelook_t made;
+   static qboolean ready;
    int i, j;
+
+   /* (the many faces of a beam have the same) */
+   if (ready && made.mode == r_spritelook.mode && made.alpha == alpha
+         && !memcmp(made.color, r_spritelook.color, sizeof(made.color)))
+      return;
+   made  = r_spritelook;
+   ready = true;
 
    for (i = 0; i < 256; i++, pal += 3)
       for (j = 0; j < 3; j++)
@@ -147,6 +156,14 @@ D_DrawGlassSpans(espan_t *pspan, const struct hl_look_s *look)
    } while ((pspan = pspan->pnext) != NULL);
 }
 
+/* A place on the picture, wherever off it a face's far side comes to lie: a
+ * beam's texels may be far smaller than a pixel */
+static INLINE fixed16_t D_SpriteAt(float at, fixed16_t adjust)
+{
+   return (at < -1000000000.0f ? -1000000000 : at > 1000000000.0f ? 1000000000
+         : (int)at) + adjust;
+}
+
 /*
 =====================
 D_SpriteDrawSpans
@@ -195,13 +212,13 @@ D_SpriteDrawSpans(sspan_t * pspan)
       /* we count on FP exceptions being turned off to avoid range problems */
       izi = (int)(zi * 0x8000 * 0x10000);
 
-      s = (int)(sdivz * z) + sadjust;
+      s = D_SpriteAt(sdivz * z, sadjust);
       if (s > bbextents)
          s = bbextents;
       else if (s < 0)
          s = 0;
 
-      t = (int)(tdivz * z) + tadjust;
+      t = D_SpriteAt(tdivz * z, tadjust);
       if (t > bbextentt)
          t = bbextentt;
       else if (t < 0)
@@ -224,7 +241,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
             zi += zi8stepu;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
 
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_SpriteAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 8)
@@ -232,7 +249,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_SpriteAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 8)
@@ -250,7 +267,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
             tdivz += d_tdivzstepu * spancountminus1;
             zi += d_zistepu * spancountminus1;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_SpriteAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 8)
@@ -258,7 +275,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_SpriteAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 8)
@@ -469,10 +486,10 @@ D_SpriteCalculateGradients(void)
    TransformVector(r_spritedesc.vpn, p_normal);
    TransformVector(r_spritedesc.vright, p_saxis);
    TransformVector(r_spritedesc.vup, p_taxis);
-   if (r_spritelook.scale != 1.0f)
+   if (r_spritelook.scale != 1.0f || r_spritelook.along != 1.0f)
    {
       VectorScale(p_saxis, 1.0f / r_spritelook.scale, p_saxis);
-      VectorScale(p_taxis, 1.0f / r_spritelook.scale, p_taxis);
+      VectorScale(p_taxis, 1.0f / r_spritelook.along, p_taxis);
    }
    VectorInverse(p_taxis);
 
@@ -496,10 +513,10 @@ D_SpriteCalculateGradients(void)
 
    TransformVector(modelorg, p_temp1);
 
-   sadjust = ((fixed16_t)(DotProduct(p_temp1, p_saxis) * 0x10000 + 0.5)) -
+   sadjust = D_SpriteAt(DotProduct(p_temp1, p_saxis) * 0x10000 + 0.5f, 0) -
       (-(cachewidth >> 1) * 0x10000);
-   tadjust = ((fixed16_t)(DotProduct(p_temp1, p_taxis) * 0x10000 + 0.5)) -
-      (-(sprite_height >> 1) * 0x10000);
+   tadjust = D_SpriteAt(DotProduct(p_temp1, p_taxis) * 0x10000 + 0.5f, 0) -
+      (-(sprite_height >> 1) * 0x10000) + (fixed16_t)(r_spritelook.shift * 0x10000);
 
    /* -1 (-epsilon) so we never wander off the edge of the texture */
    bbextents = (cachewidth << 16) - 1;

@@ -401,7 +401,7 @@ for at in "370 560 60 0 180 0" "300 1250 -120 -25 200 0" "950 530 -200 60 0 0"; 
     for light in 0 1; do
         # (coloured light has no picture of its own but where the door is)
         [ ${light}${n} -gt 11 ] && continue
-        LOOK="r_coloredlight ${light}\nr_drawviewmodel 0\nmap hltest\n${W10}${W10}${W10}god\nnoclip\nsetpos ${at}\n"
+        LOOK="r_coloredlight ${light}\nr_hl_light 0\nr_drawviewmodel 0\nmap hltest\n${W10}${W10}${W10}god\nnoclip\nsetpos ${at}\n"
         for how in "software" "vulkan rasteriser" "vulkan compute" "opengl"; do
             case "${how}" in
                 software) args="--opt tyrquake_renderer=software" ;;
@@ -582,6 +582,25 @@ for size in 320x240 640x480; do
     hl_hud "vulkan compute" ${size} open.iso "" ${VK} --opt tyrquake_compute_rendering=enabled
     hl_hud "opengl, core" ${size} open.iso "" --glcore --opt tyrquake_renderer=opengl
     on_deko3d hl_hud "deko3d" ${size} open.iso ""
+done
+# A beam, and somebody who speaks: the upper half of him rises (his mouth)
+hl_told() {         # <command> <what of it> <arguments...>
+    told="$1"; what="$2"; shift 2
+    hl_run "${CORE}" open.iso told0 "${SCENE}${W100}" --frames 131 --near 2 --dump 130 "$@" \
+        && hl_run "${CORE}" open.iso told1 "${SCENE}${W100}${told}\n" --frames 131 --near 2 --dump 130 "$@" \
+        && if [ "${told}" = test_beam ]; then
+            python3 tools/beam_check.py "${OUT}/play/told0_00130.ppm" "${OUT}/play/told1_00130.ppm" > "${OUT}/log" 2>&1
+        else
+            ! python3 tools/frames_near.py "${OUT}/play/told0_00130.ppm" "${OUT}/play/told1_00130.ppm" 0.2 > "${OUT}/log" 2>&1
+        fi
+    hl_ok $? "${what}"
+}
+for told in test_beam test_say; do
+    hl_told ${told} "${told}, software" --opt tyrquake_renderer=software
+    hl_told ${told} "${told}, vulkan rasteriser" ${VK}
+    hl_told ${told} "${told}, vulkan compute" ${VK} --opt tyrquake_compute_rendering=enabled
+    hl_told ${told} "${told}, opengl" --glcore --opt tyrquake_renderer=opengl
+    on_deko3d hl_told ${told} "${told}, deko3d"
 done
 # What is left on a wall, as it is made, and after a saved game brought it back
 hl_mark() {         # <what> <what is told after it> <arguments...>

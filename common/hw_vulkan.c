@@ -1367,7 +1367,8 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     {
         ba.blendEnable         = VK_TRUE;
         ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
-        ba.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+        ba.dstColorBlendFactor = desc->blend == 2 ? VK_BLEND_FACTOR_ONE
+                               : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ba.colorBlendOp        = VK_BLEND_OP_ADD;
         ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
         ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;

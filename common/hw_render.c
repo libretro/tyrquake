@@ -72,7 +72,8 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES },  /* PARTICLE */
     { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES },   /* MODEL_PHONG */
     { HW_FS_FLAT,  0,   0,    0,    0,   0 },   /* PICTURE */
-    { HW_FS_FLAT,  1,   0,    1,    1,   0 }    /* OVER */
+    { HW_FS_FLAT,  1,   0,    1,    1,   0 },   /* OVER */
+    { HW_FS_FLAT,  1,   0,    2,    0,   0 }    /* ADD */
 };
 
 hw_view_t hw_view;
@@ -2049,7 +2050,8 @@ static void hw_draw_glass(const entity_t *e)
             hw_frame.indices[hw_num_indices++] = base + (unsigned)j;
         }
         hw_num_verts += (unsigned)s->numedges;
-        hw_add_draw(look ? HW_PIPE_SHADOW : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
+        hw_add_draw(!look ? HW_PIPE_ALIAS : look->rendermode == HL_RENDER_ADD
+                    ? HW_PIPE_ADD : HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
                     hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
     }
     for (i = 0; i < m->nummodelsurfaces; i++)
@@ -3012,7 +3014,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     hw_texref_t *r;
     unsigned first = hw_num_indices, base = hw_num_verts;
     unsigned *idx;
-    int i;
+    int i, k;
 
     if (hw_consts_world == ~0u
         || !hw_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
@@ -3031,7 +3033,11 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
         l = l < 0 ? 0 : l > 255 ? 255 : l;
         if (over)
             l = l * 2 > 255 ? 255 : l * 2;
-        color[0] = color[1] = color[2] = (byte)l;
+        for (k = 0; k < 3; k++)
+        {
+            const float t = l * r_studiotint[k];
+            color[k] = t < 255.0f ? (byte)t : 255;
+        }
         color[3] = over ? (byte)e->look->alpha : 255;
         VectorCopy(v->pos, pos);
         if (mine)       /* (see hw_render_alias) */
@@ -3084,7 +3090,8 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
                    corner[i][4] / (float)frame->height, white);
     hw_quad_indices(hw_num_verts);
     hw_num_verts += 4;
-    hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE, HW_VB_STREAM, r->tex,
+    hw_add_draw(over == SPRITE_ADD ? HW_PIPE_ADD : over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE,
+                HW_VB_STREAM, r->tex,
                 hw_tex_white, hw_consts_world, first, 6, HW_DRAW_SCISSOR);
 }
 

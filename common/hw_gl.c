@@ -58,6 +58,9 @@ typedef ptrdiff_t     GLsizeiptr;
 #define GL_CW 0x0900
 #define GL_CCW 0x0901
 #define GL_CULL_FACE 0x0B44
+#ifndef GL_ONE
+#define GL_ONE 1
+#endif
 #define GL_DEPTH_TEST 0x0B71
 #define GL_ALPHA_TEST 0x0BC0
 #define GL_BLEND 0x0BE2
@@ -883,7 +886,10 @@ static void gl_set_pipe(int pipe)
         gl.Disable(GL_DEPTH_TEST);
     gl.DepthMask((GLboolean)(p->depth_write ? 1 : 0));
     if (p->blend)
+    {
         gl.Enable(GL_BLEND);
+        gl.BlendFunc(GL_SRC_ALPHA, p->blend == 2 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA);
+    }
     else
         gl.Disable(GL_BLEND);
     if (p->cull)
@@ -904,7 +910,7 @@ static void gl_set_pipe(int pipe)
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
                      || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D
-                     || pipe == HW_PIPE_OVER);
+                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -944,7 +950,7 @@ static void gl_set_pipe(int pipe)
                        (vcolor || p->blend) ? GL_MODULATE : GL_REPLACE);
         }
         gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW
-                     || pipe == HW_PIPE_OVER ? 0.004f : 0.25f);
+                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD ? 0.004f : 0.25f);
     }
 }
 

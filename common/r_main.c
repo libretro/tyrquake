@@ -24,8 +24,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "quakedef.h"
+#include "halflife.h"
 #include "hl_api.h"
 #include "hl_client.h"
+#include "hl_server.h"
 #include "r_local.h"
 #include "r_subdiv.h"
 #include "screen.h"
@@ -332,6 +334,7 @@ R_Init(void)
     Cvar_RegisterVariable(&r_numedges);
     Cvar_RegisterVariable(&r_lerpmodels);
     Cvar_RegisterVariable(&r_lerpmove);
+    Cvar_RegisterVariable(&r_hl_light);
     Cvar_RegisterVariable(&r_lockpvs);
     Cvar_RegisterVariable(&r_lockfrustum);
 
@@ -414,6 +417,7 @@ R_NewMap(void)
 {
     int i;
 
+    HL_UseLight(cl.worldmodel->halflife);
     if (g_rhi_hw_raster)
 	hw_render_new_map();
 
@@ -1134,6 +1138,10 @@ R_DrawEntitiesOnList(void)
 	    break;
 	}
     }
+#ifdef HAVE_HALFLIFE
+    if (HL_Active())
+	R_DrawBeams();
+#endif
 }
 
 /*

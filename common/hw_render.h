@@ -75,6 +75,7 @@ enum {
     HW_PIPE_MODEL_PHONG, /* phong fs, as MODEL: lit at every pixel */
     HW_PIPE_PICTURE,     /* flat fs, no depth: over all that is there */
     HW_PIPE_OVER,        /* as SHADOW, back faces culled: a model */
+    HW_PIPE_ADD,         /* as SHADOW, added to what is there */
     HW_PIPE_COUNT
 };
 
@@ -99,7 +100,8 @@ enum {
 
 typedef struct hw_pipe_desc_s {
     unsigned char fs;
-    unsigned char depth_test, depth_write, blend;
+    unsigned char depth_test, depth_write;
+    unsigned char blend;    /* 1: by its alpha, 2: so much of it added */
     unsigned char cull;      /* front faces go clockwise in the picture */
     unsigned char input;     /* HW_IN_* */
 } hw_pipe_desc_t;

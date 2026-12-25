@@ -52,11 +52,12 @@ the menu, with F6 and F9 and at the game's own autosaves. The usual pad:
 fire R2, second fire L2, jump B, use A, reload X, flashlight Y, duck L,
 weapons R and Select.
 
-Known limits: the display is text and not Half-Life's pictures, there are
-no decals, the sky is Half-Life's picture straight up on Quake's dome, and
-all is shown in Quake's palette. Save states are refused while Half-Life's
-game runs. Opposing Force's disc has a library that looks for the original
-disc in a drive and ends the game without it.
+"r_hl_light 0" in the console lights the next level as Quake's are, brighter
+than Half-Life has them.
+
+Known limits: the software renderer shows all in Quake's palette. Opposing
+Force's disc has a library that looks for the original disc in a drive and
+ends the game without it.
 
 A level's own file (valve/maps/name.bsp) can be loaded too. A level of a mod
 that has no library is played with Quake's rules, as far as the two games
