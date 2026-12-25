@@ -32,6 +32,7 @@ qboolean BGM_Init (void);
 void BGM_Shutdown (void);
 
 void BGM_Play (const char *filename);
+void BGM_Prepare (const char *name);
 void BGM_Stop (void);
 /* Once a frame; heard is false for one whose sound nobody will hear. */
 void BGM_Update (qboolean heard);

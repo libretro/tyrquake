@@ -41,6 +41,9 @@
 #include "snd_mp3.h"
 #include "snd_vorbis.h"
 #include "snd_opus.h"
+#ifdef USE_CODEC_MIDI
+#include "snd_midi.h"
+#endif
 
 #include <streams/file_stream.h>
 
@@ -73,6 +76,9 @@ void S_CodecInit (void)
 
 	/* Register in the inverse order
 	 * of codec choice preference: */
+#ifdef USE_CODEC_MIDI
+	S_CodecRegister(&midi_codec);
+#endif
 #ifdef USE_CODEC_UMX
 	S_CodecRegister(&umx_codec);
 #endif

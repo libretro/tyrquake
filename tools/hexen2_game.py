@@ -9,6 +9,7 @@ of what plays Hexen II, out of the test data, which is for Quake.
   <out>/one.cue, .bin    the disc with all that its sectors have, and two
                          tones behind it, in one file
   <out>/many.cue, ...    the same with a file for each track
+  <out>/caps/data1/...   the game with a file named in capitals beside its pack
 
 The program (its variables are placed as common/h2_local.h says that those
 of the game's version 1.11 are) has things that turn and come and go, walls
@@ -26,7 +27,8 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
-import halflife_disc  # noqa: E402
+import halflife_disc
+import midi_test  # noqa: E402
 
 CRC_V111 = 38488
 OPS = dict(DONE=0, MUL_F=1, MUL_VF=4, ADD_F=6, ADD_V=7, SUB_F=8, EQ_F=10,
@@ -550,6 +552,7 @@ def main():
         w, h = large.get(os.path.basename(name)[:-4], (28, 28))
         files.setdefault(name, picture(w, h, i))
     files["strings.txt"] = b"".join(b"line %d of the tests\n" % i for i in range(1, 420))
+    files["midi/tune.mid"] = midi_test.tune()
     files["default.cfg"] = b"unbindall\n"
     files["hexen.rc"] = b"exec default.cfg\nexec config.cfg\nexec autoexec.cfg\nstuffcmds\n"
     os.makedirs(os.path.join(out, "data1"), exist_ok=True)
@@ -557,6 +560,10 @@ def main():
     open(os.path.join(out, "data1", "pak0.pak"), "wb").write(made)
     halflife_disc.iso(os.path.join(out, "disc.iso"), {"data1/pak0.pak": made})
     sheets(out)
+    # as a copy of the game's disc is where capitals make a name another
+    os.makedirs(os.path.join(out, "caps", "data1"), exist_ok=True)
+    open(os.path.join(out, "caps", "data1", "Strings.txt"), "wb").write(files.pop("strings.txt"))
+    open(os.path.join(out, "caps", "data1", "pak0.pak"), "wb").write(write_pack(files))
 
 
 if __name__ == "__main__":

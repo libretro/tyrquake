@@ -85,7 +85,7 @@ HAVE_HEXEN2 ?= 1
 endif
 HAVE_HEXEN2 ?= 0
 ifeq ($(HAVE_HEXEN2), 1)
-INCFLAGS += -DHAVE_HEXEN2
+INCFLAGS += -DHAVE_HEXEN2 -DUSE_CODEC_MIDI
 endif
 
 SOURCES_C :=  \
@@ -213,7 +213,9 @@ SOURCES_C += \
 	$(CORE_DIR)/common/h2_phys.c \
 	$(CORE_DIR)/common/h2_progs.c \
 	$(CORE_DIR)/common/h2_server.c \
-	$(CORE_DIR)/common/h2_world.c
+	$(CORE_DIR)/common/h2_world.c \
+	$(CORE_DIR)/common/midi_bank.c \
+	$(CORE_DIR)/common/snd_midi.c
 endif
 
 ifneq ($(STATIC_LINKING),1)

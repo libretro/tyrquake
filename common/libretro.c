@@ -482,6 +482,13 @@ void Sys_Printf(const char *fmt, ...) { }
 #endif
 void Sys_Quit(void) { Host_Shutdown(); }
 
+const char *Sys_SystemDirectory(void)
+{
+   const char *dir = NULL;
+
+   return environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &dir) ? dir : NULL;
+}
+
 void Sys_Init(void)
 {
    enum retro_pixel_format fmt = RETRO_PIXEL_FORMAT_RGB565;

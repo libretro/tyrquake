@@ -1332,6 +1332,40 @@ sys.exit(not (1045 <= ups <= 1055 and max(left) > 2000))
 EOF
     h2_ok $? "from a .cue sheet and its music, ${sheet}"
 done
+# The level's MIDI tune where there are no tracks (tools/midi_test.py): with
+# the core's instruments, with a SoundFont in the system directory, and from
+# a directory whose files are named with capitals, as the game's disc has
+# them; and damaged tunes and fonts
+MUSIC="volume 0\nbgmvolume 1\nmap test1\n"
+mkdir -p "${OUT}/h2/font"
+python3 tools/midi_test.py font "${OUT}/h2/font/Sine.SF2"
+midi_heard() {      # <content> <name> <system directory> <what is asked>
+    h2_run "$1" "$2" "${MUSIC}" --frames 480 --near 0 --sys "$3" --wav "${OUT}/h2/$2.wav" \
+        && python3 tools/midi_test.py heard "${OUT}/h2/$2.wav" ${4:-} > "${OUT}/log" 2>&1
+}
+midi_heard "${H2}" midi "${OUT}/h2/none"
+h2_ok $? "its MIDI music"
+midi_heard "${H2}" font "${OUT}/h2/font" pure
+h2_ok $? "its MIDI music, with a SoundFont"
+midi_heard caps/data1/pak0.pak caps "${OUT}/h2/none"
+h2_ok $? "from files with capitals in their names"
+python3 tools/midi_test.py damaged "${OUT}/h2/data1/midi" 40
+cmds="${MUSIC}"
+i=0
+while [ $i -lt 40 ]; do
+    cmds="${cmds}music bad${i}\n${W10}"
+    i=$((i + 1))
+done
+h2_run "${H2}" bad "${cmds}" --frames 440 --near 0 --sys "${OUT}/h2/none"
+status=$?
+i=0
+while [ $status -eq 0 ] && [ $i -lt 40 ]; do
+    h2_run "${H2}" bad "${MUSIC}" --frames 30 --near 0 --sys "${OUT}/h2/data1/midi/bad${i}"
+    status=$?
+    i=$((i + 3))
+done
+h2_ok $status "damaged MIDI tunes and SoundFonts"
+rm -rf "${OUT}/h2/data1/midi" "${OUT}/h2/caps"
 rm -rf "${OUT}/damaged"
 mkdir -p "${OUT}/damaged"
 python3 - "${OUT}" <<'EOF'

@@ -85,11 +85,14 @@ for the objectives of the mission pack.
 
 The music is the disc's when a .cue sheet is loaded, or else what is in
 data1/music: tracks (track02.ogg and so on), or files that have the tunes'
-names (casa1.ogg).
+names (casa1.ogg). Where there are none the game's MIDI tunes are played: with
+the instruments of a SoundFont, which is "midi/soundfont.sf2" in data1 or else
+the first .sf2 file in the frontend's system directory, or with the core's own
+where there is no such file.
 
 Water is seen through where the game has it so; "r_transwater 0" has it solid.
 
-Known limits: the MIDI files are not played; no network game. Not in the builds for consoles with little memory.
+Known limits: no network game. Not in the builds for consoles with little memory.
 
 
 Renderer backends

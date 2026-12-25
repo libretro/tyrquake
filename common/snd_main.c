@@ -308,6 +308,7 @@ void
 S_Shutdown(void)
 {
     sound_started = false;
+    S_CodecShutdown();
 }
 
 static sfx_t *

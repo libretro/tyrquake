@@ -31,6 +31,9 @@
 #include "cdaudio.h"
 
 #include "snd_codec.h"
+#ifdef USE_CODEC_MIDI
+#include "snd_midi.h"
+#endif
 #include <compat/strl.h>
 #include "bgmusic.h"
 #include "savestate.h"
@@ -73,6 +76,7 @@ static music_handler_t wanted_handlers[] =
 	{ CODECTYPE_MOD,  BGM_STREAMER, -1,  "xm",  MUSIC_DIRNAME, NULL },
 	{ CODECTYPE_MOD,  BGM_STREAMER, -1,  "mod", MUSIC_DIRNAME, NULL },
 	{ CODECTYPE_UMX,  BGM_STREAMER, -1,  "umx", MUSIC_DIRNAME, NULL },
+	{ CODECTYPE_MIDI, BGM_STREAMER, -1,  "mid", "midi",        NULL },
 	{ CODECTYPE_NONE, BGM_NONE,     -1,   NULL,         NULL,  NULL }
 };
 
@@ -357,9 +361,26 @@ qboolean BGM_HasFile (const char *name)
 
 	for (handler = music_handlers; handler; handler = handler->next)
 		if (handler->is_available && COM_FileExists(va("%s/%s.%s",
-				MUSIC_DIRNAME, name, handler->ext)))
+				handler->dir, name, handler->ext)))
 			return true;
 	return false;
+}
+
+/* Makes ready what a file takes time for, while the level loads. */
+void BGM_Prepare (const char *name)
+{
+#ifdef USE_CODEC_MIDI
+	music_handler_t *handler;
+
+	for (handler = music_handlers; handler; handler = handler->next)
+		if (handler->is_available && COM_FileExists(va("%s/%s.%s",
+				handler->dir, name, handler->ext)))
+		{
+			if (handler->type == CODECTYPE_MIDI)
+				S_MidiPrepare(va("%s/%s.%s", handler->dir, name, handler->ext));
+			break;
+		}
+#endif
 }
 
 static void BGM_OpenTrack (byte track, qboolean looping)

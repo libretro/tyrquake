@@ -260,6 +260,13 @@ The draw path is everything `retro_run` reaches while a level plays.
 
 ## Sound
 
+- **MIDI is played here, from no recordings.** `common/snd_midi.c` is a codec
+  like the others: it reads the tune, and makes its sound at the output rate
+  when it is asked for frames. Its instruments are SoundFont regions, of a
+  font or of `common/midi_bank.c`, which works them out from a few numbers;
+  they are made while the level loads (`BGM_Prepare`), only those that the
+  tune plays, and kept. Its measure is FluidSynth with the same font and its
+  effects off. `tools/midi_test.py` is what the tests play and hear.
 - **Faster than the code it replaced, measured.** The sound is run once
   a frame with nothing of it in the cache. A change to it is measured
   against the build before it on a demo, in instructions (`valgrind

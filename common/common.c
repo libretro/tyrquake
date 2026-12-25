@@ -1136,6 +1136,8 @@ typedef struct searchpath_s {
     char filename[MAX_OSPATH];
     pack_t *pack;		/* only one of filename / pack will be used */
     qboolean halflife;		/* of a Half-Life directory */
+    char *capitals;		/* its files that are written with capitals, one
+				 * after another; Hexen II's only */
     struct searchpath_s *next;
 } searchpath_t;
 
@@ -1251,6 +1253,9 @@ static qboolean COM_LoosePath(const searchpath_t *search, const char *filename,
       return false;
    if (path_is_valid(path))
       return true;
+   for (c = search->capitals; c && *c; c += strlen(c) + 1)
+      if (!strcasecmp(c, filename))
+         return COM_JoinPath(path, size, search->filename, '/', c) >= 0;
    if (!search->halflife)
       return false;
    for (c = path + strlen(search->filename); *c; c++)
@@ -1898,6 +1903,37 @@ error:
 }
 
 
+/* The files of a directory that have capitals in their names, for where
+ * that makes them others: Hexen II's disc has a Strings.txt, which the
+ * game knows as strings.txt. */
+static char *COM_Capitals(const char *path)
+{
+   static char names[1024];
+   char *kept;
+   size_t used = 0;
+   struct RDIR *dir = retro_opendir(path);
+
+   if (!dir)
+      return NULL;
+   while (retro_readdir(dir))
+   {
+      const char *name = retro_dirent_get_name(dir), *c = name;
+      while (c && *c && !(*c >= 'A' && *c <= 'Z'))
+         c++;
+      if (!c || !*c || used + strlen(name) + 2 > sizeof(names))
+         continue;
+      strlcpy(names + used, name, sizeof(names) - used);
+      used += strlen(name) + 1;
+   }
+   retro_closedir(dir);
+   if (!used)
+      return NULL;
+   names[used++] = 0;
+   if ((kept = (char*)Hunk_Alloc(used)))
+      memcpy(kept, names, used);
+   return kept;
+}
+
 /*
 ================
 COM_AddGameDirectory
@@ -1937,6 +1973,8 @@ static void COM_AddGameDirectory(const char *base, const char *dir)
    search = (searchpath_t*)Hunk_Alloc(sizeof(searchpath_t));
    search->halflife = halflife;
    strlcpy(search->filename, com_gamedir, sizeof(search->filename));
+   if (hexen2_game)
+      search->capitals = COM_Capitals(com_gamedir);
    search->next = com_searchpaths;
    com_searchpaths = search;
 

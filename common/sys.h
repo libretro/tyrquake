@@ -53,4 +53,7 @@ void Sys_SendKeyEvents(void);
 
 void Sys_Init(void);
 
+/* The frontend's directory for what cores share, or NULL */
+const char *Sys_SystemDirectory(void);
+
 #endif /* SYS_H */

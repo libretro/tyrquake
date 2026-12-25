@@ -176,8 +176,10 @@ H2_PlayMusic(void)
 
     strlcpy(name, h2_client.midi_name, sizeof(name));
     COM_StripExtension(name);
-    if (name[0] && !BGM_HasTrack((byte)cl.cdtrack) && BGM_HasFile(name))
+    if (name[0] && !BGM_HasTrack((byte)cl.cdtrack) && BGM_HasFile(name)) {
+	BGM_Prepare(name);
 	BGM_Play(name);
+    }
     else
 	BGM_PlayCDtrack((byte)cl.cdtrack, true);
 }
