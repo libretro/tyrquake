@@ -30,7 +30,7 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "tyrquake_renderer",
       "Renderer (restart)",
-      "Renderer backend. Auto follows the frontend's video driver and falls back to Software. The Direct3D renderers and Vulkan with Compute rendering off draw with the graphics pipeline. Requires a restart.",
+      "Renderer backend. Auto follows the frontend's video driver and falls back to Software. deko3d, the Direct3D renderers and Vulkan with Compute rendering off draw with the graphics pipeline. Requires a restart.",
       {
          { "auto",     "Auto"     },
          { "software", "Software" },
@@ -39,6 +39,7 @@ struct retro_core_option_definition option_defs_us[] = {
          { "d3d9",     "Direct3D 9"  },
          { "d3d11",    "Direct3D 11" },
          { "d3d12",    "Direct3D 12" },
+         { "deko3d",   "deko3d"   },
          { NULL, NULL },
       },
       "auto"

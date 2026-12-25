@@ -18,6 +18,9 @@
 # with the core's.
 # CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300 -DCONSOLE_TO_LOG -DX86_JUMPS=2000000">
 # runs the link cable and save states over that one as well.
+# CORE_DEKO3D=<core> HEADLESS_DEKO3D=<headless_dk>, both from
+# tools/deko3d/build.sh, run the Switch's renderer on a deko3d in software,
+# which fails a run over what a console would not forgive.
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
 # and a software OpenGL driver (llvmpipe).  The sound checks and the link
@@ -145,6 +148,15 @@ model_light() {
     light_check tint "${OUT}/co0${id}_00140.ppm" "${OUT}/co1${id}_00140.ppm"
 }
 model_light "vulkan rasteriser" vk    ${VK}
+# The same for deko3d, whose core and frontend are others.
+on_deko3d() {
+    [ -n "${CORE_DEKO3D:-}" ] || return 0
+    CORE_IS="${CORE}"; HL_IS="${HL}"
+    CORE="${CORE_DEKO3D}"; HL="${HEADLESS_DEKO3D}"
+    "$@" --deko3d --opt tyrquake_renderer=deko3d --expect deko3d
+    CORE="${CORE_IS}"; HL="${HL_IS}"
+}
+on_deko3d model_light "deko3d"  dk
 model_light "opengl core"       core  --glcore --opt tyrquake_renderer=opengl
 model_light "opengl arb2"       arb2  --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -195,6 +207,7 @@ OPTIONS
 options "software"          ""
 options "vulkan compute"    "" --vulkan --opt tyrquake_compute_rendering=enabled
 options "vulkan rasteriser" "" --vulkan --opt tyrquake_renderer=vulkan
+on_deko3d options "deko3d"  ""
 options "opengl core"       "" --glcore --opt tyrquake_renderer=opengl
 options "opengl arb2"       "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 options "opengl fixed"      "brightness contrast r_phongshading" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -219,6 +232,7 @@ ripple() {
 }
 WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
 ripple "vulkan rasteriser" "${SYNCVAL}" ${VK}
+on_deko3d ripple "deko3d" ""
 ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -255,6 +269,37 @@ same "under water" "r_waterwarp_scale 1\\nmap e1m4\\n${WAIT}god\\nnoclip\\nnotar
 
 run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
     ${VK} ${UP} --expect "vulkan rasteriser"
+# Every frame of a demo; a GPU that has fallen behind; an index that stands
+# still; and the picture Vulkan's rasteriser makes of three demos and a sky.
+on_deko3d run "deko3d"                 "" --opt tyrquake_resolution=320x240
+on_deko3d run "deko3d, GPU behind"     "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
+on_deko3d run "deko3d, sync index held" "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
+as_vulkan() {
+    CFG="$2"
+    SEEN="--opt tyrquake_resolution=320x240 --frames $3 --near 4 --dump $4"
+    run "$1, vulkan rasteriser" "" ${VK} ${SEEN} --out "${OUT}/dk_vk" --expect "vulkan rasteriser"
+    on_deko3d run "$1, deko3d"  "" ${SEEN} --out "${OUT}/dk_dk"
+    rm -f "${OUT}"/dk_*_00000.ppm
+    for f in "${OUT}"/dk_vk_*.ppm; do
+        n="${f#"${OUT}"/dk_vk_}"
+        if python3 tools/frames_near.py "$f" "${OUT}/dk_dk_$n" 0.2 > "${OUT}/log" 2>&1; then
+            echo "ok    $1, deko3d's picture is Vulkan's, frame ${n%.ppm}"
+        else
+            echo "FAIL  $1, deko3d's picture is Vulkan's, frame ${n%.ppm}"
+            tail -5 "${OUT}/log"
+            fail=1
+        fi
+    done
+    rm -f "${OUT}"/dk_*
+    CFG='playdemo demo1\n'
+}
+if [ -n "${CORE_DEKO3D:-}" ]; then
+    as_vulkan "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
+    as_vulkan "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
+    as_vulkan "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
+    as_vulkan "sky"         'map start\n' 160 60,100,159
+    as_vulkan "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285
+fi
 run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=opengl \
     --expect opengl
 run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \

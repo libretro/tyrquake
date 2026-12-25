@@ -368,6 +368,7 @@ else ifeq ($(platform), wii)
 # Nintendo Switch (libnx)
 else ifeq ($(platform), libnx)
     include $(DEVKITPRO)/libnx/switch_rules
+    RHI_HAVE_DEKO3D ?= $(if $(wildcard $(LIBNX)/include/deko3d.h),1,0)
     EXT=a
     TARGET := $(TARGET_NAME)_libretro_$(platform).$(EXT)
     DEFINES := -DSWITCH=1 -U__linux__ -U__linux -DRARCH_INTERNAL
@@ -382,13 +383,14 @@ else ifeq ($(platform), libnx)
 # Nintendo Switch 2 (libounce)
 else ifeq ($(platform), libounce)
 	include $(DEVKITPRO)/libounce/switch2_rules
+	RHI_HAVE_DEKO3D ?= $(if $(wildcard $(LIBNX)/include/drako3d.h),1,0)
 	TARGET := $(TARGET_NAME)_libretro_$(platform).elf
 	TARGET_NRO := $(TARGET:.elf=.nro)
 
 	fpic := -fPIC
 
 	CFLAGS += -fomit-frame-pointer $(CPPFLAGS)
-	CFLAGS += -DHAVE_LIBNX
+	CFLAGS += -DHAVE_LIBNX -D__SWITCH2__=1
 	CFLAGS += -ftree-vectorize
 
 	CXXFLAGS += $(CFLAGS)

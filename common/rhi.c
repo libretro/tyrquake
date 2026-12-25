@@ -102,6 +102,12 @@ rhi_compiled_in(const render_backend_t *b)
 #else
         return false;
 #endif
+    if (b == &g_rhi_backend_hw_deko3d)
+#ifdef RHI_HAVE_DEKO3D
+        return true;
+#else
+        return false;
+#endif
     return true;
 }
 
@@ -130,6 +136,8 @@ rhi_pick_backend(void)
         return &g_rhi_backend_hw_d3d11;
     if (value && strcmp(value, "d3d12") == 0)
         return &g_rhi_backend_hw_d3d12;
+    if (value && strcmp(value, "deko3d") == 0)
+        return &g_rhi_backend_hw_deko3d;
     if (value && strcmp(value, "opengl") == 0)
         return &g_rhi_backend_hw_gl;
 
@@ -148,6 +156,8 @@ rhi_pick_backend(void)
             return &g_rhi_backend_hw_d3d11;
         case RETRO_HW_CONTEXT_D3D12:
             return &g_rhi_backend_hw_d3d12;
+        case RETRO_HW_CONTEXT_DEKO3D:
+            return &g_rhi_backend_hw_deko3d;
         case RETRO_HW_CONTEXT_OPENGL:
         case RETRO_HW_CONTEXT_OPENGL_CORE:
             return &g_rhi_backend_hw_gl;
@@ -197,6 +207,9 @@ rhi_init(void)
 #endif
 #ifdef RHI_HAVE_D3D12
                " direct3d12"
+#endif
+#ifdef RHI_HAVE_DEKO3D
+               " deko3d"
 #endif
                " software; compute rendering %s\n",
                g_rhi_compute_rendering ? "on" : "off");

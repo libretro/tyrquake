@@ -65,6 +65,14 @@
  * and on every N frames, as from the frontend's menu during play, and
  * touches each frame's depth and motion vectors a frame late.  A
  * renderer that destroys its targets on the change fails validation.
+ *
+ * --deko3d, in a build with -DHAVE_DEKO3D, is a Switch frontend on the
+ * deko3d in software of tools/deko3d: it runs the shaders' machine code
+ * and reports each use of the interface, and each missing barrier, that a
+ * console would not forgive; any report fails the run.  Nothing the core
+ * submits runs until a fence of it is waited for.  HL_BUSY_FENCE and
+ * HL_STUCK_SYNC work with it as they do with --vulkan.  Built with
+ * tools/deko3d/build.sh.
  */
 #include <math.h>
 #include <stdio.h>
@@ -81,6 +89,10 @@
 #include <EGL/eglext.h>
 #include <GL/gl.h>
 #include <GL/glext.h>
+#ifdef HAVE_DEKO3D
+#include "libretro_deko3d.h"
+#include "deko3d/mock.h"
+#endif
 
 static struct {
    void (*init)(void);
@@ -117,6 +129,7 @@ static FILE *hash_file;
 #define MAX_HOLDS 16
 static int   hold_id[MAX_HOLDS], hold_from[MAX_HOLDS], hold_to[MAX_HOLDS], hold_count;
 static int   want_gl;      /* 1 compat, 2 core */
+static int   want_dk;
 static unsigned up_w, up_h, up_calls, up_bad;
 /* HL_UPSCALE_TOGGLE=N: the upscaler is off for N frames, on for N, and
  * so on, as when it is switched in the frontend's menu during play.  The
@@ -752,6 +765,102 @@ static void vk_readback(unsigned w, unsigned h)
       vk_sync_index = (vk_sync_index + 1) % 3;
 }
 
+#ifdef HAVE_DEKO3D
+/* A Switch frontend: three images in flight, each waited for when its turn
+ * comes round.  What it was handed is read as the callback comes. */
+#define DK_INDICES 3
+static struct retro_hw_render_interface_deko3d dk_if;
+static struct { DkImage image; DkFence fence; unsigned w, h; int have; } dk_shown;
+static uint32_t dk_index;
+
+static void dk_set_image(void *h, const struct retro_deko3d_image *image, const DkFence *fence)
+{
+   (void)h;
+   dk_shown.have = image != NULL;
+   if (!image)
+      return;
+   dk_shown.image = *image->image;
+   dk_shown.w     = image->width;
+   dk_shown.h     = image->height;
+   if (fence)
+      dk_shown.fence = *fence;
+}
+static uint32_t dk_get_sync_index(void *h) { (void)h; return dk_index; }
+static uint32_t dk_get_sync_index_mask(void *h) { (void)h; return (1u << DK_INDICES) - 1; }
+static void dk_wait_sync_index(void *h)
+{
+   (void)h;
+   waits_in_run += in_run;
+}
+
+static int dk_setup(void)
+{
+   DkDeviceMaker dm;
+   dkDeviceMakerDefaults(&dm);
+   dm.flags = DkDeviceFlags_DepthZeroToOne | DkDeviceFlags_OriginUpperLeft;
+   dk_if.interface_type      = RETRO_HW_RENDER_INTERFACE_DEKO3D;
+   dk_if.interface_version   = RETRO_HW_RENDER_INTERFACE_DEKO3D_VERSION;
+   dk_if.device              = dkDeviceCreate(&dm);
+   dk_if.set_image           = dk_set_image;
+   dk_if.get_sync_index      = dk_get_sync_index;
+   dk_if.get_sync_index_mask = dk_get_sync_index_mask;
+   dk_if.wait_sync_index     = dk_wait_sync_index;
+   return dk_if.device != NULL;
+}
+
+static void dk_readback(unsigned w, unsigned h)
+{
+   static DkFence before;
+   static int have_before;
+   size_t n = (size_t)w * h, k;
+   uint8_t *px;
+   int was_in_run = in_run;
+   in_run = 0;                  /* what is waited for here, the core does not */
+   if (getenv("HL_STUCK_SYNC"))
+   {
+      /* the GPU is a frame behind, and the index stands still */
+      if (have_before)
+         dkFenceWait(&before, -1);
+      before      = dk_shown.fence;
+      have_before = 1;
+      in_run      = was_in_run;
+      return;
+   }
+   in_run = was_in_run;
+   if (!dk_shown.have || dk_shown.w != w || dk_shown.h != h)
+      return;
+   px = (uint8_t *)malloc(n * 4);
+   in_run = 0;
+   if (px && !mock_read_image(&dk_shown.image, &dk_shown.fence, w, h, px))
+   {
+      for (k = 0; k < n; k++)
+         memmove(px + k * 3, px + k * 4, 3);
+      in_run = was_in_run;
+      write_ppm(px, w, h);
+   }
+   in_run = was_in_run;
+   free(px);
+   dk_index = (dk_index + 1) % DK_INDICES;
+}
+
+/* The core's looks at its fences come here first. */
+DkResult dkFenceWait(DkFence *fence, int64_t ns)
+{
+   static DkResult (*next)(DkFence *, int64_t);
+   const char *e = getenv("HL_BUSY_FENCE");
+   if (!next)
+      *(void **)&next = dlsym(RTLD_NEXT, "dkFenceWait");
+   if (in_run && ns)
+      waits_in_run++;
+   if (in_run && e && atoi(e) > 0 && frame_no_for_fence % atoi(e) < 3)
+   {
+      busy_answers++;
+      return DkResult_Timeout;
+   }
+   return next(fence, ns);
+}
+#endif
+
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
    uint8_t *rgb;
@@ -764,6 +873,13 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
       gl_readback(w, h);
       return;
    }
+#ifdef HAVE_DEKO3D
+   if (data == RETRO_HW_FRAME_BUFFER_VALID && want_dk)
+   {
+      dk_readback(w, h);
+      return;
+   }
+#endif
    if (data == RETRO_HW_FRAME_BUFFER_VALID)
    {
       if (hw_active && vk_img_valid)
@@ -956,6 +1072,7 @@ static bool env_cb(unsigned cmd, void *data)
          return true;
       case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
          *(unsigned *)data = want_vulkan ? RETRO_HW_CONTEXT_VULKAN
+            : want_dk ? RETRO_HW_CONTEXT_DEKO3D
             : want_gl == 2 ? RETRO_HW_CONTEXT_OPENGL_CORE : want_gl ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_NONE;
          return true;
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
@@ -971,7 +1088,8 @@ static bool env_cb(unsigned cmd, void *data)
             hw_active = 1;
             return true;
          }
-         if (!want_vulkan || cb->context_type != RETRO_HW_CONTEXT_VULKAN)
+         if (cb->context_type != (want_dk ? RETRO_HW_CONTEXT_DEKO3D : RETRO_HW_CONTEXT_VULKAN)
+               || (!want_vulkan && !want_dk))
             return false;
          hw = *cb;
          hw_active = 1;
@@ -980,6 +1098,14 @@ static bool env_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_HW_RENDER_INTERFACE:
          if (!hw_active || want_gl)
             return false;
+#ifdef HAVE_DEKO3D
+         if (want_dk)
+         {
+            *(const struct retro_hw_render_interface **)data =
+               (const struct retro_hw_render_interface *)&dk_if;
+            return true;
+         }
+#endif
          *(const struct retro_hw_render_interface **)data =
             (const struct retro_hw_render_interface *)&vk_if;
          return true;
@@ -1053,6 +1179,9 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_dir = argv[++i];
       else if (!strcmp(argv[i], "--vulkan")) want_vulkan = 1;
       else if (!strcmp(argv[i], "--gl")) want_gl = 1;
+#ifdef HAVE_DEKO3D
+      else if (!strcmp(argv[i], "--deko3d")) want_dk = 1;
+#endif
       else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) sscanf(argv[++i], "%ux%u", &up_w, &up_h);
       else if (!strcmp(argv[i], "--glcore")) want_gl = 2;
       else if (!strcmp(argv[i], "--validate")) validation = 1;
@@ -1130,6 +1259,10 @@ int main(int argc, char **argv)
       fprintf(stderr, "vulkan setup failed\n");
       return 1;
    }
+#ifdef HAVE_DEKO3D
+   if (want_dk && !dk_setup())
+      return 1;
+#endif
    if (want_gl && !gl_setup(want_gl == 2))
    {
       fprintf(stderr, "gl setup failed\n");
@@ -1258,7 +1391,7 @@ int main(int argc, char **argv)
          (unsigned long long)frame_hash_acc, frames, vk_validation_errors);
    if (up_w)
       printf("upscaler inputs %u bad %u\n", up_calls, up_bad);
-   if (hw_active && want_gl)
+   if (hw_active && (want_gl || want_dk))
    {
       if (hw.context_destroy)
          hw.context_destroy();
@@ -1271,6 +1404,15 @@ int main(int argc, char **argv)
    }
    core.unload_game();
    core.deinit();
+#ifdef HAVE_DEKO3D
+   if (want_dk)
+   {
+      dkDeviceDestroy(dk_if.device);
+      mock_print_counts();
+      if (mock_errors())
+         return 3;
+   }
+#endif
    if (want_vulkan)
    {
       vkDestroyCommandPool(vk_dev, vk_pool, NULL);

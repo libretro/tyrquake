@@ -57,9 +57,9 @@ The draw path is everything `retro_run` reaches while a level plays.
 
 ## Renderers
 
-- **One rasteriser, five devices.** `hw_render.c` builds the frame's
-  draw list; `hw_vulkan.c`, `hw_gl.c`, `hw_d3d9.c`, `hw_d3d11.c` and
-  `hw_d3d12.c` only carry it out. A feature goes into the shared file
+- **One rasteriser, six devices.** `hw_render.c` builds the frame's
+  draw list; `hw_vulkan.c`, `hw_gl.c`, `hw_d3d9.c`, `hw_d3d11.c`,
+  `hw_d3d12.c` and `hw_deko3d.c` only carry it out. A feature goes into the shared file
   and the `hw_pipe_desc` table, so that every device gets it; a device
   file holds no game knowledge.
 - **Motion vectors: depth for what stands still, a second draw for
@@ -87,6 +87,14 @@ The draw path is everything `retro_run` reaches while a level plays.
   lists the potentially visible ones, and their triangles, when the view
   enters another leaf. A frame copies the lists, takes out the surfaces
   a moving light reaches, and leaves clipping and back faces to the GPU.
+- **deko3d is the console's memory, and its rules.** The library is the
+  frontend's: every function of it used is in `DKR_LIBRARY` and weak. It
+  ends the process when it cannot allocate or runs out of room for a
+  command, so memory is allocated by the core and room made sure of
+  first. The copy engine runs beside the 3D engine: a full barrier on both
+  sides of a copy. `sh tools/deko3d/build.sh` builds the core and
+  `tools/headless.c --deko3d` over a deko3d in software that checks this,
+  for `ci_render.sh` (`CORE_DEKO3D`).
 - **What is in the menu works on every renderer.** `ci_render.sh` sets each
   option on each of them and fails where the picture stays as it was; a
   new option goes into its table. Where the hardware has the real thing a
@@ -112,7 +120,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   four, and fixed function OpenGL, gets them in the lightmap.
 - **Shaders ship as bytecode.** One GLSL source per stage in
   `common/shaders/src`, compiled offline by `tools/shaders_regen.sh`
-  into SPIR-V, DXBC and DXIL headers. The core links no shader compiler
+  into SPIR-V, DXBC, DXIL and DKSH headers, the last a set for the Switch
+  and one for the Switch 2. The core links no shader compiler
   and translates nothing at run time. Regenerate and commit the headers
   in the change that edits a source.
 - **The software renderer is the reference.** The Vulkan compute

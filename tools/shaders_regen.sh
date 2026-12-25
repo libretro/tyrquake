@@ -18,6 +18,14 @@
 # common/shaders/src/hw_d3d9.hlsl by tools/fxc9 (a small D3DCompile
 # front end, run natively on Windows or under wine); set FXC9 to it.
 #
+# deko3d's are DKSH, the machine code of the Switch's GPU (generated/dksh)
+# and of the Switch 2's (generated/dksh2), from the same GLSL, by uam
+# (github.com/devkitPro/uam) and uam2 (github.com/ouncebrew/uam2).  Set UAM
+# and UAM2 to them; one that is not set leaves its headers as they are:
+#
+#   UAM=/opt/devkitpro/tools/bin/uam UAM2=/opt/devkitpro/tools/bin/uam2 \
+#      sh tools/shaders_regen.sh
+#
 # The compute renderer's shaders are still compiled by glslang, as rslc
 # has no r8ui images yet; that part runs only when glslang is installed.
 
@@ -147,5 +155,62 @@ if [ -n "${RSLC_DIR:-}" ]; then
 else
     echo "RSLC_DIR not set: hardware rasteriser shaders left as they are"
 fi
+
+# ============================================================
+# Hardware rasteriser shaders for deko3d (uam, uam2).
+# ============================================================
+
+dksh_shader() {
+    # $1 = compiler, $2 = directory, $3 = stage, $4 = base name, $5 = suffix
+    glsl="${DKSH_TMP}/$4.glsl"
+    out="${DKSH_TMP}/$4.dksh"
+    hdr="common/shaders/generated/$2/$4_$5.h"
+    echo "$(basename "$1"): common/shaders/src/$4.$3 -> generated/$2/$4_$5.h"
+    # Neither compiler includes files, and bindings are the stage's own
+    # there, with no sets.
+    awk -v dir=common/shaders/src '
+        /^#include/ { split($0, q, "\""); f = dir "/" q[2]
+                      while ((getline line < f) > 0) print line
+                      close(f); next }
+        { print }' "common/shaders/src/$4.$3" \
+        | sed 's/set = [0-9]*, *//' > "${glsl}"
+    "$1" -s "$3" -o "${out}" "${glsl}" > "${DKSH_TMP}/log" 2>&1 \
+        || { cat "${DKSH_TMP}/log"; exit 1; }
+    # A warning is a construct the GPU only approximates.
+    if [ -s "${DKSH_TMP}/log" ]; then
+        cat "${DKSH_TMP}/log"
+        exit 1
+    fi
+    {
+        echo "/* Generated from common/shaders/src/$4.$3 by tools/shaders_regen.sh; do not edit. */"
+        echo "static const unsigned int dksh_$4_$5[] = {"
+        od -An -v -tx1 "${out}" | awk '
+            { for (i = 1; i <= NF; i += 4) {
+                  line = line "0x" $(i + 3) $(i + 2) $(i + 1) $i ","
+                  if (++n % 8 == 0) { print "    " line; line = "" } } }
+            END { if (line) print "    " line }'
+        echo "};"
+    } > "${hdr}"
+}
+
+dksh_set() {
+    # $1 = compiler, $2 = directory
+    if [ -z "$1" ]; then
+        echo "no compiler for generated/$2: its headers left as they are"
+        return
+    fi
+    DKSH_TMP=$(mktemp -d)
+    mkdir -p "common/shaders/generated/$2"
+    for v in hw hw_model hw_particle; do
+        dksh_shader "$1" "$2" vert $v vs
+    done
+    for f in hw_lit hw_world hw_light hw_phong hw_turb hw_sky hw_flat; do
+        dksh_shader "$1" "$2" frag $f fs
+    done
+    rm -rf "${DKSH_TMP}"
+}
+
+dksh_set "${UAM:-}" dksh
+dksh_set "${UAM2:-}" dksh2
 
 echo "done."
