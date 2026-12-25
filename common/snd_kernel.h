@@ -45,49 +45,102 @@
 /* Loading: a sound's file samples to the cache                        */
 /* ------------------------------------------------------------------ */
 
+/* A sample out is on the cubic through the four of the file's around it:
+ * it goes through the file's own and turns no corner at them, as straight
+ * lines from one to the next do - which take the top off what is high in a
+ * sound and put noise above it.  What of each of the four it is, in
+ * 1 / 16384, for each of SNDK_PLACES between the second and the third. */
+#define SNDK_PLACE_BITS 11
+#define SNDK_PLACES     (1 << SNDK_PLACE_BITS)
+static short sndk_curve[SNDK_PLACES][4];
+
+static void
+sndk_curve_fill(void)
+{
+    int i;
+    if (sndk_curve[0][1])
+	return;
+    for (i = 0; i < SNDK_PLACES; i++) {
+	const double t = (double)i / SNDK_PLACES, u = 1.0 - t;
+	const int a = (int)floor(-8192.0 * t * u * u + 0.5);
+	const int d = (int)floor(-8192.0 * t * t * u + 0.5);
+	const int c = (int)floor(8192.0 * t * (1.0 + t * (4.0 - 3.0 * t)) + 0.5);
+	sndk_curve[i][0] = (short)a;
+	sndk_curve[i][1] = (short)(16384 - a - c - d);
+	sndk_curve[i][2] = (short)c;
+	sndk_curve[i][3] = (short)d;
+    }
+}
+
+/* The four that are `x` (32 bits) of the way from b to c */
+#define SNDK_PLACE(x) sndk_curve[(uint32_t)(x) >> (32 - SNDK_PLACE_BITS)]
+
+static short
+sndk_on_curve(const short *w, int a, int b, int c, int d)
+{
+    const int v = (w[0] * a + w[1] * b + w[2] * c + w[3] * d + 8192) >> 14;
+    return (short)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+
+/* A file's sample, or what stands there past its ends */
+static int
+sndk_file(const unsigned char *src, int width, int count, int after, int beyond, int64_t k)
+{
+    if (k < 0)
+	k = 0;
+    if (k >= count)
+	return k == count ? after : beyond;
+    return width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
+}
+
+/* The largest magnitude there is */
+static int
+sndk_largest(const short *s, int n)
+{
+    int i = 0, lo = 0, hi = 0;
+#if defined(SNDK_SSE2)
+    if (n >= 8) {
+	__m128i l = _mm_setzero_si128(), h = l;
+	short t[16];
+	int k;
+	for (; i + 8 <= n; i += 8) {
+	    const __m128i x = _mm_loadu_si128((const __m128i *)(s + i));
+	    l = _mm_min_epi16(l, x);
+	    h = _mm_max_epi16(h, x);
+	}
+	_mm_storeu_si128((__m128i *)t, l);
+	_mm_storeu_si128((__m128i *)(t + 8), h);
+	for (k = 0; k < 8; k++) {
+	    if (t[k] < lo)
+		lo = t[k];
+	    if (t[k + 8] > hi)
+		hi = t[k + 8];
+	}
+    }
+#endif
+    for (; i < n; i++) {
+	if (s[i] < lo)
+	    lo = s[i];
+	if (s[i] > hi)
+	    hi = s[i];
+    }
+    return -lo > hi ? -lo : hi;
+}
+
 /* n output samples from `count` file samples (8 bit unsigned, or 16 bit
  * signed with the low byte first), `step` file samples apart in 32.32,
- * each drawn between its two neighbours.  The neighbour past the last
- * sample is `after`.  Returns the largest magnitude among the file's
- * samples, which none of the output's can pass. */
+ * each on the curve through the four around it.  The two past the last
+ * sample are `after` and `beyond`; before the first stands itself.
+ * Returns the largest magnitude among the output's samples. */
 static int
 sndk_resample(const unsigned char *src, int width, int count, int after,
-	      short *out, int n, uint64_t step)
+	      int beyond, short *out, int n, uint64_t step)
 {
     uint64_t pos = 0;
-    int i = 0, peak = after < 0 ? -after : after, main;
+    int i = 0, inside = 0;
 
     if (count <= 0 || n <= 0)
 	return 0;
-    main = 0;
-#if defined(SNDK_SSE2)
-    if (width == 1 && count >= 16) {
-	/* (the lowest and the highest octet say it) */
-	__m128i lo = _mm_set1_epi8((char)128), hi = lo;
-	unsigned char t[16];
-	int k;
-	for (; main + 16 <= count; main += 16) {
-	    const __m128i x = _mm_loadu_si128((const __m128i *)(src + main));
-	    lo = _mm_min_epu8(lo, x);
-	    hi = _mm_max_epu8(hi, x);
-	}
-	_mm_storeu_si128((__m128i *)t, lo);
-	for (k = 0; k < 16; k++)
-	    if ((128 - (int)t[k]) * 256 > peak)
-		peak = (128 - (int)t[k]) * 256;
-	_mm_storeu_si128((__m128i *)t, hi);
-	for (k = 0; k < 16; k++)
-	    if (((int)t[k] - 128) * 256 > peak)
-		peak = ((int)t[k] - 128) * 256;
-    }
-#endif
-    for (; main < count; main++) {
-	int v = width == 2 ? SNDK_SRC16(src, main) : SNDK_SRC8(src, main);
-	if (v < 0)
-	    v = -v;
-	if (v > peak)
-	    peak = v;
-    }
     if (step == ((uint64_t)1 << 32)) {
 	/* The file is at the output rate already */
 	const int m = n < count ? n : count;
@@ -97,81 +150,124 @@ sndk_resample(const unsigned char *src, int width, int count, int after,
 	else
 	    for (; i < m; i++)
 		out[i] = (short)SNDK_SRC8(src, i);
-    } else if (width == 1 && step == ((uint64_t)1 << 30)) {
-	/* A quarter of the rate, as 11025 in 44100: four out to one in */
-	const int whole = (n >> 2) < count ? (n >> 2) : count;
-	int a = SNDK_SRC8(src, 0), k;
-	for (k = 0; k < whole; k++) {
-	    const int b = k + 1 < count ? SNDK_SRC8(src, k + 1) : after;
-	    const int d = b - a;
-	    out[k * 4]     = (short)a;
-	    out[k * 4 + 1] = (short)(a + (d >> 2));
-	    out[k * 4 + 2] = (short)(a + (d >> 1));
-	    out[k * 4 + 3] = (short)(a + ((d * 3) >> 2));
-	    a = b;
-	}
-	i   = whole << 2;
-	pos = (uint64_t)whole << 32;
-    } else if (width == 1 && step == ((uint64_t)1 << 31)) {
-	/* Half the rate: two out to one in */
-	const int whole = (n >> 1) < count ? (n >> 1) : count;
-	int a = SNDK_SRC8(src, 0), k;
-	for (k = 0; k < whole; k++) {
-	    const int b = k + 1 < count ? SNDK_SRC8(src, k + 1) : after;
-	    out[k * 2]     = (short)a;
-	    out[k * 2 + 1] = (short)(a + ((b - a) >> 1));
-	    a = b;
-	}
-	i   = whole << 1;
-	pos = (uint64_t)whole << 32;
+	pos = (uint64_t)m << 32;
     } else {
-	/* Any other: as many as have both neighbours in the file first,
-	 * with nothing to ask about them */
-	main = 0;
-	if (count >= 2) {
-	    const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
-	    main = fit < (uint64_t)n ? (int)fit : n;
+	/* As many as have all four in the file are made with nothing to
+	 * ask about them: the first sample's have not */
+	sndk_curve_fill();
+	if (count >= 4) {
+	    const uint64_t fit = ((((uint64_t)(count - 2)) << 32) - 1) / step + 1;
+	    inside = fit < (uint64_t)n ? (int)fit : n;
+	}
+	for (; i < n && (pos >> 32) < 1; i++, pos += step)
+	    out[i] = sndk_on_curve(SNDK_PLACE(pos), sndk_file(src, width, count, after, beyond, -1),
+				sndk_file(src, width, count, after, beyond, 0),
+				sndk_file(src, width, count, after, beyond, 1),
+				sndk_file(src, width, count, after, beyond, 2));
+	if (width == 1 && step == ((uint64_t)1 << 30)) {
+	    /* A quarter of the rate, as 11025 in 44100: four out to one
+	     * in, and in whole numbers */
+	    int k = 1;
+#if defined(SNDK_SSE2)
+	    const __m128i zero = _mm_setzero_si128(), middle = _mm_set1_epi16(128);
+	    for (; k + 10 <= count && (k + 8) * 4 <= inside; k += 8) {
+#define SNDK_EIGHT(o) _mm_sub_epi16(_mm_unpacklo_epi8( \
+	_mm_loadl_epi64((const __m128i *)(src + k + (o))), zero), middle)
+#define SNDK_PART(x, w) _mm_mullo_epi16(x, _mm_set1_epi16(w))
+		const __m128i a = SNDK_EIGHT(-1), b = SNDK_EIGHT(0);
+		const __m128i c = SNDK_EIGHT(1), d = SNDK_EIGHT(2);
+		__m128i p0 = _mm_slli_epi16(b, 8), p1, p2, p3, x, y;
+		p1 = _mm_add_epi16(_mm_add_epi16(SNDK_PART(a, -9), SNDK_PART(b, 111)),
+				   _mm_add_epi16(SNDK_PART(c, 29), SNDK_PART(d, -3)));
+		p2 = _mm_slli_epi16(_mm_sub_epi16(SNDK_PART(_mm_add_epi16(b, c), 9),
+						  _mm_add_epi16(a, d)), 3);
+		p3 = _mm_add_epi16(_mm_add_epi16(SNDK_PART(a, -3), SNDK_PART(b, 29)),
+				   _mm_add_epi16(SNDK_PART(c, 111), SNDK_PART(d, -9)));
+		p1 = _mm_adds_epi16(p1, p1);
+		p2 = _mm_adds_epi16(p2, p2);
+		p3 = _mm_adds_epi16(p3, p3);
+		x = _mm_unpacklo_epi16(p0, p1);
+		y = _mm_unpacklo_epi16(p2, p3);
+		_mm_storeu_si128((__m128i *)(out + k * 4), _mm_unpacklo_epi32(x, y));
+		_mm_storeu_si128((__m128i *)(out + k * 4 + 8), _mm_unpackhi_epi32(x, y));
+		x = _mm_unpackhi_epi16(p0, p1);
+		y = _mm_unpackhi_epi16(p2, p3);
+		_mm_storeu_si128((__m128i *)(out + k * 4 + 16), _mm_unpacklo_epi32(x, y));
+		_mm_storeu_si128((__m128i *)(out + k * 4 + 24), _mm_unpackhi_epi32(x, y));
+#undef SNDK_EIGHT
+#undef SNDK_PART
+	    }
+#elif defined(SNDK_NEON)
+	    const uint8x8_t middle = vdup_n_u8(128);
+	    for (; k + 10 <= count && (k + 8) * 4 <= inside; k += 8) {
+#define SNDK_EIGHT(o) vreinterpretq_s16_u16(vsubl_u8(vld1_u8(src + k + (o)), middle))
+		const int16x8_t a = SNDK_EIGHT(-1), b = SNDK_EIGHT(0);
+		const int16x8_t c = SNDK_EIGHT(1), d = SNDK_EIGHT(2);
+		int16x8x4_t p;
+		p.val[0] = vshlq_n_s16(b, 8);
+		p.val[1] = vmlaq_n_s16(vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(b, 111), a, -9), c, 29), d, -3);
+		p.val[2] = vshlq_n_s16(vsubq_s16(vmulq_n_s16(vaddq_s16(b, c), 9), vaddq_s16(a, d)), 3);
+		p.val[3] = vmlaq_n_s16(vmlaq_n_s16(vmlaq_n_s16(vmulq_n_s16(c, 111), a, -3), b, 29), d, -9);
+		p.val[1] = vqaddq_s16(p.val[1], p.val[1]);
+		p.val[2] = vqaddq_s16(p.val[2], p.val[2]);
+		p.val[3] = vqaddq_s16(p.val[3], p.val[3]);
+		vst4q_s16(out + k * 4, p);
+#undef SNDK_EIGHT
+	    }
+#endif
+	    for (; (k + 1) * 4 <= inside; k++) {
+		const int a = src[k - 1] - 128, b = src[k] - 128;
+		const int c = src[k + 1] - 128, d = src[k + 2] - 128;
+		const int p1 = (111 * b - 9 * a + 29 * c - 3 * d) * 2;
+		const int p2 = (9 * (b + c) - a - d) * 16;
+		const int p3 = (29 * b - 3 * a + 111 * c - 9 * d) * 2;
+		out[k * 4]     = (short)(b * 256);
+		out[k * 4 + 1] = (short)(p1 > 32767 ? 32767 : p1 < -32768 ? -32768 : p1);
+		out[k * 4 + 2] = (short)(p2 > 32767 ? 32767 : p2 < -32768 ? -32768 : p2);
+		out[k * 4 + 3] = (short)(p3 > 32767 ? 32767 : p3 < -32768 ? -32768 : p3);
+	    }
+	    if (k * 4 > i) {
+		i   = k * 4;
+		pos = (uint64_t)k << 32;
+	    }
 	}
 	if (width == 2) {
-	    for (; i < main; i++, pos += step) {
-		const size_t k = (size_t)(pos >> 32);
-		const int f = (int)(((uint32_t)pos) >> 17);	/* 15 bits */
-		const int a = SNDK_SRC16(src, k), b = SNDK_SRC16(src, k + 1);
-		out[i] = (short)(a + (((b - a) * f) >> 15));
+	    for (; i < inside; i++, pos += step) {
+		const unsigned char *p = src + (size_t)(pos >> 32) * 2;
+		out[i] = sndk_on_curve(SNDK_PLACE(pos), (short)(p[-2] | (p[-1] << 8)), SNDK_SRC16(p, 0),
+				    SNDK_SRC16(p, 1), SNDK_SRC16(p, 2));
 	    }
 	} else {
-	    for (; i < main; i++, pos += step) {
-		const size_t k = (size_t)(pos >> 32);
-		const int f = (int)(((uint32_t)pos) >> 17);
-		const int a = src[k], b = src[k + 1];
-		/* (as SNDK_SRC8 would have them, with the 256 taken
-		 * out of the product) */
-		out[i] = (short)((a - 128) * 256 + (((b - a) * f) >> 7));
+	    for (; i < inside; i++, pos += step) {
+		const unsigned char *p = src + (size_t)(pos >> 32);
+		out[i] = sndk_on_curve(SNDK_PLACE(pos), (p[-1] - 128) * 256, SNDK_SRC8(p, 0),
+				    SNDK_SRC8(p, 1), SNDK_SRC8(p, 2));
 	    }
 	}
     }
-    /* The last sample, whose neighbour is `after`, and what may be asked
-     * for past it */
+    /* The last ones, and what may be asked for past them */
     for (; i < n; i++, pos += step) {
-	const uint32_t k = (uint32_t)(pos >> 32);
-	const int f = (int)(((uint32_t)pos) >> 17);
-	int a;
-	if (k >= (uint32_t)count)
+	const int64_t k = (int64_t)(pos >> 32);
+	if (k >= count)
 	    break;
-	a = width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
-	out[i] = (short)(a + (((after - a) * f) >> 15));
+	out[i] = sndk_on_curve(SNDK_PLACE(pos), sndk_file(src, width, count, after, beyond, k - 1),
+			    sndk_file(src, width, count, after, beyond, k),
+			    sndk_file(src, width, count, after, beyond, k + 1),
+			    sndk_file(src, width, count, after, beyond, k + 2));
     }
     for (; i < n; i++)
 	out[i] = (short)after;
-    return peak;
+    return sndk_largest(out, n);
 }
 
 #endif /* SNDK_LOADER */
 
 #if defined(SND_SMALL_HEAP)
-/* What sndk_resample would have put at out[start] to out[start + n - 1]
- * of its `length` samples, to the bit, and nothing past them.  `both`
- * is how many of the samples have both their neighbours in the file. */
+/* Samples `start` to `start + n - 1` of the `length` that a file's come to
+ * at the output rate, and nothing past them.  They are made each frame
+ * (SND_SMALL_HEAP), so each is drawn straight between its two neighbours
+ * in the file and not on sndk_resample's curve.  `both` is how many of the
+ * samples have both of them there. */
 static void
 sndk_window(const unsigned char *src, int width, int count, int after,
 	    uint64_t step, int both, int length, int start, short *out, int n)

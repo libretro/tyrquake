@@ -239,31 +239,61 @@ static void check_output(int n, int off)
       fail("f_to_s16", run, 0);
 }
 
-/* What the loader's resampling is to give, stated plainly */
-static int resample_ref(const unsigned char *src, int width, int count,
-      int after, short *out, int n, uint64_t step)
+/* A file's sample, or what stands past its ends */
+static int file_at(const unsigned char *src, int width, int count, int after, int beyond, long k)
 {
-   int i, peak = 0;
+   if (k < 0)
+      k = 0;
+   if (k >= count)
+      return k == count ? after : beyond;
+   return width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
+}
+
+/* What the loader's resampling is to give, stated plainly: the cubic
+ * through four samples whose slope at each is that between the two beside
+ * it.  How far what it gave is from that. */
+static double resample_off(const unsigned char *src, int width, int count,
+      int after, int beyond, const short *out, int n, uint64_t step)
+{
+   double most = 0;
+   int i;
    for (i = 0; i < n; i++)
    {
       const uint64_t pos = step * (uint64_t)i;
-      const uint32_t k = (uint32_t)(pos >> 32);
-      const int f = (int)(((uint32_t)pos) >> 17);
-      int a, b, v;
-      if (k >= (uint32_t)count)
+      const long k = (long)(pos >> 32);
+      const double t = (double)(uint32_t)pos / 4294967296.0;
+      double v = after;
+      if (k < count)
       {
-         out[i] = (short)after;
-         continue;
+         const double a = file_at(src, width, count, after, beyond, k - 1);
+         const double b = file_at(src, width, count, after, beyond, k);
+         const double c = file_at(src, width, count, after, beyond, k + 1);
+         const double d = file_at(src, width, count, after, beyond, k + 2);
+         const double u = 1 - t;
+         v = b * (1 + 2 * t) * u * u + c * t * t * (3 - 2 * t)
+            + (c - a) / 2 * t * u * u - (d - b) / 2 * t * t * u;
       }
-      a = width == 2 ? SNDK_SRC16(src, k) : SNDK_SRC8(src, k);
-      b = k + 1 < (uint32_t)count
-         ? (width == 2 ? SNDK_SRC16(src, k + 1) : SNDK_SRC8(src, k + 1)) : after;
-      v = a + (((b - a) * f) >> 15);
-      out[i] = (short)v;
-      if (abs(v) > peak)
-         peak = abs(v);
+      v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+      if (fabs(v - out[i]) > most)
+         most = fabs(v - out[i]);
    }
-   return peak;
+   return most;
+}
+
+/* A small heap's: straight from one sample to the next */
+static void window_ref(const unsigned char *src, int width, int count,
+      int after, short *out, int n, uint64_t step)
+{
+   int i;
+   for (i = 0; i < n; i++)
+   {
+      const uint64_t pos = step * (uint64_t)i;
+      const long k = (long)(pos >> 32);
+      const int f = (int)(((uint32_t)pos) >> 17);
+      const int a = file_at(src, width, count, after, after, k);
+      const int b = file_at(src, width, count, after, after, k + 1);
+      out[i] = (short)(a + (((b - a) * f) >> 15));
+   }
 }
 
 static void check_resample(void)
@@ -280,25 +310,35 @@ static void check_resample(void)
       for (w = 1; w <= 2; w++)
       {
          const int *r = rates[t % 10];
-         const int count = 1 + (int)(rng() % 2047);
+         /* (short ones as well, that end where they start) */
+         const int count = 1 + (int)(rng() % (t % 40 < 10 ? 12 : 2047));
          const uint64_t step = ((uint64_t)r[0] << 32) / (uint32_t)r[1];
-         int n = (int)(((uint64_t)count << 32) / step), after, p1, p2;
+         int n = (int)(((uint64_t)count << 32) / step), after, beyond, p1, p2 = 0;
          if (n < 1)
             n = 1;
          for (i = 0; i < count * w; i++)
             src[i] = (unsigned char)rng();
-         after = (int)(rng() % 65536) - 32768;
-         p1 = sndk_resample(src, w, count, after, o1, n, step);
-         p2 = resample_ref(src, w, count, after, o2, n, step);
-         if (memcmp(o1, o2, (size_t)n * sizeof(short)))
+         after  = (int)(rng() % 65536) - 32768;
+         beyond = (int)(rng() % 65536) - 32768;
+         o1[n] = 77;
+         p1 = sndk_resample(src, w, count, after, beyond, o1, n, step);
+         /* (noise from end to end of the range is the worst there is for
+          * the places being a 2048th apart; the common rates hit them) */
+         if (resample_off(src, w, count, after, beyond, o1, n, step)
+               > (r[1] == r[0] || r[1] == r[0] * 2 || r[1] == r[0] * 4 ? 4.0 : 72.0))
             fail("resample", n, r[0]);
-         /* (the peak is the file's own, which the output cannot pass) */
-         if (p1 < p2 || p1 > 32768)
+         if (o1[n] != 77)
+            fail("resample, past the end", n, r[0]);
+         for (i = 0; i < n; i++)
+            if (abs(o1[i]) > p2)
+               p2 = abs(o1[i]);
+         if (p1 != p2)
             fail("resample peak", p1, p2);
          /* Made a piece at a time from the file, as a small heap's
-          * mixer has them, they are the same, and nothing past them. */
+          * mixer has them, and nothing past them. */
          {
             int both = 0, at = 0;
+            window_ref(src, w, count, after, o1, n, step);
             if (count >= 2)
             {
                const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
@@ -321,6 +361,25 @@ static void check_resample(void)
                }
          }
       }
+
+   /* A tone near the top of what a file at 11025 Hz has keeps its
+    * loudness: straight lines took a third off this one. */
+   {
+      double power = 0;
+      for (i = 0; i < 2048; i++)
+      {
+         const int v = (int)(16000.0 * sin(6.283185307179586 * 3700.0 * i / 11025.0));
+         src[i * 2] = (unsigned char)(v & 255);
+         src[i * 2 + 1] = (unsigned char)((v >> 8) & 255);
+      }
+      sndk_resample(src, 2, 2048, 0, 0, o1, 8192, (uint64_t)1 << 30);
+      for (i = 400; i < 7600; i++)
+         power += (double)o1[i] * o1[i];
+      power = sqrt(power / 7200) / (16000.0 / sqrt(2.0));
+      printf("snd_kernel_test: 3700 Hz comes out of an 11025 Hz file at %.2f of itself\n", power);
+      if (power < 0.80 || power > 1.02)
+         fail("a high tone's loudness", (int)(power * 100), 0);
+   }
 }
 
 static double now(void)
@@ -349,6 +408,19 @@ static void bench(void)
    static float f[128 * 2 + 64];
    int *l = place(bus_a[0], 0), *r = place(bus_a[1], 0);
    volatile float sink = 0;
+   {
+      static unsigned char src[8192];
+      static short long_out[32768 + 64];
+      int i, k;
+      for (k = 0; k < 2; k++)
+      {
+         double t0 = now();
+         for (i = 0; i < 200; i++)
+            sndk_resample(src, 1, 8192, 0, 0, long_out, k ? 35664 / 2 : 32768,
+                  k ? ((uint64_t)11025 << 32) / 48000 : (uint64_t)1 << 30);
+         printf("  loading, 11025 Hz to %-15s %.3f ns a sample\n", k ? "48000" : "44100", (now() - t0) / 200 / (k ? 17832 : 32768));
+      }
+   }
    BENCH("a voice, gains still", 736, sndk_mac(pcm, 736, l, r, 7, 3));
    BENCH("a voice, gains moving", 736, sndk_mac_ramp(pcm, 736, l, r, 7 << 16, 3 << 16, 30, -20));
    BENCH("a voice, plain", 736, sndk_mac_plain(pcm, 736, l, r, 7, 3));

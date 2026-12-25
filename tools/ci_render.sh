@@ -555,7 +555,8 @@ run "sound, no steps in the effects"    "" --frames 1500 --float-audio --expect-
 CFG='playdemo demo1\n'
 
 # A core built for a small heap keeps its sounds as their files have
-# them; what it plays is what the others play.  And a new game starts in
+# them; what it plays is what the others play, but for the lines being
+# straight between those (sndk_window).  And a new game starts in
 # it with 2 MB of GameCube's 8 to spare: the server's edicts fit, the
 # tables of names are small (MAX_QPATH), and the level's sounds are heard.
 if [ -n "${CORE_SMALLHEAP:-}" ]; then
@@ -605,10 +606,10 @@ if [ -n "${CORE_SMALLHEAP:-}" ]; then
         rm -rf "${OUT}/save"
         if env "${HL}" "${CORE_SMALLHEAP}" "${DATA}/id1/pak0.pak" --quiet \
                --save "${OUT}/save" --frames 900 ${mode} --wav "${OUT}/b.wav" \
-               > "${OUT}/log" 2>&1 && cmp -s "${OUT}/a.wav" "${OUT}/b.wav"; then
-            echo "ok    sound, small heap ${mode:-16 bit}, the same samples"
+               > "${OUT}/log" 2>&1 && python3 tools/sound_near.py "${OUT}/a.wav" "${OUT}/b.wav"; then
+            echo "ok    sound, small heap ${mode:-16 bit}, the same sounds"
         else
-            echo "FAIL  sound, small heap ${mode:-16 bit}, the same samples"
+            echo "FAIL  sound, small heap ${mode:-16 bit}, the same sounds"
             fail=1
         fi
     done
@@ -644,7 +645,7 @@ if [ -n "${CORE_BIGENDIAN:-}" ]; then
                 --quiet --save "${OUT}/save" --out "${OUT}/be" --every 100 \
                 --wav "${OUT}/be.wav" "$@"
         else
-            "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" \
+            "${HL}" "${CORE_LE:-${CORE}}" "${DATA}/id1/pak0.pak" \
                 --quiet --save "${OUT}/save" --out "${OUT}/le" --every 100 \
                 --wav "${OUT}/le.wav" "$@"
         fi
@@ -654,6 +655,10 @@ if [ -n "${CORE_BIGENDIAN:-}" ]; then
     be_play le --frames 300 > /dev/null 2>&1
     be_case "the picture is the core's" \
         python3 tools/be_compare.py frame "${OUT}/be_00100.ppm" "${OUT}/le_00100.ppm"
+    # (it is built for a small heap, and sounds as one does)
+    CORE_LE="${CORE_SMALLHEAP:-${CORE}}"
+    be_play le --frames 300 > /dev/null 2>&1
+    CORE_LE=
     be_case "the sound is the core's" \
         python3 tools/be_compare.py wav "${OUT}/be.wav" "${OUT}/le.wav"
     printf '%b' 'map e1m1\n' > "${DATA}/id1/autoexec.cfg"

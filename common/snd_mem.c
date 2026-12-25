@@ -49,6 +49,9 @@ S_LoadSound(sfx_t *s)
     wavinfo_t *info;
     unsigned long len = 0;
     int mark = -1, speed, count, loop, n, after;
+#ifndef SND_SMALL_HEAP
+    int beyond;
+#endif
     uint64_t step;
 
     /* Defensive: sfx pointers reach this function via the channels,
@@ -130,7 +133,6 @@ S_LoadSound(sfx_t *s)
 	s->count = count;
 	s->width = info->width;
 	s->after = after;
-	/* (as sndk_resample counts them) */
 	s->both  = 0;
 	if (count >= 2 && step) {
 	    const uint64_t fit = ((((uint64_t)(count - 1)) << 32) - 1) / step + 1;
@@ -138,7 +140,9 @@ S_LoadSound(sfx_t *s)
 	}
     }
 #else
-    s->peak   = sndk_resample(data, info->width, count, after, out, n, step);
+    beyond = loop >= 0 && loop + 1 < count
+	? (info->width == 2 ? SNDK_SRC16(data, loop + 1) : SNDK_SRC8(data, loop + 1)) : after;
+    s->peak   = sndk_resample(data, info->width, count, after, beyond, out, n, step);
     memset(out + n, 0, SND_CACHE_PAD * sizeof(short));
 #endif
     s->length = n;

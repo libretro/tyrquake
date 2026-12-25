@@ -210,8 +210,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   8 MB. Under `SND_SMALL_HEAP` (`common/sound.h`: GameCube, Wii, Xbox)
   the cache has the files' samples and a voice's part of a frame is
   made into one fixed window (`sndk_window`) before the same mix loop.
-  It must give the samples the others give, to the bit (`ci_render.sh`
-  with `CORE_SMALLHEAP`), and no other platform pays for it.
+  It is made of straight lines from one of the file's samples to the
+  next, which is all there is time for in a frame; the others have at
+  load the curve through four of them (`sndk_resample`), which keeps what
+  is high in a sound. The two are close (`ci_render.sh` with
+  `CORE_SMALLHEAP`), and no other platform pays for it.
 - **Touch little.** A voice that is not heard is not visited
   (`channel_t.seen`); `S_Render` goes through `snd_heard` only; a static
   sound out of range is passed by on `snd_cull`. A voice's samples are
