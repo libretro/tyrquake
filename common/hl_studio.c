@@ -39,6 +39,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "halflife.h"
 #include "hl_studio.h"
+#include "world.h"
 #include "zone.h"
 
 typedef struct {
@@ -449,7 +450,8 @@ Studio_Controllers(const studiohdr_t *hdr, const studiopose_t *pose, float *adj)
  * animations */
 static void
 Studio_Rotations(const studio_t *st, const studioseq_t *seq, const byte *anims,
-		 const byte *end, const float *adj, float f, vec3_t *pos, vec4_t *q)
+		 const byte *end, const float *adj, float f, vec3_t *pos, vec4_t *q,
+		 qboolean moves)
 {
     const studiobone_t *bone = AT(st->hdr, st->hdr->bones, studiobone_t);
     const studioanim_t *anim = (const studioanim_t *)anims;
@@ -492,7 +494,7 @@ Studio_Rotations(const studio_t *st, const studioseq_t *seq, const byte *anims,
 	    memcpy(q[i], q1, sizeof(q1));
     }
     for (j = 0; j < 3; j++)
-	if (seq->motiontype & (1 << j))
+	if ((seq->motiontype & (1 << j)) && !moves)
 	    pos[seq->motionbone][j] = 0;
 }
 
@@ -530,14 +532,14 @@ Studio_Pose(const studio_t *st, const studiopose_t *pose, float frame,
     end = AT(st->groups[seq->seqgroup], st->groupsize[seq->seqgroup], byte);
     memset(adj, 0, sizeof(adj));
     Studio_Controllers(st->hdr, pose, adj);
-    Studio_Rotations(st, seq, anims, end, adj, frame, pos, q);
+    Studio_Rotations(st, seq, anims, end, adj, frame, pos, q, pose->moves);
     if (seq->numblends > 1) {
 	float s = pose->blending[0] / 255.0f;
-	Studio_Rotations(st, seq, anims + each, end, adj, frame, pos2[0], q2[0]);
+	Studio_Rotations(st, seq, anims + each, end, adj, frame, pos2[0], q2[0], pose->moves);
 	Studio_Mix(count, pos, q, pos2[0], q2[0], s);
 	if (seq->numblends == 4) {
-	    Studio_Rotations(st, seq, anims + 2 * each, end, adj, frame, pos2[1], q2[1]);
-	    Studio_Rotations(st, seq, anims + 3 * each, end, adj, frame, pos2[2], q2[2]);
+	    Studio_Rotations(st, seq, anims + 2 * each, end, adj, frame, pos2[1], q2[1], pose->moves);
+	    Studio_Rotations(st, seq, anims + 3 * each, end, adj, frame, pos2[2], q2[2], pose->moves);
 	    Studio_Mix(count, pos2[1], q2[1], pos2[2], q2[2], s);
 	    Studio_Mix(count, pos, q, pos2[1], q2[1], pose->blending[1] / 255.0f);
 	}
@@ -635,69 +637,61 @@ Studio_Movement(const studioseq_t *seq, vec3_t out)
     return seq->numframes > 1;
 }
 
-int
+/* Each hitbox is a hull of six planes, turned with its bone and as much
+ * bigger as what moves is, and a move is stopped by it as by any other. */
+void
 Studio_TraceHitboxes(const studio_t *st, bonemat_t *bones, const vec3_t start,
-		     const vec3_t end, float size, float *fraction,
-		     vec3_t normal, int *group)
+		     const vec3_t end, const vec3_t half, trace_t *out, int *group)
 {
+    static mclipnode_t nodes[6];
+    static mplane_t planes[6];
+    static hull_t hull;
     const studiobox_t *box = AT(st->hdr, st->hdr->hitboxes, studiobox_t);
-    int i, j, best = -1;
-    float nearest = 1.0f;
+    int i, j, k, hit = 0;
+    vec3_t from, to;
 
-    for (i = 0; i < st->hdr->numhitboxes; i++, box++) {
-	bonemat_t *b = &bones[box->bone];
-	float enter = -1, leave = 1;
-	int side = 0;
-	float sign = 1;
-	for (j = 0; j < 3; j++) {
-	    /* the ray, along one of the bone's axes */
-	    vec3_t axis;
-	    float o, d, lo = box->mins[j] - size, hi = box->maxs[j] + size, t0, t1, sg;
-	    axis[0] = (*b)[0][j];
-	    axis[1] = (*b)[1][j];
-	    axis[2] = (*b)[2][j];
-	    o = (start[0] - (*b)[0][3]) * axis[0] + (start[1] - (*b)[1][3]) * axis[1]
-		+ (start[2] - (*b)[2][3]) * axis[2];
-	    d = (end[0] - start[0]) * axis[0] + (end[1] - start[1]) * axis[1]
-		+ (end[2] - start[2]) * axis[2];
-	    if (fabsf(d) < 0.0001f) {
-		if (o < lo || o > hi)
-		    break;
-		continue;
+    VectorCopy(start, from);
+    VectorCopy(end, to);
+    memset(out, 0, sizeof(*out));
+    out->fraction = 1;
+    out->inopen = true;
+    VectorCopy(to, out->endpos);
+    hull.clipnodes = nodes;
+    hull.planes = planes;
+    hull.firstclipnode = 0;
+    hull.lastclipnode = 5;
+    for (i = 0; i < st->hdr->numhitboxes; i++) {
+	bonemat_t *b = &bones[box[i].bone];
+	trace_t tr;
+	for (j = 0; j < 6; j++) {
+	    const int axis = j >> 1;
+	    mplane_t *p = &planes[j];
+	    float at = 0, more = 0;
+	    nodes[j].planenum = j;
+	    nodes[j].children[j & 1] = CONTENTS_EMPTY;
+	    nodes[j].children[(j & 1) ^ 1] = j != 5 ? j + 1 : CONTENTS_SOLID;
+	    p->type = PLANE_ANYZ;
+	    for (k = 0; k < 3; k++) {
+		p->normal[k] = (*b)[k][axis];
+		at += p->normal[k] * (*b)[k][3];
+		more += fabsf(p->normal[k] * half[k]);
 	    }
-	    t0 = (lo - o) / d;
-	    t1 = (hi - o) / d;
-	    sg = -1;
-	    if (t0 > t1) {
-		float t = t0;
-		t0 = t1;
-		t1 = t;
-		sg = 1;
-	    }
-	    if (t0 > enter) {
-		enter = t0;
-		side = j;
-		sign = sg;
-	    }
-	    if (t1 < leave)
-		leave = t1;
-	    if (enter > leave)
-		break;
+	    p->dist = j & 1 ? at + box[i].mins[axis] - more : at + box[i].maxs[axis] + more;
 	}
-	if (j < 3 || leave < 0)
-	    continue;
-	if (enter < 0)
-	    enter = 0;
-	if (enter < nearest) {
-	    nearest = enter;
-	    best = i;
-	    *group = box->group;
-	    for (j = 0; j < 3; j++)
-		normal[j] = (*b)[j][side] * sign;
+	memset(&tr, 0, sizeof(tr));
+	tr.fraction = 1;
+	tr.allsolid = true;
+	VectorCopy(to, tr.endpos);
+	SV_RecursiveHullCheck(&hull, 0, 0, 1, from, to, &tr);
+	if (tr.allsolid || tr.startsolid || tr.fraction < out->fraction) {
+	    const qboolean started = out->startsolid;
+	    *out = tr;
+	    if (started)
+		out->startsolid = true;
+	    hit = i;
 	}
     }
-    *fraction = nearest;
-    return best;
+    *group = st->hdr->numhitboxes > 0 ? box[hit].group : 0;
 }
 
 /*

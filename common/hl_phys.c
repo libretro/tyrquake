@@ -57,14 +57,14 @@ HL_CheckVelocity(hl_edict_t *e)
 
 /* False if it is gone afterwards */
 static qboolean
-HL_RunThink(hl_edict_t *e)
+HL_RunThinkAt(hl_edict_t *e, double now, float frametime)
 {
     if (!(EV2(e)->flags & (HL_FL_KILLME | HL_FL_DORMANT))) {
 	float t = EV2(e)->nextthink;
-	if (t <= 0 || t > hls.time + hls.frametime)
+	if (t <= 0 || t > now + frametime)
 	    return true;
-	if (t < hls.time)
-	    t = (float)hls.time;	/* (never back in time) */
+	if (t < now)
+	    t = (float)now;	/* (never back in time) */
 	EV2(e)->nextthink = 0;
 	hl_globals.time = t;
 	hl_game.think(e);
@@ -72,6 +72,12 @@ HL_RunThink(hl_edict_t *e)
     if (EV2(e)->flags & HL_FL_KILLME)
 	HL_FreeEdict(e);
     return !e->isfree;
+}
+
+static qboolean
+HL_RunThink(hl_edict_t *e)
+{
+    return HL_RunThinkAt(e, hls.time, hls.frametime);
 }
 
 static void
@@ -297,12 +303,6 @@ HL_Carry(hl_edict_t *pusher, const vec3_t from, const vec3_t fromangles,
 
 	if (e == pusher || !HL_CanBePushed(e))
 	    continue;
-	EV2(pusher)->solid = SOLID_NOT;
-	block = HL_TestPosition(e);
-	EV2(pusher)->solid = solid;
-	if (block)
-	    continue;		/* it was stuck already */
-
 	if (!((EV2(e)->flags & HL_FL_ONGROUND) && HL_EdictAt(EV2(e)->groundentity) == pusher)) {
 	    if (EV2(e)->absmin[0] >= EV2(pusher)->absmax[0]
 		|| EV2(e)->absmin[1] >= EV2(pusher)->absmax[1]
@@ -426,7 +426,6 @@ HL_Pusher(hl_edict_t *e)
     const float before = EV2(e)->ltime;
     const float think = EV2(e)->nextthink;
     float movetime = hls.frametime;
-    int i;
 
     if (think < before + movetime) {
 	movetime = think - before;
@@ -448,9 +447,6 @@ HL_Pusher(hl_edict_t *e)
 	} else
 	    HL_PushMove(e, movetime);
     }
-    for (i = 0; i < 3; i++)
-	if (EV1(e)->angles[i] < -3600 || EV1(e)->angles[i] > 3600)
-	    EV1(e)->angles[i] = fmodf(EV1(e)->angles[i], 3600);
 
     if (think > before && ((EV2(e)->flags & HL_FL_ALWAYSTHINK) || think <= EV2(e)->ltime)) {
 	EV2(e)->nextthink = 0;
@@ -466,6 +462,13 @@ THE OTHERS
 
 ===============================================================================
 */
+/* (the sky counts too) */
+static qboolean
+HL_IsWater(int contents)
+{
+    return contents <= CONTENTS_WATER && contents > -15;
+}
+
 static qboolean
 HL_CheckWater(hl_edict_t *e)
 {
@@ -478,7 +481,7 @@ HL_CheckWater(hl_edict_t *e)
     EV2(e)->watertype = CONTENTS_EMPTY;
     EV2(e)->waterlevel = 0;
     c = HL_TruePointContents(p);
-    if (c <= CONTENTS_WATER && c > CONTENTS_SKY) {
+    if (HL_IsWater(c)) {
 	EV2(e)->watertype = c;
 	EV2(e)->waterlevel = 1;
 	if (EV2(e)->absmin[2] == EV2(e)->absmax[2]) {
@@ -486,11 +489,11 @@ HL_CheckWater(hl_edict_t *e)
 	} else {
 	    p[2] = (EV2(e)->absmin[2] + EV2(e)->absmax[2]) * 0.5f;
 	    c = HL_PointContents(p);
-	    if (c <= CONTENTS_WATER && c > CONTENTS_SKY) {
+	    if (HL_IsWater(c)) {
 		EV2(e)->waterlevel = 2;
 		VectorAdd(p, EV2(e)->view_ofs, p);
 		c = HL_PointContents(p);
-		if (c <= CONTENTS_WATER && c > CONTENTS_SKY)
+		if (HL_IsWater(c))
 		    EV2(e)->waterlevel = 3;
 	    }
 	}
@@ -513,7 +516,7 @@ HL_WaterTransition(hl_edict_t *e)
 	EV2(e)->waterlevel = 1;
 	return;
     }
-    if (c <= CONTENTS_WATER && c > CONTENTS_SKY) {
+    if (HL_IsWater(c)) {
 	if (EV2(e)->watertype == CONTENTS_EMPTY) {
 	    HL_ClientSound(HL_NUM(e), 0, "player/pl_wade1.wav", EV1(e)->origin, 1, 0.8f, 0, 100);
 	    EV1(e)->velocity[2] *= 0.5f;
@@ -603,25 +606,31 @@ static float
 HL_Submerged(const hl_edict_t *e)
 {
     vec3_t p;
-    float lo = EV2(e)->absmin[2], hi = EV2(e)->absmax[2];
-    const float bottom = lo;
-    int i, c;
+    const float bottom = EV2(e)->absmin[2];
+    float under, over, at;
+    int i;
 
+    /* halved five times, from the half that the surface is in */
     p[0] = (EV2(e)->absmin[0] + EV2(e)->absmax[0]) * 0.5f;
     p[1] = (EV2(e)->absmin[1] + EV2(e)->absmax[1]) * 0.5f;
-    p[2] = hi;
-    c = HL_PointContents(p);
-    if (c <= CONTENTS_WATER && c > CONTENTS_SKY)
-	return EV2(e)->maxs[2] - EV2(e)->mins[2];
-    for (i = 0; i < 8; i++) {
-	p[2] = (lo + hi) * 0.5f;
-	c = HL_PointContents(p);
-	if (c <= CONTENTS_WATER && c > CONTENTS_SKY)
-	    lo = p[2];
-	else
-	    hi = p[2];
+    at = (bottom + EV2(e)->absmax[2]) * 0.5f;
+    if (EV2(e)->waterlevel < 2) {
+	under = bottom;
+	over = at;
+    } else {
+	under = at;
+	over = p[2] = EV2(e)->absmax[2];
+	if (EV2(e)->waterlevel == 3 && HL_PointContents(p) == CONTENTS_WATER)
+	    return EV2(e)->maxs[2] - EV2(e)->mins[2];
     }
-    return lo - bottom;
+    for (i = 0; i < 5; i++) {
+	p[2] = (under + over) * 0.5f;
+	if (HL_PointContents(p) == CONTENTS_WATER)
+	    under = p[2];
+	else
+	    over = p[2];
+    }
+    return (under + over) * 0.5f - bottom;
 }
 
 static void
@@ -632,6 +641,12 @@ HL_Step(hl_edict_t *e)
     int i;
 
     HL_CheckVelocity(e);
+    if (EV2(e)->waterlevel) {		/* it was in there, and is slower for it */
+	EV2(e)->flags |= HL_FL_INWATER;
+	VectorMA(EV1(e)->velocity, -0.8f * EV2(e)->waterlevel * hls.frametime,
+		 EV1(e)->velocity, EV1(e)->velocity);
+    } else
+	EV2(e)->flags &= ~HL_FL_INWATER;
     inwater = HL_CheckWater(e);
     if ((EV2(e)->flags & HL_FL_FLOAT) && EV2(e)->waterlevel > 0) {
 	float lift = HL_Submerged(e) * EV2(e)->skin * hls.frametime;
@@ -675,9 +690,7 @@ HL_Step(hl_edict_t *e)
 	    p[1] = EV1(e)->origin[1] + ((i & 2) ? EV2(e)->maxs[1] : EV2(e)->mins[1]);
 	    p[2] = EV1(e)->origin[2] + EV2(e)->mins[2] - 1;
 	    if (HL_PointContents(p) == CONTENTS_SOLID) {
-		EV2(e)->flags |= HL_FL_ONGROUND;
-		EV2(e)->groundentity = HL_Ref(hl_edicts);
-		EV2(e)->friction = 1;
+		EV2(e)->flags |= HL_FL_ONGROUND;	/* (and on what: no matter) */
 		break;
 	    }
 	}
@@ -724,7 +737,6 @@ HL_Physics(void)
     int i;
 
     hl_globals.time = (float)hls.time;
-    hl_globals.frametime = hls.frametime;
     hl_game.start_frame();
 
     for (i = 0; i < hls.num_edicts; i++) {
@@ -912,7 +924,8 @@ HL_MoveStep(hl_edict_t *e, const vec3_t move, qboolean relink)
     return true;
 }
 
-/* mode 1: say only whether it could, world only; 2: and stay */
+/* mode 1: world only; 2: without touching anything on the way.  It has
+ * moved after either, and who only wanted to know puts it back. */
 int
 HL_WalkMove(hl_edict_t *e, float yaw, float dist, int mode)
 {
@@ -949,13 +962,15 @@ HL_WalkMove(hl_edict_t *e, float yaw, float dist, int mode)
 	    return 0;
 	VectorCopy(tr.endpos, EV1(e)->origin);
 	ok = HL_CheckBottom(e);
-	if (!ok)
+	if (ok) {
+	    EV2(e)->flags &= ~HL_FL_PARTIALGROUND;
+	    EV2(e)->groundentity = HL_Ref(tr.ent ? tr.ent : hl_edicts);
+	    HL_LinkEdict(e, true);
+	} else
 	    VectorCopy(from, EV1(e)->origin);
 	return ok;
     }
-    ok = HL_MoveStep(e, move, false);
-    VectorCopy(from, EV1(e)->origin);
-    return ok;
+    return HL_MoveStep(e, move, false);
 }
 
 void
@@ -1040,7 +1055,8 @@ HL_ChaseDir(hl_edict_t *e, const vec3_t goal, float dist)
 	EV2(e)->flags |= HL_FL_PARTIALGROUND;
 }
 
-/* mode 0: the way it can; 1: straight there */
+/* mode 0: the way it has turned to, or any that brings it nearer; 1: straight
+ * there */
 void
 HL_MoveToOrigin(hl_edict_t *e, const float *goal, float dist, int mode)
 {
@@ -1050,9 +1066,7 @@ HL_MoveToOrigin(hl_edict_t *e, const float *goal, float dist, int mode)
 	return;
     VectorSubtract(goal, EV1(e)->origin, dir);
     if (mode == 0) {
-	vec3_t a;
-	HL_VecToAngles(dir, a);
-	if (!HL_StepDirection(e, a[1], dist))
+	if (!HL_StepDirection(e, EV2(e)->ideal_yaw, dist))
 	    HL_ChaseDir(e, goal, dist);
 	return;
     }
@@ -1555,10 +1569,13 @@ HL_PhysEnt(hl_physent_t *pe, const hl_edict_t *e)
     VectorCopy(EV2(e)->mins, pe->mins);
     VectorCopy(EV2(e)->maxs, pe->maxs);
     pe->info = HL_NUM(e);
-    if (EV2(e)->solid == SOLID_BSP || (m && m->type == mod_brush))
-	pe->model = m && m->type == mod_brush ? (hl_ref_t)EV2(e)->modelindex + 1 : 0;
-    else if (m && m->type == mod_studio
-	     && (EV2(e)->flags & (HL_FL_CLIENT | HL_FL_MONSTER)))
+    /* A crate is its box to him, whatever it is made of: there may be nothing
+     * of its shape left at his size. */
+    if (EV2(e)->solid == SOLID_BSP || EV2(e)->solid == SOLID_NOT) {
+	if (m && m->type == mod_brush)
+	    pe->model = (hl_ref_t)EV2(e)->modelindex + 1;
+    } else if (EV2(e)->solid == SOLID_BBOX && m && m->type == mod_studio
+	       && Studio_Data(m) && (Studio_Data(m)->hdr->flags & STUDIO_HITBOXES))
 	pe->studiomodel = (hl_ref_t)EV2(e)->modelindex + 1;
     if (m)
 	strlcpy(pe->name, m->name, sizeof(pe->name));
@@ -1611,11 +1628,10 @@ HL_PmEntities(const hl_edict_t *player, const vec3_t mins, const vec3_t maxs)
 	}
 	if ((EV2(e)->flags & HL_FL_MONSTERCLIP) && EV2(e)->solid == SOLID_BSP)
 	    continue;
-	if (EV2(e)->solid != SOLID_NOT && EV2(e)->mins[0] == EV2(e)->maxs[0])
+	if (VectorCompare(EV2(e)->size, vec3_origin))
 	    continue;
-	/* (a dead body lies in nobody's way) */
-	if (EV2(e)->solid != SOLID_BSP && EV2(e)->solid != SOLID_NOT
-	    && EV2(e)->deadflag == DEAD_DEAD)
+	/* (what lies there flat is in nobody's way) */
+	if (EV2(e)->mins[2] == 0 && EV2(e)->maxs[2] == 1)
 	    continue;
 	if (hl_pm.numphysent < HL_PHYSENTS)
 	    HL_PhysEnt(&hl_pm.physents[hl_pm.numphysent++], e);
@@ -1642,7 +1658,7 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
 
     if (hl_game.cmd_start)
 	hl_game.cmd_start(e, cmd, (unsigned)Q_rand());
-    HL_CheckGround(e, cmd->msec * 0.001f);
+    HL_CheckGround(e, (float)(cmd->msec * 0.001));
     if (!EV2(e)->fixangle)
 	VectorCopy(cmd->viewangles, EV1(e)->v_angle);
     VectorCopy(vec3_origin, EV1(e)->clbasevelocity);
@@ -1651,18 +1667,18 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
     if (cmd->impulse)
 	EV2(e)->impulse = cmd->impulse;
 
-    hl_globals.time = (float)hls.time;
-    hl_globals.frametime = cmd->msec * 0.001f;
+    hl_globals.time = (float)hls.player_time;
+    hl_globals.frametime = (float)(cmd->msec * 0.001);
     hl_game.player_prethink(e);
-    if (e->isfree || !HL_RunThink(e))
+    if (e->isfree || !HL_RunThinkAt(e, hls.player_time, (float)(cmd->msec * 0.001)))
 	return;
     if (!VectorCompare(EV1(e)->basevelocity, vec3_origin))
 	VectorCopy(EV1(e)->basevelocity, EV1(e)->clbasevelocity);
 
     hl_pm.player_index = 0;
     hl_pm.multiplayer = false;
-    hl_pm.time = (float)(hls.time * 1000.0);
-    hl_pm.frametime = cmd->msec * 0.001f;
+    hl_pm.time = (float)(hls.player_time * 1000.0);
+    hl_pm.frametime = (float)(cmd->msec * 0.001);
     VectorCopy(EV1(e)->origin, hl_pm.origin);
     VectorCopy(EV1(e)->v_angle, hl_pm.angles);
     VectorCopy(EV1(e)->v_angle, hl_pm.oldangles);
@@ -1688,7 +1704,7 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
     hl_pm.deadflag = EV2(e)->deadflag;
     hl_pm.spectator = false;
     hl_pm.movetype = EV2(e)->movetype;
-    hl_pm.onground = -1;
+    /* (what he stands on is kept: one who is stuck still stands) */
     hl_pm.waterlevel = EV2(e)->waterlevel;
     hl_pm.watertype = EV2(e)->watertype;
     hl_pm.maxspeed = hl_movevars.maxspeed;
@@ -1758,6 +1774,7 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
     for (i = 0; i < hl_pm.numtouch; i++) {
 	const hl_pmtrace_t *t = &hl_pm.touchindex[i];
 	hl_move_t tr;
+	hl_edict_t *other;
 	if (t->ent < 0 || t->ent >= hl_pm.numphysent)
 	    continue;
 	memset(&tr, 0, sizeof(tr));
@@ -1771,15 +1788,18 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
 	if (tr.ent == e)
 	    continue;
 	VectorCopy(t->deltavelocity, EV1(e)->velocity);
-	HL_Impact(e, &tr);
+	other = tr.ent;
+	tr.ent = e;	/* (what he ran into is told first) */
+	HL_Impact(other, &tr);
     }
     VectorCopy(velocity, EV1(e)->velocity);
 
-    hl_globals.time = (float)hls.time;
-    hl_globals.frametime = cmd->msec * 0.001f;
+    hl_globals.time = (float)hls.player_time;
+    hl_globals.frametime = (float)(cmd->msec * 0.001);
     hl_game.player_postthink(e);
     if (hl_game.cmd_end)
 	hl_game.cmd_end(e);
     if (EV2(e)->flags & HL_FL_KILLME)
 	EV2(e)->flags &= ~HL_FL_KILLME;
+    hls.player_time += cmd->msec * 0.001;
 }

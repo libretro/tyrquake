@@ -456,6 +456,8 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
     [ "$(grep -c "TEST sums ${SUMS}" "${OUT}/log")" = 3 ] || status=1
     for line in "TEST curves 0" "TEST words one -2 3.250 4 5a" \
                 'TEST spawn test_clock "hltest2" at 10 -20 30' \
+                "TEST settled in 16, told 0" "TEST stands on 0" \
+                "TEST rules 0$" "TEST later 0$" \
                 "TEST thought 3 on hltest1" "TEST touched by the player" \
                 "TEST player back with 77, moved 0 0 8" "TEST thought 3 on hltest2" \
                 "TEST global 1" "TEST player back with 77, moved 0 0 0" "TEST clock back with"; do

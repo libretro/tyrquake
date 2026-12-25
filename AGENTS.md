@@ -174,6 +174,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   streams included. A large one is indexed at load and read from the
   nearest point of the index; a small one is unpacked when it is opened.
   The game on a disc and the same game installed must draw the same.
+- **The original decides, not what would be tidier.** The rules in
+  `hl_phys.c` and `hl_world.c` were checked call for call against the
+  original server with the same game library, frame times, random numbers and
+  player input: a player who is dead is still seen, a step refused leaves
+  whom it met in `trace_ent`, a hull trace sums in double and rounds when it
+  stores. `Rules()` in `tools/halflife_game.c` holds some of them.
 - `tools/halflife_game.c` is a library for the tests, with
   `tools/halflife_kernel.c`'s sums; `tools/halflife_disc.py` puts it on a
   disc. No file of Half-Life's goes into this repository. A call or an

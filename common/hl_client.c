@@ -1680,7 +1680,6 @@ HL_ReadFromServer(void)
 	HL_ShowEntity(i, e);
 	if (EV2(e)->effects & EF_MUZZLEFLASH) {
 	    HL_Light(EV1(e)->origin, 200, 0.05f, i);
-	    EV2(e)->effects &= ~EF_MUZZLEFLASH;
 	}
 	if (EV2(e)->effects & EF_BRIGHTLIGHT)
 	    HL_Light(EV1(e)->origin, 400, 0.001f, i);

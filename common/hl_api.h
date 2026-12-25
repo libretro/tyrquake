@@ -636,6 +636,7 @@ typedef struct {
 
 #define HL_CONTENTS_LADDER   (-16)
 
+#define HL_EF_NOINTERP       32	/* it has been put there */
 #define HL_EF_LIGHT          64	/* a bright rocket */
 #define HL_EF_NODRAW         128
 

@@ -102,6 +102,139 @@ static void Init(void)
     eng.alert_message(1, "TEST words %s %d %.3f %c %x\n", "one", -2, 3.25, '4', 0x5a);
 }
 
+static int frames, settled = -1;	/* those of the level before there is a player */
+static int ruled, moves, crated;
+static hl_edict_t *turner, *crate;
+
+static hl_edict_t *Thing(const float *at, int solid, int movetype, const float *mins,
+			 const float *maxs)
+{
+    hl_edict_t *e = eng.create_entity();
+    E1(e)->classname = eng.alloc_string("light");
+    Make(e, OTHER);
+    E2(e)->solid = solid;
+    E2(e)->movetype = movetype;
+    E2(e)->flags = HL_FL_MONSTER;
+    eng.set_size(e, mins, maxs);
+    eng.set_origin(e, at);
+    return e;
+}
+
+/* What the game's own engine answers, where one is easily led astray: seen
+ * by running the original beside this.  A bit for each that is wrong. */
+static int Rules(hl_edict_t *clock)
+{
+    static const char *const blood[] = { "violence_hblood", "violence_ablood",
+					 "violence_hgibs", "violence_agibs" };
+    static const float mins[3] = { -16, -16, 0 }, maxs[3] = { 16, 16, 32 };
+    static const float least[3] = { -4, -4, 0 }, most[3] = { 4, 4, 4 };
+    hl_edict_t *start = eng.find_by_string(0, "classname", "info_player_start");
+    hl_edict_t *many[130], *walker, *wall, *item;
+    hl_trace_t tr;
+    float at[3], a[3], b[3], was;
+    int i, wrong = 0;
+
+    /* more things than fit where a size in C is taken for the library's */
+    for (i = 0; i < 130; i++)
+	many[i] = eng.create_entity();
+    for (i = 0; i < 130; i++)
+	wrong |= eng.ent_of_index_all(eng.index_of_edict(many[i])) != many[i]
+	    || eng.index_of_edict(many[i]) == 0;
+    for (i = 0; i < 130; i++)
+	eng.remove_entity(many[i]);
+    for (i = 0; i < 4; i++)
+	wrong |= (eng.cvar_get_float(blood[i]) == 0) << 1;
+
+    VectorCopy(E1(start)->origin, at);	/* (beside the player) */
+    at[0] -= 64;
+    at[1] += 64;
+    walker = Thing(at, 3, 4, mins, maxs);
+    wrong |= (eng.drop_to_floor(walker) != 1) << 2;
+    /* a line that never leaves what is solid goes all the way */
+    VectorCopy(E1(walker)->origin, a);
+    VectorCopy(a, b);
+    b[2] -= 200;
+    eng.trace_line(a, b, 1, 0, &tr);
+    a[2] = tr.endpos[2] - 2;
+    b[2] = tr.endpos[2] - 4;
+    eng.trace_line(a, b, 1, 0, &tr);
+    wrong |= (!tr.allsolid || tr.fraction != 1) << 3;
+
+    /* a step that is only tried is taken all the same */
+    was = E1(walker)->origin[0];
+    wrong |= (eng.walk_move(walker, 0, 8, 2) != 1 || E1(walker)->origin[0] < was + 7) << 4;
+    /* and one that is refused leaves whom it was refused for */
+    VectorCopy(E1(walker)->origin, b);
+    b[0] += 40;
+    wall = Thing(b, 3, 0, mins, maxs);
+    globals->trace_ent = 0;
+    for (i = 0; i < 6 && eng.walk_move(walker, 0, 8, 2); i++)
+	;
+    wrong |= (i > 1 || (hl_edict_t *)globals->trace_ent != wall) << 5;
+
+    /* who looks past monsters sees crates, and no monsters */
+    VectorCopy(E1(walker)->origin, a);
+    a[2] += 16;
+    VectorCopy(a, b);
+    b[0] += 60;
+    eng.trace_line(a, b, 1, walker, &tr);
+    wrong |= (tr.fraction != 1) << 6;
+    E2(wall)->movetype = HL_MOVE_PUSHSTEP;
+    eng.trace_line(a, b, 1, walker, &tr);
+    wrong |= ((hl_edict_t *)tr.ent != wall) << 7;
+    /* a thing to be picked up lies on them */
+    VectorCopy(E1(wall)->origin, b);
+    b[2] += 40;
+    item = Thing(b, 1, 6, least, most);
+    eng.drop_to_floor(item);
+    wrong |= (E1(item)->origin[2] < E1(wall)->origin[2] + 32) << 8;
+    eng.remove_entity(item);
+    eng.remove_entity(wall);
+
+    /* towards a goal is where it is turned to, not where that is */
+    VectorCopy(E1(walker)->origin, a);
+    VectorCopy(a, b);
+    b[0] += 500;
+    E2(walker)->ideal_yaw = 180;
+    eng.move_to_origin(walker, b, 8, 0);
+    wrong |= (E1(walker)->origin[0] > a[0] - 7) << 9;
+    eng.remove_entity(walker);
+    return wrong;
+}
+
+/* And what is only seen a while later */
+static int Later(hl_edict_t *clock)
+{
+    static const float none[3];
+    float at[3];
+    int i, wrong = 0;
+
+    if (!turner) {
+	turner = Thing(none, 0, 7, none, none);
+	E1(turner)->avelocity[1] = 90000;
+	E2(turner)->nextthink = E2(turner)->ltime + 1000;
+	E2(clock)->effects |= 32 | 2;
+	/* a crate above the player */
+	crate = Thing(none, 2, HL_MOVE_PUSHSTEP, none, none);
+	eng.set_model(crate, "*1");
+	for (i = 0; i < 3; i++)
+	    at[i] = E1(eng.ent_of_index_all(1))->origin[i]
+		- (E2(crate)->mins[i] + E2(crate)->maxs[i]) * 0.5f;
+	at[2] += 150;
+	eng.set_origin(crate, at);
+	return 0;
+    }
+    /* (it is not wound back: the game counts on where it is) */
+    wrong |= E1(turner)->angles[1] < 5000;
+    wrong |= ((E2(clock)->effects & (32 | 2)) != 0) << 1;
+    /* (to him it is its box, not its shape) */
+    wrong |= (crated != 1) << 2;
+    eng.remove_entity(crate);
+    eng.remove_entity(turner);
+    crate = turner = 0;
+    return wrong;
+}
+
 static int Spawn(hl_edict_t *e)
 {
     const char *name = (const char *)globals->string_base + E1(e)->classname;
@@ -146,6 +279,14 @@ static void Think(hl_edict_t *e)
     if (o->thoughts <= 3 || !(o->thoughts % 5))
 	eng.alert_message(1, "TEST thought %d on %s\n", o->thoughts,
 			  (const char *)globals->string_base + globals->mapname);
+    if (settled >= 0 && o->thoughts > 20 && !ruled) {
+	eng.alert_message(1, "TEST rules %x\n", Rules(e));
+	Later(e);
+	ruled = 1;
+    } else if (ruled == 1 && turner) {
+	eng.alert_message(1, "TEST later %x\n", Later(e));
+	ruled = 2;
+    }
     E2(e)->nextthink = globals->time + 0.1f;
 }
 
@@ -278,6 +419,11 @@ static int Connect(hl_edict_t *e, const char *n, const char *a, char r[128]) { r
 static void PutInServer(hl_edict_t *e)
 {
     hl_edict_t *start = eng.find_by_string(0, "classname", "info_player_start");
+    if (settled < 0) {
+	settled = frames;
+	eng.alert_message(1, "TEST settled in %d, told %d\n", settled,
+			  (int)(globals->frametime * 1000));
+    }
     Make(e, PLAYER);
     PutAgain(e);
     if (start && E1(start)->classname)
@@ -291,6 +437,7 @@ static void PutInServer(hl_edict_t *e)
 static void Busy(void)
 {
     int i;
+    frames++;
     for (i = 0; i < 50000; i++)
 	__asm__ volatile("");
 }
@@ -308,6 +455,16 @@ static void AbsBox(hl_edict_t *e)
 
 static void Move(hl_playermove_t *pm, int server)
 {
+    int i;
+
+    /* (what he stood on is still there the next time) */
+    if (++moves == 2)
+	eng.alert_message(1, "TEST stands on %d\n", pm->onground);
+    pm->onground = 0;
+    if (crate)
+	for (i = 1; i < pm->numphysent; i++)
+	    if (pm->physents[i].solid == 2)
+		crated |= pm->physents[i].model ? 2 : 1;
     pm->origin[0] += pm->cmd.forwardmove * pm->cmd.msec * 0.0001f;
     pm->velocity[0] = pm->velocity[1] = pm->velocity[2] = 0;
 }

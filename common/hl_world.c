@@ -169,7 +169,10 @@ HL_TouchAreas(hl_edict_t *e, hl_area_t *a)
 	    const model_t *m = hls.models[EV2(t)->modelindex];
 	    hull_t *hull = HL_HullForSize(m, EV2(e)->size);
 	    vec3_t ofs;
-	    VectorSubtract(hull->clip_mins, EV2(e)->mins, ofs);
+	    if (EV2(e)->size[0] <= 8)	/* (a point: its middle) */
+		VectorCopy(vec3_origin, ofs);
+	    else
+		VectorSubtract(hull->clip_mins, EV2(e)->mins, ofs);
 	    VectorAdd(ofs, EV1(t)->origin, ofs);
 	    if (HL_InHull(hull, ofs, EV1(t)->angles, EV1(e)->origin) != CONTENTS_SOLID)
 		continue;
@@ -385,6 +388,26 @@ HL_HullForBox(const vec3_t mins, const vec3_t maxs)
     return &hull;
 }
 
+static void
+HL_TakeTrace(const trace_t *tr, const vec3_t start, const vec3_t end, hl_move_t *out)
+{
+    int i;
+
+    memset(out, 0, sizeof(*out));
+    out->allsolid = tr->allsolid;
+    out->startsolid = tr->startsolid;
+    out->inopen = tr->inopen;
+    out->inwater = tr->inwater;
+    out->fraction = tr->fraction;	/* (1 when it is solid all the way) */
+    if (out->fraction == 1)
+	VectorCopy(end, out->endpos);
+    else
+	for (i = 0; i < 3; i++)
+	    out->endpos[i] = start[i] + out->fraction * (end[i] - start[i]);
+    VectorCopy(tr->plane.normal, out->normal);
+    out->dist = tr->plane.dist;		/* (as the hull has it) */
+}
+
 void
 HL_HullTrace(hull_t *hull, const vec3_t offset, const vec3_t angles,
 	     const vec3_t start, const vec3_t end, hl_move_t *out)
@@ -405,18 +428,7 @@ HL_HullTrace(hull_t *hull, const vec3_t offset, const vec3_t angles,
     } else
 	SV_RecursiveHullCheck(hull, hull->firstclipnode, 0, 1, from, to, &tr);
 
-    memset(out, 0, sizeof(*out));
-    out->allsolid = tr.allsolid;
-    out->startsolid = tr.startsolid;
-    out->inopen = tr.inopen;
-    out->inwater = tr.inwater;
-    out->fraction = tr.allsolid ? 0 : tr.fraction;
-    if (out->fraction == 1)
-	VectorCopy(end, out->endpos);
-    else
-	for (i = 0; i < 3; i++)
-	    out->endpos[i] = start[i] + out->fraction * (end[i] - start[i]);
-    VectorCopy(tr.plane.normal, out->normal);
+    HL_TakeTrace(&tr, start, end, out);
     if (tr.fraction < 1 && angles && (angles[0] || angles[1] || angles[2])) {
 	vec3_t f, r, u;
 	AngleVectors(angles, f, r, u);
@@ -424,7 +436,6 @@ HL_HullTrace(hull_t *hull, const vec3_t offset, const vec3_t angles,
 	    out->normal[i] = tr.plane.normal[0] * f[i] - tr.plane.normal[1] * r[i]
 		+ tr.plane.normal[2] * u[i];
     }
-    out->dist = DotProduct(out->endpos, out->normal);
 }
 
 void
@@ -448,14 +459,34 @@ HL_EdictBones(const hl_edict_t *e, bonemat_t *bones)
 	? Studio_Data(hls.models[EV2(e)->modelindex]) : NULL;
     const studioseq_t *seq;
     studiopose_t pose;
+    vec3_t angles;
 
     if (!st)
 	return false;
     HL_EdictPose(e, &pose);
+    VectorCopy(EV1(e)->angles, angles);
     seq = Studio_Seq(st, pose.sequence);
+    if (seq && (EV2(e)->flags & HL_FL_CLIENT)) {
+	/* a player looks up and down by how he aims, and turns as a whole */
+	const float lo = seq->blendstart[0], hi = seq->blendend[0];
+	const float aim = (float)(int)(angles[PITCH] * 3);
+	memset(pose.controller, 127, 4);
+	pose.blending[1] = 0;
+	if (aim < lo) {
+	    angles[PITCH] -= lo / 3;
+	    pose.blending[0] = 0;
+	} else if (aim > hi) {
+	    angles[PITCH] -= hi / 3;
+	    pose.blending[0] = 255;
+	} else {
+	    angles[PITCH] = 0;
+	    pose.blending[0] = hi - lo < 0.1f ? 127 : (byte)(255 * (aim - lo) / (hi - lo));
+	}
+    }
     pose.framerate = 0;		/* where the game last put it */
+    pose.moves = true;
     Studio_Bones(st, &pose, seq ? Studio_Frame(seq, &pose, pose.animtime) : 0,
-		 NULL, 0, 0, EV1(e)->origin, EV1(e)->angles, bones);
+		 NULL, 0, 0, EV1(e)->origin, angles, bones);
     return true;
 }
 
@@ -486,26 +517,21 @@ HL_ClipTo(hl_edict_t *e, const vec3_t start, const vec3_t mins,
 	VectorSubtract(EV2(e)->maxs, mins, bmaxs);
 	hull = HL_HullForBox(bmins, bmaxs);
 	HL_HullTrace(hull, EV1(e)->origin, NULL, start, end, &tr);
-	/* A line is asked where on the model it goes in. */
-	if ((tr.fraction < 1 || tr.startsolid) && !size[0]
-	    && !(type & HL_TRACE_BOXES) && m && m->type == mod_studio
+	/* A line is asked where on the model it goes in, and some models ask
+	 * that of everything. */
+	if (m && m->type == mod_studio
+	    && ((!size[0] && !(type & HL_TRACE_BOXES))
+		|| (Studio_Data(m)->hdr->flags & STUDIO_HITBOXES))
 	    && Studio_Data(m)->hdr->numhitboxes > 0 && HL_EdictBones(e, bones)) {
-	    float fraction;
-	    int i, group = 0;
-	    vec3_t normal;
-	    memset(&tr, 0, sizeof(tr));
-	    tr.fraction = 1;
-	    tr.inopen = true;
-	    VectorCopy(end, tr.endpos);
-	    if (Studio_TraceHitboxes(Studio_Data(m), bones, start, end, 0, &fraction,
-				     normal, &group) >= 0 && fraction < 1) {
-		tr.fraction = fraction;
-		VectorCopy(normal, tr.normal);
-		tr.hitgroup = group;
-		for (i = 0; i < 3; i++)
-		    tr.endpos[i] = start[i] + fraction * (end[i] - start[i]);
-		tr.dist = DotProduct(tr.endpos, tr.normal);
-	    }
+	    trace_t hit;
+	    vec3_t half;
+	    int group;
+	    VectorScale(size, 0.5f, half);
+	    if (!size[0] && (EV2(e)->flags & HL_FL_CLIENT))	/* (sv_clienttrace) */
+		half[0] = half[1] = half[2] = 0.5f;
+	    Studio_TraceHitboxes(Studio_Data(m), bones, start, end, half, &hit, &group);
+	    HL_TakeTrace(&hit, start, end, &tr);
+	    tr.hitgroup = group;
 	}
     }
     if (tr.fraction < 1 || tr.startsolid)
@@ -536,7 +562,14 @@ HL_ClipAreas(hl_sweep_t *s, hl_area_t *a)
 	next = l->next;
 	if (t == s->skip || EV2(t)->solid == SOLID_NOT || EV2(t)->solid == SOLID_TRIGGER)
 	    continue;
-	if (kind == HL_TRACE_NOMONSTERS && EV2(t)->solid != SOLID_BSP)
+	if (s->skip && EV3(s->skip)->groupinfo && EV3(t)->groupinfo
+	    && ((EV3(s->skip)->groupinfo & EV3(t)->groupinfo) != 0) == hls.group_op)
+	    continue;
+	if (kind == HL_TRACE_WORLDONLY
+	    && (EV2(t)->solid != SOLID_BSP || !(EV2(t)->flags & HL_FL_WORLDBRUSH)))
+	    continue;
+	if (kind == HL_TRACE_NOMONSTERS && EV2(t)->solid != SOLID_BSP
+	    && EV2(t)->movetype != HL_MOVE_PUSHSTEP)	/* (crates count) */
 	    continue;
 	if (EV2(t)->solid == SOLID_BSP && (EV2(t)->flags & HL_FL_MONSTERCLIP)
 	    && !(s->skip && (EV2(s->skip)->flags & HL_FL_MONSTERCLIP)))
@@ -582,17 +615,21 @@ HL_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
 {
     hl_sweep_t s;
     vec3_t to;
+    float world;
     int i;
 
     memset(&s, 0, sizeof(s));
     s.trace = HL_ClipTo(hl_edicts, start, mins, maxs, end, type);
-    if (!s.trace.fraction || (type & 0xff) == HL_TRACE_WORLDONLY)
+    if (!s.trace.fraction)
 	return s.trace;
 
-    /* (what the world stops needs no more looking at beyond) */
+    /* What the world stops goes no further, and how far the rest lets it is
+     * counted from there: seen where it begins in something solid. */
     VectorCopy(s.trace.endpos, to);
+    world = s.trace.fraction;
+    s.trace.fraction = 1;
     s.start = start;
-    s.end = end;
+    s.end = to;
     s.type = type;
     s.skip = skip;
     VectorCopy(mins, s.mins);
@@ -616,6 +653,9 @@ HL_Move(const vec3_t start, const vec3_t mins, const vec3_t maxs,
 	}
     }
     HL_ClipAreas(&s, hl_areas);
+    s.trace.fraction *= world;
+    /* (the game reads it after a step that was refused: who was in the way) */
+    hl_globals.trace_ent = HL_Ref(s.trace.ent);
     return s.trace;
 }
 

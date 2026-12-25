@@ -547,7 +547,7 @@ HL_ChangeLevel(const char *map, const char *spot, qboolean landmark)
     if (HL_CvarValue("sv_newunit"))
 	HL_ForgetLevels();	/* no way back from here */
     hl_globals.msg_entity = 0;
-    HL_ActivateLevel();
+    HL_ActivateLevel(false);
     if (!EV1(HL_PLAYER)->data)
 	HL_PutPlayer();
     HL_ClientBegin();
@@ -802,7 +802,7 @@ HL_LoadGame(const char *name)
     HL_PLAYER->isfree = false;
     if (!HL_RestoreLevel(l, true))
 	Host_Error("Half-Life: no memory to load %s", name);
-    HL_ActivateLevel();
+    HL_ActivateLevel(false);
     HL_ClientBegin();
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));
     return true;

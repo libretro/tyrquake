@@ -50,7 +50,11 @@ typedef struct {
     qboolean loading;		/* its entities are being made */
     qboolean paused;
     double time;
+    int group_op;	/* 1: things of one group do not meet, 0: only those do */
+    double seen_time;	/* when the game last looked for the player */
+    const mleaf_t *seen_from;	/* and where he was then */
     float frametime;
+    double player_time;	/* his own clock, in whole milliseconds */
     unsigned frames;
     char name[64], startspot[64];
     char mapfile[64];
@@ -164,7 +168,7 @@ void HL_BeginLevel(const char *map, const char *spot);
 void HL_EndLevel(void);
 qboolean HL_LoadWorld(const char *map, const char *spot);
 void HL_SpawnEntities(const char *entities);
-void HL_ActivateLevel(void);
+void HL_ActivateLevel(qboolean settle);
 void HL_PutPlayer(void);
 void HL_VecToAngles(const vec3_t v, vec3_t angles);
 void HL_ServerCommandText(const char *text);

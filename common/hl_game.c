@@ -189,7 +189,10 @@ static const char *const hl_engine_cvars[][2] = {
     { "sv_skyvec_x", "0" }, { "sv_skyvec_y", "0" },
     { "sv_skyvec_z", "0" }, { "sv_newunit", "0" },
     { "sv_spectatormaxspeed", "500" }, { "sv_cheats", "1" },
-    { "sv_aim", "0" }, { "sv_allow_autoaim", "1" },
+    { "sv_aim", "1" }, { "sv_allow_autoaim", "1" },
+    { "sv_clienttrace", "1" }, { "sv_clipmode", "0" },
+    { "violence_hblood", "1" }, { "violence_ablood", "1" },
+    { "violence_hgibs", "1" }, { "violence_agibs", "1" },
     { "skill", "1" }, { "deathmatch", "0" },
     { "coop", "0" }, { "teamplay", "0" },
     { "maxplayers", "1" }, { "developer", "0" },
@@ -695,7 +698,8 @@ ENTITIES
 static qboolean
 HL_IsEdict(const hl_edict_t *e)
 {
-    return e >= hl_edicts && e < hl_edicts + HL_EDICTS;
+    /* (they lie as far apart as the library has them, not the compiler) */
+    return e >= hl_edicts && e < HL_Edict(HL_EDICTS);
 }
 
 void
@@ -936,15 +940,24 @@ HL_InPvs(const hl_edict_t *e, const leafbits_t *pvs)
 static hl_edict_t *
 HL_FindClientInPvs(hl_edict_t *e)
 {
+    /* (where he was when he was last looked for: every tenth of a second) */
     hl_edict_t *p = HL_PLAYER;
     vec3_t eye;
 
-    if (p->isfree || !EV1(p)->data || EV2(p)->deadflag || (EV2(p)->flags & HL_FL_NOTARGET)
-	|| EV2(p)->health <= 0)
+    if (hls.time - hls.seen_time >= 0.1) {
+	hls.seen_time = hls.time;
+	hls.seen_from = NULL;
+	if (!p->isfree && EV1(p)->data) {	/* (alive or not) */
+	    VectorAdd(EV1(p)->origin, EV2(p)->view_ofs, eye);
+	    hls.seen_from = Mod_PointInLeaf(hls.worldmodel, eye);
+	}
+    }
+    if (!hls.seen_from || p->isfree || !EV1(p)->data)
 	return hl_edicts;
     VectorAdd(EV1(e)->origin, EV2(e)->view_ofs, eye);
-    return Mod_TestLeafBit(HL_PvsOf(p), (int)(Mod_PointInLeaf(hls.worldmodel, eye)
-					      - hls.worldmodel->leafs) - 1)
+    return Mod_TestLeafBit(Mod_LeafPVS(hls.worldmodel, hls.seen_from),
+			   (int)(Mod_PointInLeaf(hls.worldmodel, eye)
+				 - hls.worldmodel->leafs) - 1)
 	? p : hl_edicts;
 }
 
@@ -1070,7 +1083,9 @@ HL_SetModel(hl_edict_t *e, const char *name)
 static int
 HL_ModelFrames(int i)
 {
-    return i > 0 && i < HL_MODELS && hls.models[i] ? hls.models[i]->numframes : 1;
+    const model_t *m = i > 0 && i < HL_MODELS ? hls.models[i] : NULL;
+
+    return m && m->type != mod_brush ? m->numframes : 1;
 }
 
 static void *
@@ -1099,8 +1114,14 @@ HL_BonePosition(const hl_edict_t *e, int bone, float *org, float *angles)
 {
     const studiohdr_t *hdr = (const studiohdr_t *)HL_ModelPtr((hl_edict_t *)e);
     int i;
+    float *pitch = &EV1((hl_edict_t *)e)->angles[PITCH];
+    qboolean have;
 
-    if (hdr && bone >= 0 && bone < hdr->numbones && HL_EdictBones(e, hl_bones)) {
+    /* (asked for a bone, the engine has a model look the other way) */
+    *pitch = -*pitch;
+    have = hdr && bone >= 0 && bone < hdr->numbones && HL_EdictBones(e, hl_bones);
+    *pitch = -*pitch;
+    if (have) {
 	if (org)
 	    for (i = 0; i < 3; i++)
 		org[i] = hl_bones[bone][i][3];
@@ -1165,12 +1186,12 @@ HL_EngineVecToAngles(const float *v, float *angles)
 static float
 HL_VecToYaw(const float *v)
 {
-    vec3_t a;
+    int yaw;
 
     if (!v[0] && !v[1])
 	return 0;
-    HL_EngineVecToAngles(v, a);
-    return a[1];
+    yaw = (int)(atan2(v[1], v[0]) * 180 / M_PI);	/* (whole ones) */
+    return (float)(yaw < 0 ? yaw + 360 : yaw);
 }
 
 static void
@@ -1211,12 +1232,11 @@ HL_DropToFloor(hl_edict_t *e)
 {
     vec3_t end;
     hl_move_t tr;
-    qboolean fly = EV2(e)->solid == SOLID_TRIGGER || EV2(e)->solid == SOLID_NOT;
 
     VectorCopy(EV1(e)->origin, end);
     end[2] -= 256;
     tr = HL_Move(EV1(e)->origin, EV2(e)->mins, EV2(e)->maxs, end,
-		 fly ? HL_TRACE_NOMONSTERS : HL_TRACE_NORMAL, e);
+		 HL_TRACE_NORMAL, e);
     if (tr.allsolid)
 	return -1;
     if (tr.fraction == 1)
@@ -1254,7 +1274,7 @@ HL_GiveTrace(const hl_move_t *in, hl_trace_t *out)
     VectorCopy(in->endpos, out->endpos);
     out->plane_dist = in->dist;
     VectorCopy(in->normal, out->plane_normal);
-    out->ent = HL_Ref(in->ent ? in->ent : hl_edicts);
+    out->ent = HL_Ref(in->ent);	/* (nobody's, when it hits nothing) */
     out->hitgroup = in->hitgroup;
 }
 
@@ -1275,6 +1295,8 @@ HL_TraceLine(const float *v1, const float *v2, int nomonsters, hl_edict_t *skip,
 {
     hl_move_t m = HL_Move(v1, vec3_origin, vec3_origin, v2, HL_TraceKind(nomonsters), skip);
 
+    if (!m.ent)
+	m.ent = hl_edicts;
     HL_GiveTrace(&m, tr);
 }
 
@@ -1788,7 +1810,7 @@ static int HL_CurrentPlayer(void) { return 0; }
 static int HL_CanSkip(const hl_edict_t *e) { (void)e; return 0; }
 static int HL_DeltaFind(void *f, const char *n) { (void)f; (void)n; return -1; }
 static void HL_DeltaIndex(void *f, int i) { (void)f; (void)i; }
-static void HL_GroupMask(int m, int o) { (void)m; (void)o; }
+static void HL_GroupMask(int m, int o) { (void)m; hls.group_op = o; }
 static int HL_InstancedBaseline(int c, void *b) { (void)c; (void)b; return 0; }
 static void HL_ForceUnmodified(int t, const float *a, const float *b, const char *n)
 { (void)t; (void)a; (void)b; (void)n; }
@@ -2168,6 +2190,8 @@ HL_LoadWorld(const char *map, const char *spot)
     }
     hls.num_edicts = 2;
     hls.time = 1.0;
+    hls.seen_time = 0;
+    hls.seen_from = NULL;
     hls.frametime = 0.1f;
     hls.loading = true;
 
@@ -2196,20 +2220,22 @@ HL_LoadWorld(const char *map, const char *spot)
     return true;
 }
 
-/* The game has its entities: they are told, and settle. */
+/*
+ * The game has its entities: they are told.  Those of a level that is started
+ * settle, with the clock standing and none of it told to them; those that
+ * are walked in on or loaded go on.
+ */
 void
-HL_ActivateLevel(void)
+HL_ActivateLevel(qboolean settle)
 {
     int i;
 
     hl_game.activate(hl_edicts, hls.num_edicts, 1);
     hls.active = true;
     HL_UpdateMovevars();
-    for (i = 0; i < 2; i++) {
-	hls.frametime = 0.1f;
+    hls.frametime = settle ? 0.8f : 0.001f;
+    for (i = settle ? 16 : 1; i; i--)
 	HL_Physics();
-	hls.time += 0.1;
-    }
     hls.loading = false;
 }
 
@@ -2302,7 +2328,7 @@ HL_StartMap(const char *map)
     if (!HL_LoadWorld(map, NULL))
 	return true;
     HL_SpawnEntities(hls.worldmodel->entities);
-    HL_ActivateLevel();
+    HL_ActivateLevel(true);
     HL_PutPlayer();
     HL_ClientBegin();
     return true;
@@ -2395,6 +2421,7 @@ HL_Frame(void)
     static float carry;
     hl_usercmd_t cmd;
     float ms;
+    int i;
 
     if (hls.next_load[0]) {
 	char name[64];
@@ -2420,12 +2447,17 @@ HL_Frame(void)
     hls.frametime = (float)host_frametime;
     hls.frames++;
 
+    for (i = 1; i < hls.num_edicts; i++)	/* (for the frame that is over) */
+	EV2(HL_Edict(i))->effects &= ~(EF_MUZZLEFLASH | HL_EF_NOINTERP);
+
     /* (the player's time is in whole milliseconds) */
     ms = (float)(host_frametime * 1000.0) + carry;
     HL_ClientMove(&cmd, (int)ms);
     carry = ms - (int)ms;
+    hls.player_time = hls.time + host_frametime - cmd.msec * 0.001;
     if (cmd.msec)
 	HL_RunPlayer(&cmd);
+    hl_globals.frametime = hls.frametime;
     HL_Physics();
     hls.time += host_frametime;
     HL_ServerExecute();

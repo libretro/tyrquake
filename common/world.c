@@ -607,74 +607,71 @@ qboolean SV_RecursiveHullCheck(hull_t *hull, int num, float p1f, float p2f,
    vec3_t mid;
    int side;
    float midf;
+   /* Summed up in double here and below and rounded where it is kept, as
+    * the original's compiler had it: in a corner it is the last bit that
+    * decides between sliding out and being stuck. */
+   const double a0 = p1[0], a1 = p1[1], a2 = p1[2];
+   const double b0 = p2[0], b1 = p2[1], b2 = p2[2];
 
-   /* check for empty */
-   if (num < 0) {
-      if (num != CONTENTS_SOLID) {
-         trace->allsolid = false;
-         if (num == CONTENTS_EMPTY)
-            trace->inopen = true;
-         else
-            trace->inwater = true;
-      } else
-         trace->startsolid = true;
-      return true;		/* empty */
+   /* down to the first plane that lies between the two */
+   for (;;) {
+      if (num < 0) {
+         if (num != CONTENTS_SOLID) {
+            trace->allsolid = false;
+            if (num == CONTENTS_EMPTY)
+               trace->inopen = true;
+            else
+               trace->inwater = true;
+         } else
+            trace->startsolid = true;
+         return true;		/* empty */
+      }
+
+      if (num < hull->firstclipnode || num > hull->lastclipnode)
+         SV_Error("%s: bad node number", __func__);
+
+      node = hull->clipnodes + num;
+      plane = hull->planes + node->planenum;
+
+      if (plane->type < 3)
+      {
+         t1 = p1[plane->type] - plane->dist;
+         t2 = p2[plane->type] - plane->dist;
+      }
+      else
+      {
+         const double n0 = plane->normal[0], n1 = plane->normal[1];
+         const double n2 = plane->normal[2], dist = plane->dist;
+         t1 = (float)(n0 * a0 + n1 * a1 + n2 * a2 - dist);
+         t2 = (float)(n0 * b0 + n1 * b1 + n2 * b2 - dist);
+      }
+
+      if (t1 >= 0 && t2 >= 0)
+         num = node->children[0];
+      else if (t1 < 0 && t2 < 0)
+         num = node->children[1];
+      else if (IS_NAN(t1) || IS_NAN(t2))
+         /* An entity in the area tree may have a NaN origin.  No fraction
+          * comes of it and no split would ever end: down the front, which
+          * does, as the tree is only so deep. */
+         num = node->children[0];
+      else
+         break;
    }
-
-   if (num < hull->firstclipnode || num > hull->lastclipnode)
-      SV_Error("%s: bad node number", __func__);
-
-   /* find the point distances */
-   node = hull->clipnodes + num;
-   plane = hull->planes + node->planenum;
-
-   if (plane->type < 3)
-   {
-      t1 = p1[plane->type] - plane->dist;
-      t2 = p2[plane->type] - plane->dist;
-   }
-   else
-   {
-      t1 = DotProduct(plane->normal, p1) - plane->dist;
-      t2 = DotProduct(plane->normal, p2) - plane->dist;
-   }
-
-   /* If either distance is NaN/Inf the recursive split below
-    * never makes progress: the (>= 0) and (< 0) comparisons
-    * are both false (NaN compares unequal to everything),
-    * frac = (t1 +/- eps) / (t1 - t2) is NaN, the
-    * (frac < 0) / (frac > 1) clamps don't catch NaN, mid
-    * becomes NaN, and we recurse forever until the C stack
-    * blows up.  SV_Move's input guard catches the most
-    * common entry point (PF_traceline from QC), but
-    * SV_ClipMoveToEntity also feeds here from
-    * SV_ClipToLinks where an entity in the area tree may
-    * have a NaN origin.  Treat non-finite distances as
-    * "wholly inside / outside" by collapsing to the
-    * children[0] path -- a clipnode tree has finite depth
-    * so the loop equivalent in SV_HullPointContents (which
-    * does the same descent) is known to terminate. */
-   if (IS_NAN(t1) || IS_NAN(t2))
-      return SV_RecursiveHullCheck(hull, node->children[0], p1f, p2f, p1, p2, trace);
-
-   if (t1 >= 0 && t2 >= 0)
-      return SV_RecursiveHullCheck(hull, node->children[0], p1f, p2f, p1, p2, trace);
-   if (t1 < 0 && t2 < 0)
-      return SV_RecursiveHullCheck(hull, node->children[1], p1f, p2f, p1, p2, trace);
 
    /* put the crosspoint DIST_EPSILON pixels on the near side */
    if (t1 < 0)
-      frac = (t1 + DIST_EPSILON) / (t1 - t2);
+      frac = (float)(((double)t1 + DIST_EPSILON) / ((double)t1 - t2));
    else
-      frac = (t1 - DIST_EPSILON) / (t1 - t2);
+      frac = (float)(((double)t1 - DIST_EPSILON) / ((double)t1 - t2));
    if (frac < 0)
       frac = 0;
    if (frac > 1)
       frac = 1;
 
-   midf = p1f + (p2f - p1f) * frac;
+   midf = (float)((double)(p2f - p1f) * frac + p1f);
    for (i = 0; i < 3; i++)
-      mid[i] = p1[i] + frac * (p2[i] - p1[i]);
+      mid[i] = (float)(((double)p2[i] - p1[i]) * frac + p1[i]);
 
    side = (t1 < 0);
 
@@ -712,9 +709,9 @@ qboolean SV_RecursiveHullCheck(hull_t *hull, int num, float p1f, float p2f,
          Con_DPrintf("backup past 0\n");
          return false;
       }
-      midf = p1f + (p2f - p1f) * frac;
+      midf = (float)((double)(p2f - p1f) * frac + p1f);
       for (i = 0; i < 3; i++)
-         mid[i] = p1[i] + frac * (p2[i] - p1[i]);
+         mid[i] = (float)(((double)p2[i] - p1[i]) * frac + p1[i]);
    }
 
    trace->fraction = midf;

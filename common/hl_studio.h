@@ -13,6 +13,7 @@ See the GNU General Public License for more details.
 #ifndef HL_STUDIO_H
 #define HL_STUDIO_H
 
+#include "world.h"
 #include "mathlib.h"
 #include "model.h"
 #include "qtypes.h"
@@ -25,6 +26,7 @@ See the GNU General Public License for more details.
 #define STUDIO_CORNERS 8192	/* of a mesh, with their places on the skin */
 #define STUDIO_INDICES 24576
 
+#define STUDIO_HITBOXES   0x0200	/* of a model: they are its shape */
 #define STUDIO_FLAT       0x0001
 #define STUDIO_CHROME     0x0002
 #define STUDIO_FULLBRIGHT 0x0004
@@ -92,6 +94,7 @@ typedef struct {
     byte controller[4], blending[2];
     byte mouth;
     int body, skin;
+    qboolean moves;		/* the way its root goes is in it */
 } studiopose_t;
 
 typedef float bonemat_t[3][4];
@@ -110,11 +113,11 @@ void Studio_Bones(const studio_t *st, const studiopose_t *pose, float frame,
 		  const studiopose_t *was, float wasframe, float left,
 		  const vec3_t origin, const vec3_t angles, bonemat_t *bones);
 
-/* The first hitbox on the way from start to end: its number or -1, how far
- * along it is, the side hit and the group it belongs to. */
-int Studio_TraceHitboxes(const studio_t *st, bonemat_t *bones,
-			 const vec3_t start, const vec3_t end, float size,
-			 float *fraction, vec3_t normal, int *group);
+/* A move from start to end, of something so big, against the hitboxes, and
+ * the group of the one that is hit. */
+void Studio_TraceHitboxes(const studio_t *st, bonemat_t *bones, const vec3_t start,
+			  const vec3_t end, const vec3_t half, trace_t *out,
+			  int *group);
 
 void Studio_Attachment(const studio_t *st, bonemat_t *bones, int num, vec3_t org);
 
