@@ -47,7 +47,8 @@ jobs:
           curl -fsSL --retry 3 -o quake.zip \
             'https://buildbot.libretro.com/assets/cores/Quake/Quake%20%28Shareware%29.zip'
           unzip -p quake.zip Quake/PAK0.PAK > testdata/id1/pak0.pak
-          test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
+          # (a Mac's wc puts spaces before the number)
+          test "$(wc -c < testdata/id1/pak0.pak | tr -d ' ')" = 18689235
           printf 'playdemo demo1\n' > testdata/id1/autoexec.cfg
 
       - name: Draw, under Metal's API validation
