@@ -24,6 +24,10 @@ typedef struct hw_alias_s {
     const byte         *skin, *colormap;
     int                 motion_id;	/* entity_t's */
     qboolean            viewmodel;
+    const float        *scale, *scale_origin;	/* of the model as it stands */
+    int                 mode;		/* how it is drawn (render.h) */
+    qboolean            stone;		/* the skin is another's, of this size */
+    int                 stonewidth;
     qboolean            shadow;		/* and one flattened onto floor_z, */
     float               floor_z;	/* along shadow_dir */
     const float        *shadow_dir;

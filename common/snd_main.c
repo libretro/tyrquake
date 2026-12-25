@@ -544,6 +544,17 @@ S_StopSound(int entnum, int entchannel)
     }
 }
 
+/* A sound goes with what makes it (Hexen II says where to) */
+void
+S_MoveSound(int entnum, int entchannel, const vec3_t origin)
+{
+    int i;
+
+    for (i = NUM_AMBIENTS; i < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; i++)
+	if (channels[i].entnum == entnum && channels[i].entchannel == entchannel)
+	    VectorCopy(origin, channels[i].origin);
+}
+
 void
 S_StopAllSounds(qboolean clear)
 {

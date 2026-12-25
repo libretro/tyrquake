@@ -440,6 +440,7 @@ typedef struct model_s {
     int lightdatasize;
     char *entities;
     qboolean halflife;		/* a level of Half-Life's */
+    qboolean hexen2;		/* one of Hexen II's, with its hulls */
     qboolean fences;		/* some surface is SURF_DRAWFENCE */
 
 /**/

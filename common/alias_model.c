@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "crc.h"
 #include "mathlib.h"
 #include "model.h"
+#include "h2_server.h"
 #include "sys.h"
 
 #include "r_local.h"
@@ -235,7 +236,7 @@ Mod_LoadAllSkins
 */
 static void *
 Mod_LoadAllSkins(const model_loader_t *loader, const model_t *loadmodel,
-		 int numskins, daliasskintype_t *pskintype,
+		 int flags, int numskins, daliasskintype_t *pskintype,
 		 const byte *bufend)
 {
    int i, skinsize;
@@ -292,6 +293,12 @@ Mod_LoadAllSkins(const model_loader_t *loader, const model_t *loadmodel,
    /* Hand off saving the skin data to the loader */
    pskindata = (byte*)loader->LoadSkinData(loadmodel->name, pheader, skinnum, skindata);
    pheader->skindata = (byte *)pskindata - (byte *)pheader;
+   /* (not where colour 0 is what one sees through) */
+   if (hexen2_game && !(flags & (H2_MF_TRANSPARENT | H2_MF_HOLEY
+                               | H2_MF_SPECIAL_TRANS)))
+      for (i = 0; i < skinnum; i++)
+         H2_FillSkin(pskindata + i * skinsize, pheader->skinwidth,
+                     pheader->skinheight);
 
    return pskintype;
 }
@@ -454,7 +461,7 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
    pskintype = (daliasskintype_t *)&pinmodel[1];
    if ((const byte *)pskintype > bufend)
       Mod_Error("model %s: skintype past EOF", mod->name);
-   pskintype = (daliasskintype_t *)Mod_LoadAllSkins(loader, loadmodel, pheader->numskins,
+   pskintype = (daliasskintype_t *)Mod_LoadAllSkins(loader, loadmodel, mod->flags, pheader->numskins,
          pskintype, bufend);
    if ((const byte *)pskintype > bufend)
       Mod_Error("model %s: skin data past EOF", mod->name);
@@ -471,6 +478,11 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
       stverts[i].onseam = LittleLong(pinstverts[i].onseam);
       stverts[i].s = LittleLong(pinstverts[i].s);
       stverts[i].t = LittleLong(pinstverts[i].t);
+      /* (a damaged one would be read from anywhere; the back of the skin
+       * is half its width further on) */
+      j = stverts[i].onseam ? pheader->skinwidth / 2 : pheader->skinwidth - 1;
+      stverts[i].s = qclamp(stverts[i].s, 0, j);
+      stverts[i].t = qclamp(stverts[i].t, 0, pheader->skinheight - 1);
    }
 
    /* set up the triangles */
@@ -545,9 +557,44 @@ Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod, void *buffer,
    pheader->numposes = posenum;
    mod->type = mod_alias;
 
+   /* A frame inside the picture is drawn without another look at where its
+    * points are: its box has all of them in it, whatever the file says. */
+   for (i = 0; i < pheader->numframes; i++)
+   {
+      maliasframedesc_t *f = &pheader->frames[i];
+      int k, v;
+      for (j = f->firstpose; j < f->firstpose + f->numposes; j++)
+         for (k = 0; k < pheader->numverts; k++)
+            for (v = 0; v < 3; v++)
+            {
+               const byte at = poseverts[j][k].v[v];
+               if (at < f->bboxmin.v[v])
+                  f->bboxmin.v[v] = at;
+               if (at > f->bboxmax.v[v])
+                  f->bboxmax.v[v] = at;
+            }
+   }
+
    /* FIXME: do this right */
    mod->mins[0] = mod->mins[1] = mod->mins[2] = -16;
    mod->maxs[0] = mod->maxs[1] = mod->maxs[2] = 16;
+   if (hexen2_game)	/* what its game goes by */
+   {
+      int k;
+      for (j = 0; j < 3; j++)
+      {
+         int lo = 255, hi = 0;
+         for (i = 0; i < posenum; i++)
+            for (k = 0; k < pheader->numverts; k++)
+            {
+               const int v = poseverts[i][k].v[j];
+               lo = v < lo ? v : lo;
+               hi = v > hi ? v : hi;
+            }
+         mod->mins[j] = lo * pheader->scale[j] + pheader->scale_origin[j];
+         mod->maxs[j] = hi * pheader->scale[j] + pheader->scale_origin[j];
+      }
+   }
 
    /* Save the frame intervals */
    intervals = (float*)Hunk_Alloc(pheader->numposes * sizeof(float));

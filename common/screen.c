@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "keys.h"
 #include "menu.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "sbar.h"
 #include "screen.h"
@@ -539,7 +540,7 @@ static void SCR_CalcRefdef(void)
     * exactly this region. */
    {
       int scale = SCR_GetUIScale();
-      if (size >= 120 || HL_Active())
+      if (size >= 120 || HL_Active() || hexen2_game)
 	 sb_lines = 0;				/* no status bar at all */
       else if (size >= 110)
 	 sb_lines = 24 * scale;			/* no inventory */
@@ -822,8 +823,10 @@ SCR_UpdateScreen(void)
 
    if (scr_drawloading) {
       SCR_DrawLoading();
-      if (!HL_Active())
+      if (!HL_Active() && !hexen2_game)
          Sbar_Draw();
+   } else if (cl.intermission && H2_Active() && key_dest == key_game) {
+      H2_DrawHud();
    } else if (cl.intermission == 1 && key_dest == key_game) {
       Sbar_IntermissionOverlay();
    } else if (cl.intermission == 2 && key_dest == key_game) {
@@ -836,7 +839,9 @@ SCR_UpdateScreen(void)
       SCR_DrawCenterString();
       if (HL_Active())
          HL_DrawHud();
-      else
+      else if (H2_Active())
+         H2_DrawHud();
+      else if (!hexen2_game)
          Sbar_Draw();
       SCR_DrawConsole();
       M_Draw();
@@ -895,8 +900,10 @@ SCR_Init(void)
     Cmd_AddCommand("sizeup", SCR_SizeUp_f);
     Cmd_AddCommand("sizedown", SCR_SizeDown_f);
 
-    scr_ram = (qpic_t*)Draw_PicFromWad("ram");
-    scr_net = (qpic_t*)Draw_PicFromWad("net");
+    if (!hexen2_game) {	/* (it has neither) */
+	scr_ram = (qpic_t*)Draw_PicFromWad("ram");
+	scr_net = (qpic_t*)Draw_PicFromWad("net");
+    }
 
     scr_initialized = true;
 }

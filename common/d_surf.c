@@ -209,6 +209,8 @@ D_CacheSurface(const entity_t *e, msurface_t *surface, int miplevel)
    /* What is seen through shows its own colours, however dark it is there */
    if (r_renderpass == 4)
       r_drawsurf.lightadj[0] = LIGHTADJ_UNLIT;
+   if (R_OwnLit(e))
+      r_drawsurf.lightadj[0] = LIGHTADJ_OWN - e->abslight;
 
    /* see if the cache holds apropriate data */
    cache = surface->cachespots[miplevel];

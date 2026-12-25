@@ -24,6 +24,8 @@
 #include "halflife.h"
 #include "hl_decal.h"
 #include "hl_server.h"
+
+extern int host_fullbrights;
 #include "hw_kernel.h"
 #include "hw_render.h"
 #include "model.h"
@@ -375,7 +377,7 @@ static void hw_convert(unsigned *out, const byte *in, int count,
         out[i] = c;
         if (in[i] == hole)
             out[i] = 0;
-        else if (mark_fullbright && in[i] >= 224)
+        else if (mark_fullbright && in[i] >= host_fullbrights)
             o[3] = 128;
     }
 }
@@ -893,6 +895,55 @@ static hw_texref_t *hw_skin_texture(const byte *skin, int skin_w, int skin_h,
         }
     }
     r->sum = sum;
+    return r;
+}
+
+/* A skin of Hexen II's with colours that let light through, or one of stone
+ * cut to the model's size */
+static hw_texref_t *hw_over_texture(const hw_alias_t *a)
+{
+    static const byte modes[ALIAS_TINT + 1] = { 0 };
+    const int w = a->hdr->skinwidth, h = a->hdr->skinheight;
+    hw_texref_t *r = hw_texref_find(a->skin + (a->stone ? w * 4099 + h : 0),
+                                    &modes[a->mode], true);
+    const byte *skin = a->skin;
+    unsigned pal[256];
+    byte *cut = NULL;
+    int i, j;
+
+    if (!r || (r->tex >= 0 && r->w == w && r->h == h))
+        return r;
+    for (i = 0; i < 256; i++)
+    {
+        unsigned char *c = (unsigned char *)&pal[i];
+        pal[i] = hw_rgba_pal[i];
+        if (a->mode == ALIAS_OVER || (a->mode == ALIAS_ODD && (i & 1)))
+            c[3] = 87;          /* a third, as the table has it */
+        else if (a->mode == ALIAS_TINT)
+        {
+            float rgb[3];
+            const float through = R_TintColor(i, rgb);
+            for (j = 0; j < 3; j++)
+                c[j] = (unsigned char)(rgb[j] * 255.0f);
+            c[3] = (unsigned char)((1.0f - through) * 255.0f);
+        }
+    }
+    if (a->stone)
+    {
+        cut = (byte *)malloc((size_t)w * h);
+        if (!cut)
+            return NULL;
+        for (i = 0; i < h; i++)
+            memcpy(cut + (size_t)i * w, a->skin + (size_t)i * a->stonewidth, (size_t)w);
+        skin = cut;
+    }
+    if (r->tex >= 0)
+        hw_dev->tex_destroy(r->tex);
+    r->tex   = hw_tex_from_indexed(skin, w, h, pal, a->mode ? 0 : -1, !a->mode);
+    r->w     = w;
+    r->h     = h;
+    r->level = 1;
+    free(cut);
     return r;
 }
 
@@ -1952,7 +2003,10 @@ static void hw_draw_glass(const entity_t *e)
     org[1] = -DotProduct(rel, right);
     org[2] = DotProduct(rel, up);
     memset(color, 255, sizeof(color));
-    color[3] = (byte)look->alpha;
+    if (R_OwnLit(e))        /* (the solid pipe doubles it) */
+        color[0] = color[1] = color[2] = (byte)(e->abslight >> (look ? 0 : 1));
+    if (look)
+        color[3] = (byte)look->alpha;
     for (i = 0; i < m->nummodelsurfaces; i++)
     {
         const msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
@@ -1966,7 +2020,7 @@ static void hw_draw_glass(const entity_t *e)
         if (   d < 0 || (s->flags & SURF_DRAWSKY) || s->numedges < 3
             || !hw_room((unsigned)s->numedges, (unsigned)(s->numedges - 2) * 3))
             continue;
-        r = look->rendermode == HL_RENDER_ADD
+        r = look && look->rendermode == HL_RENDER_ADD
             ? hw_glow_texture((const byte *)t + t->offsets[0], t->width, t->height)
             : hw_texref_find(t, NULL, false);
         if (!r || r->tex < 0)
@@ -1993,7 +2047,7 @@ static void hw_draw_glass(const entity_t *e)
             hw_frame.indices[hw_num_indices++] = base + (unsigned)j;
         }
         hw_num_verts += (unsigned)s->numedges;
-        hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
+        hw_add_draw(look ? HW_PIPE_SHADOW : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
                     hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
     }
     for (i = 0; i < m->nummodelsurfaces; i++)
@@ -2025,6 +2079,11 @@ static void hw_draw_brush_entity(entity_t *e)
     {
         if (hw_num_glass < HW_MAX_GLASS)
             hw_glass[hw_num_glass++] = e;
+        return;
+    }
+    if (R_OwnLit(e))
+    {
+        hw_draw_glass(e);
         return;
     }
 
@@ -2667,6 +2726,11 @@ static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
             light[i][j] = t < 255.0f ? (byte)t : 255;
         }
         light[i][3] = 255;
+        if (a->mode == ALIAS_TINT)      /* (it has a light of its own) */
+            memset(light[i], 255, 4);
+        else if (a->mode > ALIAS_HOLEY) /* (this pipe leaves them as they are) */
+            for (j = 0; j < 3; j++)
+                light[i][j] = light[i][j] > 127 ? 255 : (byte)(light[i][j] * 2);
     }
 }
 
@@ -2795,22 +2859,23 @@ void hw_render_alias(const hw_alias_t *a)
     if (!mesh)
         return;
     /* A shadow, the model and its motion */
-    posed = mesh->posed && hw_pose_vb >= 0 && hw_num_consts + 3 <= HW_MAX_CONSTS;
+    posed = mesh->posed && !a->mode && hw_pose_vb >= 0 && hw_num_consts + 3 <= HW_MAX_CONSTS;
     n = (unsigned)mesh->num_tris * 3;
     if (!hw_room(posed ? 0 : (unsigned)mesh->num_verts, n))
         return;
-    r = hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
+    r = a->mode || a->stone ? hw_over_texture(a)
+        : hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
     if (!r || r->tex < 0)
         return;
 
     for (i = 0; i < 3; i++)
     {
-        m[0][i] = a->hdr->scale[0] * a->forward[i];
-        m[1][i] = a->hdr->scale[1] * -a->right[i];
-        m[2][i] = a->hdr->scale[2] * a->up[i];
-        m[3][i] = a->origin[i] + a->hdr->scale_origin[0] * a->forward[i]
-                               - a->hdr->scale_origin[1] * a->right[i]
-                               + a->hdr->scale_origin[2] * a->up[i];
+        m[0][i] = a->scale[0] * a->forward[i];
+        m[1][i] = a->scale[1] * -a->right[i];
+        m[2][i] = a->scale[2] * a->up[i];
+        m[3][i] = a->origin[i] + a->scale_origin[0] * a->forward[i]
+                               - a->scale_origin[1] * a->right[i]
+                               + a->scale_origin[2] * a->up[i];
     }
     /* The weapon is drawn a third of its size a third as far away: the
      * same picture, and in front of the wall it would reach into. */
@@ -2888,8 +2953,8 @@ void hw_render_alias(const hw_alias_t *a)
     if (posed)
         hw_add_posed(a->phong ? HW_PIPE_MODEL_PHONG : HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
     else
-        hw_add_draw(HW_PIPE_ALIAS, HW_VB_STREAM, r->tex, hw_tex_white,
-                    ci, first, n, HW_DRAW_SCISSOR);
+        hw_add_draw(a->mode > ALIAS_HOLEY ? HW_PIPE_SHADOW : HW_PIPE_ALIAS,
+                    HW_VB_STREAM, r->tex, hw_tex_white, ci, first, n, HW_DRAW_SCISSOR);
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -3097,8 +3162,12 @@ static void hw_particle_instances(const particle_t *p, float unit, float tall)
 
 static void hw_dispatch_particles(struct particle_s *head)
 {
+    static byte tints[256][4];
+    static int k;
     const particle_t *p;
     const unsigned first = hw_num_indices;
+    /* (Hexen II's that light comes through: they are the last) */
+    const qboolean over = head && head->color >= 256;
     /* The software size: 256/z pixels at 320 wide, from one to four of
      * those pixels.  Held to the sides of a square in the world. */
     const float width = (float)r_refdef.vrect.width / 320.0f;
@@ -3109,11 +3178,21 @@ static void hw_dispatch_particles(struct particle_s *head)
 
     if (hw_consts_world == ~0u)
         return;
-    if (hw_gpu_particles && HW_INSTANCES)
+    if (hw_gpu_particles && HW_INSTANCES && !over)
     {
         hw_particle_instances(head, unit, tall);
         return;
     }
+    if (over)
+        for (; k < 256; k++)
+        {
+            float rgb[3];
+            const float through = R_TintColor(k, rgb);
+            tints[k][0] = (byte)(rgb[0] * 255.0f);
+            tints[k][1] = (byte)(rgb[1] * 255.0f);
+            tints[k][2] = (byte)(rgb[2] * 255.0f);
+            tints[k][3] = (byte)((1.0f - through) * 255.0f);
+        }
     for (p = head; p; p = p->next)
     {
         const float z = (p->org[0] - r_origin[0]) * vpn[0]
@@ -3125,11 +3204,12 @@ static void hw_dispatch_particles(struct particle_s *head)
             break;
         hwk_particle(&hw_frame.verts[hw_num_verts], p->org, across, down,
                      (z < 64.0f ? z * 4.0f : z < 256.0f ? 256.0f : z) * unit,
-                     (const byte *)&hw_rgba_pal[(int)p->color & 255]);
+                     over ? tints[(int)p->color & 255]
+                          : (const byte *)&hw_rgba_pal[(int)p->color & 255]);
         hw_quad_indices(hw_num_verts);
         hw_num_verts += 4;
     }
-    hw_add_draw(HW_PIPE_SPRITE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
+    hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
                 hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
 }
 

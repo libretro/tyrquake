@@ -1404,10 +1404,10 @@ static uint32_t               vk_sprite_after_alias[VK_SPRITE_MAX_PER_FRAME];
 #define VK_ALIAS_TRI_POOL_TRIS     16384u
 #define VK_ALIAS_TRI_BYTES          12u
 #define VK_ALIAS_TRI_POOL_BYTES     (VK_ALIAS_TRI_POOL_TRIS * VK_ALIAS_TRI_BYTES)
-#define VK_ALIAS_SKIN_SLOTS         16u
-#define VK_ALIAS_SKIN_SLOT_BYTES    131072u  /* 128 KiB */
+#define VK_ALIAS_SKIN_SLOTS         32u
+#define VK_ALIAS_SKIN_SLOT_BYTES    262144u  /* (Hexen II has some of 170 KB) */
 #define VK_ALIAS_SKIN_POOL_BYTES    (VK_ALIAS_SKIN_SLOTS * VK_ALIAS_SKIN_SLOT_BYTES)
-#define VK_ALIAS_CMAP_SLOTS         4u
+#define VK_ALIAS_CMAP_SLOTS         8u
 #define VK_ALIAS_CMAP_SLOT_BYTES    16384u   /* 64 * 256, host_colormap size */
 #define VK_ALIAS_CMAP_POOL_BYTES    (VK_ALIAS_CMAP_SLOTS * VK_ALIAS_CMAP_SLOT_BYTES)
 
@@ -8564,7 +8564,10 @@ backend_vk_dispatch_3d_particles_impl(struct particle_s *head)
          * the SW path casts to byte at draw time
          * (pdest[0] = pparticle->color).  Cast here to
          * preserve the same truncation semantics. */
-        dst[count].color = (uint32_t)(uint8_t)p->color;
+        /* (one of Hexen II's that shines through: as over a dark grey) */
+        dst[count].color = p->color >= 256 && r_tinttab
+            ? (uint32_t)r_tinttab[(((int)p->color & 255) << 8) + 36]
+            : (uint32_t)(uint8_t)p->color;
         count++;
     }
 

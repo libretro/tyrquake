@@ -80,6 +80,7 @@ void D_DrawSpans16QbDither(espan_t *pspans);
 void D_DrawZSpans(espan_t *pspans);
 void D_DrawFenceSpans(espan_t *pspans);
 struct hl_look_s;
+extern int d_polyset_holes;
 void D_DrawGlassSpans(espan_t *pspans, const struct hl_look_s *look);
 void Turbulent8(espan_t *pspan);
 void D_SpriteDrawSpans(sspan_t * pspan);

@@ -997,6 +997,150 @@ state_ok $? "after a saved game was loaded"
 rm -f "${OUT}"/state_* "${OUT}"/st_*.ppm "${OUT}"/*.hash
 CFG='playdemo demo1\n'
 
+# A game of Hexen II's: a very small one, made here out of the test data
+# (tools/hexen2_game.py).  Its things are drawn alike by every renderer; it
+# goes to another level and back, is saved and loaded, starts from a disc,
+# and its save states are as exact as Quake's.
+h2_run() {          # <content> <name> <commands> <arguments...>
+    content="$1"; name="$2"; cmds="$3"; shift 3
+    [ -n "${KEEP_SAVE:-}" ] || rm -rf "${OUT}/save"
+    mkdir -p "${OUT}/save/data1"
+    printf '%b' "${cmds}" > "${OUT}/save/data1/autoexec.cfg"
+    "${HL}" "${CORE}" "${OUT}/h2/${content}" --quiet --save "${OUT}/save" \
+        --opt tyrquake_resolution=320x240 --out "${OUT}/h2/${name}" \
+        --hashes "${OUT}/h2/${name}.hash" "$@" > "${OUT}/log" 2>&1
+}
+h2_ok() {           # <status> <what>
+    if [ "$1" -eq 0 ]; then
+        echo "ok    hexen ii game, $2"
+    else
+        echo "FAIL  hexen ii game, $2"
+        tail -n 8 "${OUT}/log"
+        fail=1
+    fi
+}
+rm -rf "${OUT}/h2"
+python3 tools/hexen2_game.py "${DATA}/id1/pak0.pak" "${OUT}/h2" > "${OUT}/log" 2>&1
+h2_ok $? "its files are made"
+H2="data1/pak0.pak"
+H2LOOK="scr_conspeed 9999\nmap test1\n${W10}${W10}impulse 5\n${W10}impulse 6\n"
+h2_run "${H2}" sw "${H2LOOK}" --frames 61 --near 2 --dump 60 --expect software
+h2_ok $? "software"
+h2_near() {         # <expected> <percent> <arguments...>
+    how="$1"; part="$2"; shift 2
+    h2_run "${H2}" hw "${H2LOOK}" --frames 61 --near 2 --dump 60 --expect "${how%%,*}" "$@" \
+        && python3 tools/frames_near.py "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/hw_00060.ppm" \
+            "${part}" > "${OUT}/log" 2>&1
+    h2_ok $? "${how}"
+}
+# (its large thing is lit past what the texture has, which these round off)
+h2_near "vulkan rasteriser" 8 ${VK}
+h2_near "vulkan compute"    1 ${VK} --opt tyrquake_compute_rendering=enabled
+h2_near "opengl"            8 --glcore --opt tyrquake_renderer=opengl
+h2_near "opengl, fixed"     8 --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+H2TRIP="map test1\n${W10}invright\ninvright\ninvuse\n${W10}save a\n${W10}changelevel2 test2 there\n${W10}${W10}save b\n${W10}changelevel2 test1 here\n${W10}${W10}save c\n${W10}load b\n${W10}${W10}save d\n"
+{ h2_run "${H2}" trip "${H2TRIP}" --frames 220 \
+  && python3 - "${OUT}/save/data1" <<'EOF'
+import re, sys
+def read(name):
+    head, text = {}, open("%s/%s.sav" % (sys.argv[1], name), encoding="latin1").read()
+    head["map"] = text.split("\n")[3]
+    kept = re.findall(r"\n(test\d)\n\d+\n(.*?)(?=\ntest\d\n\d+\n|\Z)", text, re.S)
+    now = next(t for n, t in kept if n == head["map"])
+    me = re.search(r"\n1\n\{\n(.*?)\n\}", now, re.S)[1]
+    head.update(re.findall(r'"(\w+)" "(.*?)"', me))
+    head["levels"] = len(kept)
+    head["things"] = now.count('"thing_think"')
+    return head
+a, b, c, d = (read(n) for n in "abcd")
+for s in (a, b, c, d):
+    print({k: s.get(k) for k in ("map", "levels", "things", "health", "cnt_torch", "origin")})
+f = lambda s, k: float(s.get(k, 0))
+ok = (a["map"] == c["map"] == "test1" and b["map"] == d["map"] == "test2"
+      and b["levels"] == c["levels"] == d["levels"] == 2
+      and all(s["things"] == 4 for s in (a, b, c, d))
+      and [f(s, "health") for s in (a, b, c, d)] == [100, 99, 98, 99]
+      and [f(s, "cnt_torch") for s in (a, b, c, d)] == [2] * 4)
+sys.exit(not ok)
+EOF
+} >> "${OUT}/log" 2>&1
+h2_ok $? "to another level and back, saved and loaded"
+H2PLAY="${H2TRIP}impulse 5\n${W10}impulse 6\n+attack\n+left\n${W10}impulse 8\n"
+{ h2_run "${H2}" plain "${H2PLAY}" --frames 302 --save-state "250:${OUT}/h2/state" \
+  && h2_run "${H2}" ahead "${H2PLAY}" --frames 300 --run-ahead 2 --state-check 7 \
+  && same_hashes "${OUT}/h2/plain.hash" "${OUT}/h2/ahead.hash" >> "${OUT}/log" 2>&1; }
+h2_ok $? "run-ahead"
+for into in 'disconnect' 'map test1'; do
+    { h2_run "${H2}" other "${into}\n" --frames 100 --load-state "60:${OUT}/h2/state" \
+      && python3 - "${OUT}/h2/plain.hash" "${OUT}/h2/other.hash" >> "${OUT}/log" 2>&1 <<'EOF'
+import sys
+a, b = ([l.split()[1] for l in open(p)] for p in sys.argv[1:])
+at = a.index(b[-1]) if b[-1] in a else -1
+print("the last picture is number %d of the first run" % at)
+sys.exit(at < 0 or a[at - 30:at] != b[-31:-1])
+EOF
+    }
+    h2_ok $? "a state, loaded over: ${into}"
+done
+h2_run disc.iso disc "${H2LOOK}" --frames 61 --near 2 --dump 60 \
+    && cmp -s "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/disc_00060.ppm"
+h2_ok $? "from a disc"
+rm -f "${OUT}/dmg_"*
+{ python3 tools/damaged_states.py "${OUT}/h2/state" 100 "${OUT}/dmg_" \
+  && h2_run "${H2}" dmg "map test1\n" --frames 650 --load-each "30:${OUT}/dmg_:100:6"; } \
+    > /dev/null 2>&1
+h2_ok $? "damaged states"
+rm -f "${OUT}/dmg_"*
+if [ -f "${OUT}/save/data1/b.sav" ] || h2_run "${H2}" trip "${H2TRIP}" --frames 220; then
+    cp "${OUT}/save/data1/b.sav" "${OUT}/h2/b.sav"
+fi
+h2_damaged() {      # <what> <file in the pack, or a saved game> <count> <commands>
+    bad=""
+    python3 - "$@" "${OUT}/h2" "${OUT}/damaged" > "${OUT}/log" 2>&1 <<'EOF' || bad="(none made)"
+import os, random, shutil, struct, sys
+sys.path.insert(0, "tools")
+sys.dont_write_bytecode = True
+import hexen2_game
+what, name, count, cmds, src, out = sys.argv[1:]
+shutil.rmtree(out, ignore_errors=True)
+pack = src + "/data1/pak0.pak"
+saved = name.endswith(".sav")
+data = open(src + "/" + name, "rb").read() if saved else hexen2_game.read_pack(pack)[name]
+rnd = random.Random(7)
+for i in range(int(count)):
+    d = bytearray(data)
+    if i % 6 == 0:
+        d = d[:rnd.randrange(len(d))]
+    for _ in range(rnd.choice((1, 4, 30))):
+        at = rnd.randrange(min(len(d), 400) if i % 3 == 1 else len(d)) if d else 0
+        if i % 2:
+            d[at:at + 1] = bytes([rnd.randrange(256)])
+        else:
+            d[at & ~3:(at & ~3) + 4] = struct.pack("<i", rnd.choice((-1, 0, 0x7fffffff, -0x80000000, 65536)))
+    to = "%s/%03d" % (out, i)
+    os.makedirs(to + "/data1"); os.makedirs(to + "/save/data1")
+    os.symlink(os.path.abspath(pack), to + "/data1/pak0.pak")
+    if saved:
+        open(to + "/save/data1/b.sav", "wb").write(d)
+    else:
+        open(to + "/data1/pak1.pak", "wb").write(hexen2_game.write_pack({name: bytes(d)}))
+    open(to + "/save/data1/autoexec.cfg", "w").write(cmds.encode().decode("unicode_escape"))
+EOF
+    bad="${bad}$(find "${OUT}/damaged" -mindepth 1 -maxdepth 1 -type d | sort \
+        | HL="${HL}" CORE="${CORE}" xargs -P "$(nproc)" -I '{}' sh -c '
+            timeout 60 "${HL}" "${CORE}" "$1/data1/pak0.pak" --quiet \
+                --save "$1/save" --frames 60 > "$1/log" 2>&1
+            [ $? -le 1 ] || printf " %s" "${1##*/}"' sh '{}')"
+    [ -z "${bad}" ]
+    h2_ok $? "damaged $1 is survived${bad:+:}${bad}"
+}
+H2DMG="map test1\nwait\nwait\nimpulse 5\nwait\n${W10}impulse 7\n"
+h2_damaged "game program" progs.dat 80 "${H2DMG}"
+h2_damaged "level"        maps/test1.bsp 40 "${H2DMG}"
+h2_damaged "model"        models/test.mdl 40 "${H2DMG}"
+h2_damaged "saved game"   b.sav 60 "load b\n"
+rm -rf "${OUT}/damaged" "${OUT}/h2"
+
 # The heap and the cache with too little of them (see the test).
 if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \
        -Icommon -Ilibretro-common/include -DNQ_HACK -DINLINE=inline \

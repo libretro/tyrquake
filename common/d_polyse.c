@@ -202,7 +202,7 @@ void D_PolysetScanLeftEdge(int height);
 
 extern int coloredlights;
 
-/* Not 0 for a model of Half-Life's: 2 where its skin has holes (texel 255) */
+/* How the model is drawn, as render.h has it; but for 0 it is drawn here */
 int d_polyset_holes;
 
 static void D_DrawSubdiv(void);
@@ -1217,6 +1217,69 @@ void D_PolysetDrawSpans8(spanpackage_t *pspanpackage)
    } while (pspanpackage->count != -999999);
 }
 
+/* Hexen II's: texel 0 is a hole, and others may shine through */
+static void D_PolysetDrawSpansOver(spanpackage_t *pspanpackage)
+{
+   const int mode = d_polyset_holes;
+
+   do
+   {
+      int lcount = d_aspancount - pspanpackage->count;
+
+      errorterm += erroradjustup;
+      if (errorterm >= 0)
+      {
+         d_aspancount += d_countextrastep;
+         errorterm -= erroradjustdown;
+      }
+      else
+         d_aspancount += ubasestep;
+
+      if (lcount > 0)
+      {
+         byte *lpdest       = (byte*)pspanpackage->pdest;
+         const byte *lptex  = pspanpackage->ptex;
+         int16_t *lpz       = pspanpackage->pz;
+         int lsfrac         = pspanpackage->sfrac;
+         int ltfrac         = pspanpackage->tfrac;
+         int llight         = pspanpackage->light;
+         int lzi            = pspanpackage->zi;
+
+         do
+         {
+            const unsigned tex = *lptex;
+            if (tex && (lzi >> 16) >= *lpz)
+            {
+               const unsigned pix = ((const byte *)acolormap)[tex + (llight & 0xFF00)];
+               if (mode == ALIAS_TINT)
+                  *lpdest = r_tinttab[(tex << 8) + *lpdest];
+               else if (mode == ALIAS_OVER || (mode == ALIAS_ODD && (tex & 1)))
+                  *lpdest = r_overtab[(pix << 8) + *lpdest];
+               else
+                  *lpdest = (byte)pix;
+               *lpz = lzi >> 16;
+            }
+            lpdest++;
+            lzi += r_zistepx;
+            lpz++;
+            llight += r_lstepx;
+            lptex += a_ststepxwhole;
+            lsfrac += a_sstepxfrac;
+            lptex += lsfrac >> 16;
+            lsfrac &= 0xFFFF;
+            ltfrac += a_tstepxfrac;
+            if (ltfrac & 0x10000)
+            {
+               lptex += r_affinetridesc.skinwidth;
+               ltfrac &= 0xFFFF;
+            }
+         } while (--lcount);
+      }
+
+      pspanpackage++;
+   } while (pspanpackage->count != -999999);
+}
+
 /* The same for a skin with holes */
 static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
 {
@@ -1593,7 +1656,9 @@ void D_RasterizeAliasPolySmooth(void)
    originalcount = a_spans[initialrightheight].count;
    a_spans[initialrightheight].count = -999999;	/* mark end of the spanpackages */
 
-   if (d_polyset_holes == 2)
+   if (d_polyset_holes >= ALIAS_HOLEY)
+      D_PolysetDrawSpansOver(a_spans);
+   else if (d_polyset_holes == ALIAS_HOLES)
       D_PolysetDrawSpansHoles(a_spans);
    else if (d_polyset_holes)
       D_PolysetDrawSpans8(a_spans);
@@ -1629,7 +1694,9 @@ void D_RasterizeAliasPolySmooth(void)
       a_spans[initialrightheight + height].count = -999999;
       /* mark end of the spanpackages */
 
-      if (d_polyset_holes == 2)
+      if (d_polyset_holes >= ALIAS_HOLEY)
+         D_PolysetDrawSpansOver(pstart);
+      else if (d_polyset_holes == ALIAS_HOLES)
          D_PolysetDrawSpansHoles(pstart);
       else if (d_polyset_holes)
          D_PolysetDrawSpans8(pstart);

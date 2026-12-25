@@ -20,7 +20,7 @@
 struct model_s;
 struct sfx_s;
 
-typedef struct {
+typedef struct state_s {
     byte    *data;
     size_t   size;
     size_t   at;
@@ -63,6 +63,8 @@ void ED_State(state_t *st);		/* pr_edict.c: globals and edicts */
 void SV_WorldState(state_t *st);	/* world.c: who is linked where */
 void SV_State(state_t *st);		/* sv_main.c */
 void CL_State(state_t *st);		/* cl_main.c */
+struct entity_s;
+void CL_EntityState(state_t *st, struct entity_s *ent);
 void CL_TEntState(state_t *st);		/* cl_tent.c */
 void CL_InputState(state_t *st);	/* cl_input.c */
 void R_PartState(state_t *st);		/* r_part.c */

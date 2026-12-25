@@ -202,6 +202,25 @@ The draw path is everything `retro_run` reaches while a level plays.
   the decals) has a function of its own there, or run-ahead shows
   it wrong.
 
+## Hexen II
+
+- **Its own server and program, one renderer.** `common/h2_*.c` come from
+  uHexen2 (GPL): `h2_progs.c` and `h2_cmds.c` run its program, `h2_world.c`
+  and `h2_phys.c` move things, `h2_server.c` begins levels. They keep the
+  shape of what they come from, so that the two can be laid side by side;
+  what they share a name with has `H2_` before it, and so have the limits:
+  `MAX_EDICTS` is Quake's and is not `H2_MAX_EDICTS`.
+- **There is no line between server and client.** `h2_client.c` reads the
+  edicts where they are, and the few messages where they were written.
+- **`hexen2_game`** says that the directory is Hexen II's, `H2_Active()` that
+  a level of it is played. `r_tinttab` is there for its translucency and is
+  what a renderer asks for.
+- The levels of a hub that were left are kept in memory, packed, and are in a
+  save state; a new variable that outlives a frame goes into the `H2_*State`
+  of its file.
+- `tools/hexen2_game.py` puts a small game together for the tests, its
+  program too. No file of Hexen II's goes into this repository.
+
 ## Sound
 
 - **Faster than the code it replaced, measured.** The sound is run once

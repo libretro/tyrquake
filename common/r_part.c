@@ -43,6 +43,7 @@ int ramp2[8] = { 0x6f, 0x6e, 0x6d, 0x6c, 0x6b, 0x6a, 0x68, 0x66 };
 int ramp3[8] = { 0x6d, 0x6b, 6, 5, 4, 3 };
 
 particle_t *active_particles, *free_particles;
+particle_t **r_over_particles;	/* the link to those that shine through */
 
 particle_t *particles;
 int r_numparticles;
@@ -761,13 +762,27 @@ void R_DrawParticles(void)
     * frame's camera. */
    if (g_rhi && g_rhi->dispatch_3d_particles
             && RHI_GPU_3D()) {
-      g_rhi->dispatch_3d_particles(active_particles);
+      if (r_over_particles && g_rhi_hw_raster)
+      {
+         /* (another way to draw them, over what the first ones are) */
+         particle_t *over = *r_over_particles;
+         *r_over_particles = NULL;
+         if (active_particles)
+            g_rhi->dispatch_3d_particles(active_particles);
+         g_rhi->dispatch_3d_particles(over);
+         *r_over_particles = over;
+      }
+      else
+         g_rhi->dispatch_3d_particles(active_particles);
       D_EndParticles();
       return;
    }
 
    for (p = active_particles; p; p = p->next)
-      D_DrawParticle(p);
+      if (p->color >= 256 && r_tinttab)
+         D_DrawParticleOver(p);
+      else
+         D_DrawParticle(p);
 
    D_EndParticles();
 }

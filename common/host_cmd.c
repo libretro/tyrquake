@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "screen.h"
 #include "server.h"
@@ -336,7 +337,7 @@ static void Host_Map_f(void)
    svs.serverflags = 0;	/* haven't completed an episode yet */
    strlcpy(name, Cmd_Argv(1), sizeof(name));
 
-   if (HL_StartMap(name))
+   if (HL_StartMap(name) || H2_StartMap(name))
       return;
    SV_SpawnServer(name);
 
@@ -389,6 +390,11 @@ static void Host_Changelevel_f(void)
       (void)HL_StartMap(level);
       return;
    }
+   if (H2_Active() && Cmd_Argc() == 2)
+   {
+      H2_ChangeLevel();
+      return;
+   }
    if (Cmd_Argc() != 2)
    {
       Con_Printf
@@ -420,6 +426,11 @@ static void Host_Restart_f(void)
    if (HL_Active() && cmd_source == src_command)
    {
       HL_Restart();
+      return;
+   }
+   if (H2_Active() && cmd_source == src_command)
+   {
+      H2_Restart();
       return;
    }
    if (cls.demoplayback || !sv.active)
@@ -567,6 +578,11 @@ static void Host_Savegame_f(void)
       (void)HL_SaveGame(Cmd_Argv(1));
       return;
    }
+   if (H2_Active() && Cmd_Argc() == 2)
+   {
+      (void)H2_SaveGame(Cmd_Argv(1));
+      return;
+   }
 
    if (!sv.active) {
       Con_Printf("Not playing a local game.\n");
@@ -689,7 +705,7 @@ void Host_Loadgame_f(void)
 
    cls.demonum = -1;		/* stop demo loop in case this fails */
 
-   if (HL_LoadGame(Cmd_Argv(1)))
+   if (HL_LoadGame(Cmd_Argv(1)) || H2_LoadGame(Cmd_Argv(1)))
       goto done;
 
    if (COM_JoinPath(name, sizeof(name), com_savedir, slash, Cmd_Argv(1)) < 0) {

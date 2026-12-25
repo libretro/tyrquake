@@ -121,7 +121,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     }
 
     /* (what the rasteriser does by the pixel is one light for all here) */
-    d_polyset_holes = (mesh->flags & STUDIO_MASKED) ? 2 : 1;
+    d_polyset_holes = (mesh->flags & STUDIO_MASKED) ? ALIAS_HOLES : ALIAS_PLAIN;
     r_affinetridesc.numtriangles = 1;
     for (i = 0; i + 2 < mesh->numindices; i += 3) {
 	const int *t = &mesh->indices[i];

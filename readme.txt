@@ -62,6 +62,24 @@ that has no library is played with Quake's rules, as far as the two games
 agree. Not in the builds for consoles with little memory.
 
 
+Hexen II
+--------
+Load data1/pak0.pak, or portals/pak3.pak for Portal of Praevus with "data1"
+beside "portals", or the image (.iso) of a disc that has these directories on
+it; the mission pack's disc needs the game's, or its "data1" directory,
+beside its own. The demo's files work too. Keep progs.dat, strings.txt and the
+other loose files with the packs.
+
+One player, all classes, with hubs, saved games and save states. The usual
+pad: attack R2, jump B, use the chosen item A, choose items X, crouch L,
+weapons R and L2, statistics Y, puzzle pieces Select. "+infoplaque" can be bound to a key
+for the objectives of the mission pack.
+
+Known limits: the music plays from CD tracks, or from files in data1/music
+that have the tunes' names (casa1.ogg and so on), not from the MIDI files; no
+network game. Not in the builds for consoles with little memory.
+
+
 Renderer backends
 -----------------
 - Software renderer: the classic 8-bit palettized span rasterizer,

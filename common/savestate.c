@@ -30,6 +30,7 @@
 #include "progs.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "savestate.h"
 #include "screen.h"
@@ -48,7 +49,7 @@
 #define STATE_MAGIC   0x54535154	/* "TQST" */
 #define STATE_VERSION 1
 
-enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE };
+enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2 };
 
 typedef struct {
     int magic;
@@ -430,11 +431,15 @@ State_Game(state_t *st, const state_header_t *h)
 	if (h->kind == STATE_LEVEL)
 	    Loop_State(st);
     }
+    if (h->kind == STATE_HEXEN2)
+	H2_State(st);
     Cmd_State(st);
     S_State(st);
     if (h->kind == STATE_HALFLIFE)
 	HL_LevelsState(st);
-    if (h->kind != STATE_IDLE)
+    if (h->kind == STATE_HEXEN2)
+	H2_PartState(st);
+    else if (h->kind != STATE_IDLE)
 	R_PartState(st);
 }
 
@@ -477,6 +482,10 @@ State_Kind(int *kind)
 {
     if (cls.state == ca_dedicated)
 	return false;
+    if (H2_Active()) {
+	*kind = STATE_HEXEN2;
+	return true;
+    }
     if (cls.demoplayback) {
 	*kind = STATE_DEMO;
 	return !sv.active && cls.demofile != NULL;
@@ -543,8 +552,23 @@ State_Write(byte *data, size_t size, int kind, qboolean packed)
 	h.demo_level = cls.demolevel;
 	h.demo_at    = CL_DemoTell();
 	strlcpy(name, cls.demoname, sizeof(name));
-    } else if (kind == STATE_HALFLIFE)
+    } else if (kind == STATE_HALFLIFE) {
 	strlcpy(name, cl.mapname, sizeof(name));
+    } else if (kind == STATE_HEXEN2) {
+	h2_state_level_t l;
+	memset(&l, 0, sizeof(l));
+	H2_StateLevel(&l);
+	h.progs_crc    = l.progs_crc;
+	h.entityfields = l.entityfields;
+	h.numglobals   = l.numglobals;
+	h.num_edicts   = l.num_edicts;
+	h.names        = l.names;
+	h.seed         = l.seed;
+	h.skill        = l.skill;
+	h.maxclients   = 1;
+	h.protocol     = l.class_;
+	strlcpy(name, l.name, sizeof(name));
+    }
 
     memset(&st, 0, sizeof(st));
     st.data   = data;
@@ -589,6 +613,8 @@ State_Save(void *data, size_t size)
 static void
 State_Leave(void)
 {
+    if (H2_StopGame())
+	return;
     if (sv.active)
 	Host_ShutdownServer(true);
     if (cls.state != ca_disconnected || cls.demoplayback)
@@ -697,6 +723,25 @@ State_EnterDemo(const state_header_t *h, const char *name, state_t *cvars)
 }
 
 static qboolean
+State_EnterHexen2(const state_header_t *h, const char *name, state_t *cvars)
+{
+    h2_state_level_t l;
+
+    memset(&l, 0, sizeof(l));
+    l.progs_crc    = h->progs_crc;
+    l.entityfields = h->entityfields;
+    l.numglobals   = h->numglobals;
+    l.num_edicts   = h->num_edicts;
+    l.names        = h->names;
+    l.seed         = h->seed;
+    l.skill        = h->skill;
+    l.class_       = h->protocol;
+    strlcpy(l.name, name, sizeof(l.name));
+    State_Cvars(cvars);
+    return H2_StateEnter(&l);
+}
+
+static qboolean
 State_Read(state_t *st, const state_header_t *h, const char *name)
 {
     qboolean ok = true;
@@ -711,6 +756,8 @@ State_Read(state_t *st, const state_header_t *h, const char *name)
 	    State_Leave();
 	ok = HL_EnterState(st);
     }
+    else if (h->kind == STATE_HEXEN2)
+	ok = State_EnterHexen2(h, name, st);
     else {
 	State_Leave();
 	State_Cvars(st);
@@ -782,11 +829,13 @@ State_Load(const void *data, size_t size)
     st->size   = (size_t)h->used;
     st->packed = h->packed != 0;
     State_String(st, load.name, sizeof(load.name));
-    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_HALFLIFE
+    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_HEXEN2
 	|| h->signon < 0 || h->signon > SIGNONS)
 	return false;
     if (h->kind != STATE_IDLE && !load.name[0])
 	return false;
+    if ((h->kind == STATE_HEXEN2) != (hexen2_game && h->kind != STATE_IDLE))
+	return false;	/* another game's */
     if (h->kind == STATE_LEVEL
 	&& (h->maxclients < 1 || h->maxclients > MAX_SCOREBOARD
 	    || h->num_edicts <= h->maxclients || h->num_edicts > SV_EDICTS

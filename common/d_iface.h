@@ -142,6 +142,7 @@ void D_EndDirectRect(int x, int y, int width, int height);
 void D_PolysetDraw(void);
 void D_PolysetDrawFinalVerts(finalvert_t *fv, int numverts);
 void D_DrawParticle(particle_t *pparticle);
+void D_DrawParticleOver(const particle_t *p);	/* one that shines through */
 void D_DrawSprite(void);
 void D_DrawSurfaces(void);
 void D_EndParticles(void);
@@ -180,6 +181,7 @@ extern void *acolormap;		/* FIXME: should go away */
 /* callbacks to Quake */
 
 #define LIGHTADJ_UNLIT (-1)
+#define LIGHTADJ_OWN   (-256)	/* and up to -511: the entity's own 0 to 255 */
 
 typedef struct {
     pixel_t *surfdat;		/* destination for generated surface */

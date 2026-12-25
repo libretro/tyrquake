@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "menu.h"
 #include "net.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "standin.h"
 #include "r_subdiv.h"
@@ -125,7 +126,7 @@ char m_return_reason[32];
 int m_return_state;
 
 enum m_state_enum {
-    m_none, m_main, m_halflife, m_singleplayer, m_load, m_save, m_multiplayer, m_setup,
+    m_none, m_main, m_halflife, m_h2class, m_h2skill, m_singleplayer, m_load, m_save, m_multiplayer, m_setup,
     m_options, m_optionsinput, m_optionsvideo, m_optionsaudio, m_optionsgame,
     m_video, m_keys, m_help, m_quit, m_lanconfig, m_gameoptions,
     m_search, m_slist, m_net
@@ -290,6 +291,44 @@ M_DrawTextBox(int x, int y, int width, int lines)
     M_DrawTransPic(cx, cy + 8, p);
 }
 
+/* A page's title.  (Hexen II's are too tall for pages laid out for Quake's:
+ * what they are called is written in its large letters.) */
+static void
+M_Title(const char *pic)
+{
+    static const char *const words[][2] = {
+	{ "gfx/p_load.lmp", "LOAD" }, { "gfx/p_save.lmp", "SAVE" },
+	{ "gfx/p_option.lmp", "OPTIONS" }, { "gfx/p_multi.lmp", "MULTIPLAYER" },
+	{ "gfx/ttl_cstm.lmp", "CONTROLS" }
+    };
+    const qpic_t *p;
+    int i;
+
+    if (hexen2_game) {
+	for (i = 0; i < 5; i++)
+	    if (!strcmp(pic, words[i][0]))
+		H2_BigText((320 - H2_BigWidth(words[i][1])) / 2, 6, words[i][1]);
+	return;
+    }
+    p = Draw_CachePic(pic);
+    M_DrawPic((320 - p->width) / 2, 4, p);
+}
+
+/* A page of Hexen II's: its own title, and what there is to choose */
+static void
+M_Choices(const char *title, const char *const *words, int count, int cursor)
+{
+    const qpic_t *p = Draw_CachePic(title);
+    int i;
+
+    M_DrawTransPic(10, 0, Draw_CachePic("gfx/menu/hplaque.lmp"));
+    M_DrawTransPic((320 - p->width) / 2, 0, p);
+    for (i = 0; i < count; i++)
+	H2_BigText(80, 64 + i * 20, words[i]);
+    M_DrawTransPic(46, 58 + cursor * 20,
+		   Draw_CachePic(va("gfx/menu/menudot%i.lmp", (int)(host_time * 10) % 8 + 1)));
+}
+
 /* ============================================================================= */
 
 static int m_save_demonum;
@@ -326,7 +365,7 @@ M_ToggleMenu_f(void)
 
 static int m_main_cursor;
 
-#define MAIN_ITEMS 5
+#define MAIN_ITEMS (hexen2_game ? 4 : 5)
 
 static void
 M_Menu_Main_f(void)
@@ -344,9 +383,14 @@ M_Menu_Main_f(void)
 static void
 M_Main_Draw(void)
 {
+    static const char *const h2items[] = { "SINGLE PLAYER", "OPTIONS", "HELP", "QUIT" };
     int f;
     const qpic_t *p;
 
+    if (hexen2_game) {	/* (it is played alone) */
+	M_Choices("gfx/menu/title0.lmp", h2items, 4, m_main_cursor);
+	return;
+    }
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
     p = Draw_CachePic("gfx/ttl_main.lmp");
     M_DrawPic((320 - p->width) / 2, 4, p);
@@ -392,7 +436,7 @@ M_Main_Key(int key)
     case K_ENTER:
 	m_entersound = true;
 
-	switch (m_main_cursor) {
+	switch (m_main_cursor + (hexen2_game && m_main_cursor > 0)) {
 	case 0:
 	    M_Menu_SinglePlayer_f();
 	    break;
@@ -420,8 +464,9 @@ M_Main_Key(int key)
 /* SINGLE PLAYER MENU */
 
 int m_singleplayer_cursor;
+static qboolean m_h2mission;	/* the game that is begun is the mission pack's */
 
-#define	SINGLEPLAYER_ITEMS	3
+#define	SINGLEPLAYER_ITEMS	(hexen2_portals ? 4 : 3)
 
 
 static void
@@ -439,6 +484,13 @@ M_SinglePlayer_Draw(void)
     int f;
     const qpic_t *p;
 
+    if (hexen2_game) {
+	static const char *const h2items[] = { "NEW GAME", "LOAD", "SAVE" };
+	static const char *const mpitems[] = { "NEW MISSION", "LOAD", "SAVE", "OLD MISSION" };
+	M_Choices("gfx/menu/title1.lmp", hexen2_portals ? mpitems : h2items,
+		  SINGLEPLAYER_ITEMS, m_singleplayer_cursor);
+	return;
+    }
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
     p = Draw_CachePic("gfx/ttl_sgl.lmp");
     M_DrawPic((320 - p->width) / 2, 4, p);
@@ -485,6 +537,11 @@ M_SinglePlayer_Key(int key)
 		m_state = m_halflife;
 		break;
 	    }
+	    if (hexen2_game) {
+		m_h2mission = hexen2_portals;
+		m_state = m_h2class;
+		break;
+	    }
 	    key_dest = key_game;
 	    if (sv.active)
 		Cbuf_AddText("disconnect\n");
@@ -500,7 +557,85 @@ M_SinglePlayer_Key(int key)
 	case 2:
 	    M_Menu_Save_f();
 	    break;
+
+	case 3:			/* the first game, with the mission pack there */
+	    m_h2mission = false;
+	    m_state = m_h2class;
+	    break;
 	}
+    }
+}
+
+/* ============================================================================= */
+/* A NEW GAME OF HEXEN II: who one is, and how hard it is */
+
+#define H2_LEVELS 4
+static const char *const m_h2classes[] = {
+    "PALADIN", "CRUSADER", "NECROMANCER", "ASSASSIN", "DEMONESS"
+};
+static const char *const m_h2levels[][H2_LEVELS] = {
+    { "APPRENTICE", "SQUIRE", "ADEPT", "LORD" },
+    { "GALLANT", "HOLY AVENGER", "DIVINE HERO", "LEGEND" },
+    { "SORCERER", "DARK SERVANT", "WARLOCK", "LICH KING" },
+    { "ROGUE", "CUTTHROAT", "EXECUTIONER", "WIDOW MAKER" },
+    { "LARVA", "SPAWN", "FIEND", "SHE BITCH" }
+};
+static int m_h2class_cursor, m_h2skill_cursor = 1;
+
+static void
+M_H2Class_Draw(void)
+{
+    M_Choices("gfx/menu/title2.lmp", m_h2classes, m_h2mission ? 5 : 4, m_h2class_cursor);
+    M_DrawTransPic(251, 60 + 21, Draw_CachePic(va("gfx/cport%d.lmp", m_h2class_cursor + 1)));
+    M_DrawTransPic(242, 60, Draw_CachePic("gfx/menu/frame.lmp"));
+}
+
+static void
+M_H2Skill_Draw(void)
+{
+    M_Choices("gfx/menu/title5.lmp", m_h2levels[m_h2class_cursor], H2_LEVELS,
+	      m_h2skill_cursor);
+}
+
+static void
+M_H2New_Key(int key)
+{
+    const qboolean skillpage = m_state == m_h2skill;
+    const int items = skillpage ? H2_LEVELS : m_h2mission ? 5 : 4;
+    int *cursor = skillpage ? &m_h2skill_cursor : &m_h2class_cursor;
+
+    switch (key) {
+    case K_JOY_B:
+    case K_ESCAPE:
+	if (skillpage)
+	    m_state = m_h2class;
+	else
+	    M_Menu_SinglePlayer_f();
+	break;
+    case K_JOY_DOWN:
+    case K_DOWNARROW:
+	S_LocalSound("misc/menu1.wav");
+	*cursor = (*cursor + 1) % items;
+	break;
+    case K_JOY_UP:
+    case K_UPARROW:
+	S_LocalSound("misc/menu1.wav");
+	*cursor = (*cursor + items - 1) % items;
+	break;
+    case K_JOY_A:
+    case K_ENTER:
+	m_entersound = true;
+	if (!skillpage) {
+	    /* (the demonstration has two of them) */
+	    if (COM_FileExists(H2_ClassModel(m_h2class_cursor + 1)))
+		m_state = m_h2skill;
+	    break;
+	}
+	key_dest = key_game;
+	m_state = m_none;
+	Cbuf_AddText("disconnect\n_cl_playerclass %d\nskill %d\nmap %s\n",
+		     m_h2class_cursor + 1, m_h2skill_cursor, m_h2mission ? "keep1" : "demo1");
+	break;
     }
 }
 
@@ -633,7 +768,7 @@ static void M_Menu_Load_f(void)
 
 static void M_Menu_Save_f(void)
 {
-   if (!sv.active && !HL_Active())
+   if (!sv.active && !HL_Active() && !H2_Active())
       return;
    if (cl.intermission)
       return;
@@ -649,9 +784,8 @@ static void M_Menu_Save_f(void)
 static void M_Load_Draw(void)
 {
    int i;
-   const qpic_t *p = Draw_CachePic("gfx/p_load.lmp");
 
-   M_DrawPic((320 - p->width) / 2, 4, p);
+   M_Title("gfx/p_load.lmp");
 
    for (i = 0; i < MAX_SAVEGAMES; i++)
       M_Print(16, 32 + 8 * i, m_filenames[i]);
@@ -664,9 +798,8 @@ static void M_Load_Draw(void)
 static void M_Save_Draw(void)
 {
    int i;
-   const qpic_t *p = Draw_CachePic("gfx/p_save.lmp");
 
-   M_DrawPic((320 - p->width) / 2, 4, p);
+   M_Title("gfx/p_save.lmp");
 
    for (i = 0; i < MAX_SAVEGAMES; i++)
       M_Print(16, 32 + 8 * i, m_filenames[i]);
@@ -781,11 +914,9 @@ static void M_Menu_MultiPlayer_f(void)
 static void M_MultiPlayer_Draw(void)
 {
    int f;
-   const qpic_t *p;
 
    M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-   p = Draw_CachePic("gfx/p_multi.lmp");
-   M_DrawPic((320 - p->width) / 2, 4, p);
+   M_Title("gfx/p_multi.lmp");
    M_DrawTransPic(72, 32, Draw_CachePic("gfx/mp_menu.lmp"));
 
    f = (int)(host_time * 10) % 6;
@@ -874,8 +1005,7 @@ static void M_Setup_Draw(void)
    const qpic_t *p;
 
    M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-   p = Draw_CachePic("gfx/p_multi.lmp");
-   M_DrawPic((320 - p->width) / 2, 4, p);
+   M_Title("gfx/p_multi.lmp");
 
    M_Print(64, 40, "Hostname");
    M_DrawTextBox(160, 32, 16, 1);
@@ -1094,11 +1224,9 @@ static void
 M_OptionsInput_Draw(void)
 {
     float r;
-    const qpic_t *p;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_option.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_option.lmp");
 
     M_Print(16, 32, "    Customize controls");
     M_Print(16, 40, "         Go to console");
@@ -1378,12 +1506,10 @@ static void
 M_OptionsVideo_Draw(void)
 {
     float r;
-    const qpic_t *p;
     cvar_t *cvar = NULL;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_option.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_option.lmp");
 
     M_Print(16, 32, "           Screen size");
     r = (scr_viewsize.value - 30) / (120 - 30);
@@ -1678,11 +1804,9 @@ static void
 M_OptionsAudio_Draw(void)
 {
     float r;
-    const qpic_t *p;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_option.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_option.lmp");
 
     M_Print(16, 32, "          Music Volume");
     r = bgmvolume.value;
@@ -1813,12 +1937,10 @@ M_OptionsGame_AdjustSliders(int dir)
 static void
 M_OptionsGame_Draw(void)
 {
-    const qpic_t *p;
     cvar_t *cvar = NULL;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_option.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_option.lmp");
 
     M_Print(16, 32, "            Always Run");
     M_DrawCheckbox(220, 32, cl_forwardspeed.value > 200);
@@ -1923,11 +2045,9 @@ M_Menu_Options_f(void)
 static void
 M_Options_Draw(void)
 {
-    const qpic_t *p;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_option.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_option.lmp");
 
     M_Print(16, 32, "                 Input");
     M_Print(16, 40, "                 Video");
@@ -2077,10 +2197,8 @@ M_Keys_Draw(void)
     int keys[2];
     const char *name;
     int x, y;
-    const qpic_t *p;
 
-    p = Draw_CachePic("gfx/ttl_cstm.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/ttl_cstm.lmp");
 
     if (bind_grab)
 	M_Print(12, 32, "Press a key or button for this action");
@@ -2187,6 +2305,8 @@ M_Keys_Key(int k)
 static void
 M_Menu_Video_f(void)
 {
+    if (!vid_menudrawfn)	/* (the frontend's options do this) */
+	return;
     key_dest = key_menu;
     m_state = m_video;
     m_entersound = true;
@@ -2848,12 +2968,10 @@ M_Menu_GameOptions_f(void)
 static void
 M_GameOptions_Draw(void)
 {
-    const qpic_t *p;
     int x;
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
-    p = Draw_CachePic("gfx/p_multi.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_multi.lmp");
 
     M_DrawTextBox(152, 32, 10, 1);
     M_Print(160, 40, "begin game");
@@ -3192,11 +3310,9 @@ M_Menu_Search_f(void)
 static void
 M_Search_Draw(void)
 {
-    const qpic_t *p;
     int x;
 
-    p = Draw_CachePic("gfx/p_multi.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_multi.lmp");
     x = (320 / 2) - ((12 * 8) / 2) + 4;
     M_DrawTextBox(x - 8, 32, 12, 1);
     M_Print(x, 40, "Searching...");
@@ -3253,7 +3369,6 @@ M_ServerList_Draw(void)
 {
     int n;
     char string[64];
-    const qpic_t *p;
 
     if (!slist_sorted) {
 	if (hostCacheCount > 1) {
@@ -3272,8 +3387,7 @@ M_ServerList_Draw(void)
 	slist_sorted = true;
     }
 
-    p = Draw_CachePic("gfx/p_multi.lmp");
-    M_DrawPic((320 - p->width) / 2, 4, p);
+    M_Title("gfx/p_multi.lmp");
     for (n = 0; n < hostCacheCount; n++) {
 	if (hostcache[n].maxusers)
 	    snprintf(string, sizeof(string), "%-15.15s %-15.15s %2u/%2u\n", hostcache[n].name,
@@ -3398,6 +3512,14 @@ M_Draw(void)
          M_HalfLife_Draw();
          break;
 
+      case m_h2class:
+         M_H2Class_Draw();
+         break;
+
+      case m_h2skill:
+         M_H2Skill_Draw();
+         break;
+
       case m_singleplayer:
          M_SinglePlayer_Draw();
          break;
@@ -3495,6 +3617,11 @@ M_Keydown(int key)
 
     case m_halflife:
 	M_HalfLife_Key(key);
+	return;
+
+    case m_h2class:
+    case m_h2skill:
+	M_H2New_Key(key);
 	return;
 
     case m_singleplayer:

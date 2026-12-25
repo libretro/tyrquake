@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "crc.h"
 #include "draw.h"
+#include "h2_server.h"
 #include "net.h"
 #include "shell.h"
 #include "sys.h"
@@ -941,6 +942,13 @@ static void COM_CheckRegistered(void)
    RFILE *f;
 
    Cvar_Set("cmdline", com_cmdline);
+   if (hexen2_game)	/* (the demo ends where the village begins) */
+   {
+      static_registered = 1;
+      if (COM_FileExists("maps/village1.bsp"))
+         Cvar_Set("registered", "1");
+      return;
+   }
    COM_FOpenFile("gfx/pop.lmp", &f);
    if (!f)
       Con_Printf("Playing shareware version.\n");
@@ -1949,6 +1957,8 @@ static void COM_AddGameDirectory(const char *base, const char *dir)
          snprintf(pakfile, sizeof(pakfile), "%s%cPAK%i.PAK", com_gamedir, slash, i);
          pak = COM_LoadPackFile(pakfile);
 
+         if (!pak && hexen2_game && i < 9)
+            continue;	/* (its packs are numbered through: portals/pak3) */
          if (!pak) /* that doesn't work either? then break */
             break;
       }
@@ -2011,7 +2021,13 @@ static void COM_InitFilesystem(void)
    strlcpy(com_basedir, host_parms.basedir, sizeof(com_basedir));
 
    /* start up with id1 by default */
-   COM_AddGameDirectory(com_basedir, "id1");
+#ifdef HAVE_HEXEN2
+   hexen2_portals = COM_CheckParm("-portals") != 0;
+   hexen2_game    = hexen2_portals || COM_CheckParm("-hexen2");
+#endif
+   COM_AddGameDirectory(com_basedir, hexen2_game ? "data1" : "id1");
+   if (hexen2_portals)
+      COM_AddGameDirectory(com_basedir, "portals");
 
    if (COM_CheckParm("-rogue"))
       COM_AddGameDirectory(com_basedir, "rogue");

@@ -183,6 +183,12 @@ keyname_t keynames[] = {
 
     {"SEMICOLON", ';'},		/* because a raw semicolon seperates commands */
 
+    /* (as Hexen II's and Half-Life's files have them; the names above are
+     * those that are written) */
+    {"ALT", K_LALT},
+    {"CTRL", K_LCTRL},
+    {"SHIFT", K_LSHIFT},
+
     {NULL, 0}
 };
 
@@ -806,6 +812,10 @@ Key_Event(knum_t key, qboolean down)
 {
     const char *kb;
 
+    /* (a pad says of each button, every frame, that it is not held: that is
+     * not to fill the commands' room while a script waits) */
+    if (!down && !keydown[key])
+	return;
     keydown[key] = down;
 
     if (!down)

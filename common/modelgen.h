@@ -125,4 +125,7 @@ typedef struct {
 /* little-endian "IDPO" */
 #define IDPOLYHEADER	(('O'<<24)+('P'<<16)+('D'<<8)+'I')
 
+/* "RAPO": of Hexen II's mission pack */
+#define RAPOLYHEADER	(('O'<<24)+('P'<<16)+('A'<<8)+'R')
+
 #endif /* MODELGEN_H */

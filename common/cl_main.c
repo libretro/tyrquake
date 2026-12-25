@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "render.h"
 #include "screen.h"
@@ -244,7 +245,7 @@ void CL_Disconnect(void)
    int i;
 
    /* (Half-Life's game is its own server, with no line to it) */
-   if (HL_StopGame())
+   if (HL_StopGame() || H2_StopGame())
       cls.state = ca_disconnected;
 
    /* stop sounds (especially looping!) */
@@ -836,7 +837,7 @@ void CL_SendCmd(void)
 {
    usercmd_t cmd;
 
-   if (cls.state < ca_connected || HL_Active())
+   if (cls.state < ca_connected || HL_Active() || H2_Active())
       return;
 
    if (cls.state == ca_active)
@@ -917,7 +918,7 @@ void CL_Init(void)
 
 /* What a save state has of an entity: all but its baseline, which is the
  * level's, and what drawing it writes there. */
-static void
+void
 CL_EntityState(state_t *st, entity_t *ent)
 {
    union { float f; int i; } u[42];
@@ -978,6 +979,19 @@ CL_EntityState(state_t *st, entity_t *ent)
    ent->currentpose   = pose[1];
    ent->previousframe = pose[2];
    ent->currentframe  = pose[3];
+   if (hexen2_game)
+   {
+      byte look[4];
+      look[0] = ent->scale;
+      look[1] = ent->drawflags;
+      look[2] = ent->abslight;
+      look[3] = ent->colorshade;
+      State_Bytes(st, look, 4);
+      ent->scale      = look[0];
+      ent->drawflags  = look[1];
+      ent->abslight   = look[2];
+      ent->colorshade = look[3];
+   }
 }
 
 /* The torches and the gibs that stay: in the level's leafs by efrags,

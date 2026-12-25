@@ -37,6 +37,7 @@ void V_UpdatePalette(void);
 void V_CalcBlend(void);
 void V_NewMap(void);
 
+void V_Damage(int armor, int blood, vec3_t from);
 float V_CalcRoll(vec3_t angles, vec3_t velocity);
 
 #endif /* VIEW_H */

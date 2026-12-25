@@ -66,6 +66,15 @@ ifeq ($(HAVE_HALFLIFE), 1)
 INCFLAGS += -DHAVE_HALFLIFE
 endif
 
+# Hexen II: the arrays of its game library's statements are read as they lie
+ifeq (,$(filter $(platform),ps3 sncps3 psl1ght xenon ngc wii wiiu psp1 ctr vita gcw0 miyoo xbox1_msvc2003 xbox360_msvc2010))
+HAVE_HEXEN2 ?= 1
+endif
+HAVE_HEXEN2 ?= 0
+ifeq ($(HAVE_HEXEN2), 1)
+INCFLAGS += -DHAVE_HEXEN2
+endif
+
 SOURCES_C :=  \
 	$(CORE_DIR)/common/cl_input.c \
 	$(CORE_DIR)/common/cd_common.c \
@@ -174,6 +183,21 @@ SOURCES_C += \
 	$(CORE_DIR)/common/hl_world.c \
 	$(CORE_DIR)/common/hl_guest.c \
 	$(CORE_DIR)/common/hl_x86.c
+endif
+
+ifeq ($(HAVE_HEXEN2), 1)
+SOURCES_C += \
+	$(CORE_DIR)/common/h2_client.c \
+	$(CORE_DIR)/common/h2_cmds.c \
+	$(CORE_DIR)/common/h2_effect.c \
+	$(CORE_DIR)/common/h2_hud.c \
+	$(CORE_DIR)/common/h2_main.c \
+	$(CORE_DIR)/common/h2_model.c \
+	$(CORE_DIR)/common/h2_part.c \
+	$(CORE_DIR)/common/h2_phys.c \
+	$(CORE_DIR)/common/h2_progs.c \
+	$(CORE_DIR)/common/h2_server.c \
+	$(CORE_DIR)/common/h2_world.c
 endif
 
 ifneq ($(STATIC_LINKING),1)

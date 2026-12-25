@@ -196,3 +196,34 @@ void D_DrawParticle(particle_t *pparticle)
          break;
    }
 }
+
+/* One of Hexen II's that light comes through */
+void D_DrawParticleOver(const particle_t *p)
+{
+   const byte *row = r_tinttab + (((int)p->color & 255) << 8);
+   vec3_t local;
+   float zi, z;
+   int u, v, x, y, pix, izi;
+
+   VectorSubtract(p->org, r_origin, local);
+   z = DotProduct(local, r_ppn);
+   if (z < PARTICLE_Z_CLIP)
+      return;
+   zi = 1.0f / z;
+   u = (int)(xcenter + zi * DotProduct(local, r_pright) + 0.5f);
+   v = (int)(ycenter - zi * DotProduct(local, r_pup) + 0.5f);
+   if (v > d_vrectbottom_particle || u > d_vrectright_particle
+         || v < d_vrecty || u < d_vrectx)
+      return;
+   izi = (int)(zi * 0x8000);
+   pix = izi >> d_pix_shift;
+   pix = pix < d_pix_min ? d_pix_min : pix > d_pix_max ? d_pix_max : pix;
+   for (y = 0; y < pix << d_y_aspect_shift; y++)
+   {
+      const short *pz = d_pzbuffer + d_zwidth * (v + y) + u;
+      byte *pdest     = d_viewbuffer + d_scantable[v + y] + u;
+      for (x = 0; x < pix; x++)
+         if (pz[x] <= izi)
+            pdest[x] = row[pdest[x]];
+   }
+}

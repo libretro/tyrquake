@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "cvar.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "shell.h"
 #include "sys.h"
@@ -714,6 +715,10 @@ Cmd_ForwardToServer(void)
 	(void)HL_ConsoleCommand();
 	return;
     }
+    if (H2_Active()) {
+	(void)H2_ConsoleCommand();
+	return;
+    }
 
     if (cls.state < ca_connected) {
 	Con_Printf("Can't \"%s\", not connected\n", Cmd_Argv(0));
@@ -770,7 +775,7 @@ Cmd_ExecuteString(const char *text, cmd_source_t src)
 	return;
     }
 
-    if (HL_ConsoleCommand())
+    if (HL_ConsoleCommand() || H2_ConsoleCommand())
 	return;
 
 /* check cvars */

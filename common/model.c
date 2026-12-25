@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
+#include "h2_server.h"
 #include "halflife.h"
 #include "hl_studio.h"
 #include "host.h"
@@ -575,6 +576,8 @@ Mod_Error(const char *fmt, ...)
 	longjmp(mod_abort, 1);
 }
 
+static void *mod_converted;	/* a model made into another form to load */
+
 static model_t *
 Mod_LoadModelFile(model_t *mod, qboolean crash)
 {
@@ -618,6 +621,15 @@ Mod_LoadModelFile(model_t *mod, qboolean crash)
           Mod_LoadAliasModel(mod_loader, mod, buf, loadmodel);
           break;
 
+       case RAPOLYHEADER:
+          mod_converted = H2_ConvertModel(buf, (int)size, &com_filesize);
+          if (!mod_converted)
+             Mod_Error("%s: %s is not whole", __func__, mod->name);
+          Mod_LoadAliasModel(mod_loader, mod, mod_converted, loadmodel);
+          free(mod_converted);
+          mod_converted = NULL;
+          break;
+
        case IDSPRITEHEADER:
           Mod_LoadSpriteModel(mod, buf);
           break;
@@ -646,6 +658,8 @@ Mod_LoadModel(model_t *mod, qboolean crash)
     if (setjmp(mod_abort)) {
 	mod_abort_live = 0;
 	mod_borrowed = false;
+	free(mod_converted);
+	mod_converted = NULL;
 	HL_CloseWads();
 	if (Hunk_LowMark() > mark)
 	    Hunk_FreeToLowMark(mark);
@@ -1226,26 +1240,33 @@ Mod_LoadSubmodels
 static void
 Mod_LoadSubmodels(lump_t *l)
 {
-   dmodel_t *in;
+   const byte *in;
    dmodel_t *out;
    int i, j, count;
 
-   in = (dmodel_t*)(void *)(mod_base + l->fileofs);
-   if (l->filelen % sizeof(*in))
+   /* (what follows the hulls depends on how many there are) */
+   const int hulls = loadmodel->hexen2 ? MAX_MAP_HULLS : 4;
+   const int size  = (int)sizeof(dmodel_t) - (MAX_MAP_HULLS - hulls) * 4;
+
+   in = mod_base + l->fileofs;
+   if (l->filelen % size)
       SV_Error("%s: funny lump size in %s", __func__, loadmodel->name);
-   count = l->filelen / sizeof(*in);
+   count = l->filelen / size;
    out = (dmodel_t*)Hunk_Alloc(count * sizeof(*out));
 
    loadmodel->submodels = out;
    loadmodel->numsubmodels = count;
 
-   for (i = 0; i < count; i++, in++, out++)
+   for (i = 0; i < count; i++, in += size, out++)
    {
+      memset(out, 0, sizeof(*out));
+      memcpy(out, in, offsetof(dmodel_t, headnode) + hulls * 4);
+      memcpy(&out->visleafs, in + size - 3 * 4, 3 * 4);
       for (j = 0; j < 3; j++)
       {	/* spread the mins / maxs by a pixel */
-         out->mins[j]   = LittleFloat(in->mins[j]) - 1;
-         out->maxs[j]   = LittleFloat(in->maxs[j]) + 1;
-         out->origin[j] = LittleFloat(in->origin[j]);
+         out->mins[j]   = LittleFloat(out->mins[j]) - 1;
+         out->maxs[j]   = LittleFloat(out->maxs[j]) + 1;
+         out->origin[j] = LittleFloat(out->origin[j]);
          /* mins/maxs/origin are the entity bounding box and
           * spawn origin for every cl.model_precache submodel
           * (movers, doors, plats, world brushes parented to
@@ -1263,13 +1284,13 @@ Mod_LoadSubmodels(lump_t *l)
             SV_Error("%s: non-finite submodel bbox in %s",
                   __func__, loadmodel->name);
       }
-      for (j = 0; j < MAX_MAP_HULLS; j++)
+      for (j = 0; j < hulls; j++)
       {
-         out->headnode[j] = LittleLong(in->headnode[j]);
+         out->headnode[j] = LittleLong(out->headnode[j]);
       }
-      out->visleafs  = LittleLong(in->visleafs);
-      out->firstface = LittleLong(in->firstface);
-      out->numfaces  = LittleLong(in->numfaces);
+      out->visleafs  = LittleLong(out->visleafs);
+      out->firstface = LittleLong(out->firstface);
+      out->numfaces  = LittleLong(out->numfaces);
 
       /* headnode[0] is the root mnode_t for hull 0, used by
        * the renderer's BSP traversal.  headnode[1..] feed
@@ -1281,7 +1302,7 @@ Mod_LoadSubmodels(lump_t *l)
          SV_Error("%s: bad submodel headnode[0] %i (numnodes=%i) in %s",
                   __func__, out->headnode[0], loadmodel->numnodes,
                   loadmodel->name);
-      for (j = 1; j < MAX_MAP_HULLS; j++) {
+      for (j = 1; j < hulls; j++) {
          /* Hull 0 is the rendered BSP, hulls 1+ are clipnode
           * hulls.  An unused hull slot is conventionally 0;
           * accept that.  Any other negative value, or anything
@@ -2165,6 +2186,29 @@ Mod_LoadLeafs_BSP2(lump_t *l)
    }
 }
 
+/* What Hexen II's hulls are made for: one who stands, a scorpion, one who
+ * crouches, small things, a yak */
+static void Mod_Hexen2Hulls(const hull_t *like)
+{
+   static const signed char size[5][4] = {
+      { 16, -24, 32 }, { 24, -20, 20 }, { 16, -12, 16 }, { 8, -8, 8 }, { 48, -50, 50 }
+   };
+   int i, j;
+
+   for (i = 0; i < 5; i++)
+   {
+      hull_t *hull = &loadmodel->hulls[i + 1];
+      *hull = *like;
+      for (j = 0; j < 2; j++)
+      {
+         hull->clip_mins[j] = -size[i][0];
+         hull->clip_maxs[j] = size[i][0];
+      }
+      hull->clip_mins[2] = size[i][1];
+      hull->clip_maxs[2] = size[i][2];
+   }
+}
+
 /*
 =================
 Mod_LoadClipnodes
@@ -2213,6 +2257,8 @@ Mod_LoadClipnodes_BSP29(lump_t *l)
    hull->clip_maxs[1] = 32;
    hull->clip_maxs[2] = 64;
 
+   if (loadmodel->hexen2)
+      Mod_Hexen2Hulls(hull);
    if (loadmodel->halflife)
    {
       /* a player whose origin is his middle, a big monster, and the
@@ -2556,6 +2602,7 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
    mod_base = (byte *)header;
 
    mod->halflife = (header->version == BSPVERSION_HL);
+   mod->hexen2 = hexen2_game && header->version == BSPVERSION;
    mod->fences = false;
    if (mod->halflife)
    {

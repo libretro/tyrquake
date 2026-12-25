@@ -599,6 +599,12 @@ static void R_BuildLightMap(void)
       R_LightMapFill(blocklights, size, (255 * 256 - 128 * 256) >> (8 - VID_CBITS));
       return;
    }
+   if (r_drawsurf.lightadj[0] <= LIGHTADJ_OWN)
+   {
+      const int light = (255 + r_drawsurf.lightadj[0] - LIGHTADJ_OWN) << VID_CBITS;
+      R_LightMapFill(blocklights, size, light < (1 << 6) ? 1 << 6 : light);
+      return;
+   }
    if (r_fullbright.value || !cl.worldmodel->lightdata)
    {
       R_LightMapFill(blocklights, size, 0);
@@ -647,6 +653,11 @@ static void R_BuildLightMapRGB (void)
 	if (r_drawsurf.lightadj[0] == LIGHTADJ_UNLIT)
 	{
 		R_LightMapFill(blocklights, size, 128 << 8);
+		return;
+	}
+	if (r_drawsurf.lightadj[0] <= LIGHTADJ_OWN)
+	{
+		R_LightMapFill(blocklights, size, (LIGHTADJ_OWN - r_drawsurf.lightadj[0]) << 8);
 		return;
 	}
 	if (/* r_fullbright.value || */ !cl.worldmodel->lightdata)

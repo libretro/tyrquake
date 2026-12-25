@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 #include "common.h"
+#include "h2_server.h"
 #include "halflife.h"
 #include "standin.h"
 #include "wad.h"
@@ -357,6 +358,10 @@ Standin_Name(const char *path)
 {
     static char other[40];
 
+    if (hexen2_game && !strncmp(path, "sound/misc/menu", 15) && strlen(path) <= 24) {
+	snprintf(other, sizeof(other), "sound/raven/%s", path + 11);
+	return other;
+    }
     if (!standin || strncmp(path, "sound/misc/menu", 15) || strlen(path) > 24)
 	return path;
     snprintf(other, sizeof(other), "sound/common/%s", path + 11);

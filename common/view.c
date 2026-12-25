@@ -387,15 +387,20 @@ void V_ParseDamage(void)
 {
    vec3_t from;
    int i;
+   const int armor = MSG_ReadByte();
+   const int blood = MSG_ReadByte();
+
+   for (i = 0; i < 3; i++)
+      from[i] = MSG_ReadCoord();
+   V_Damage(armor, blood, from);
+}
+
+void V_Damage(int armor, int blood, vec3_t from)
+{
    vec3_t local_forward, local_right, local_up;
    const entity_t *ent;
    float side;
    float count;
-   int armor = MSG_ReadByte();
-   int blood = MSG_ReadByte();
-
-   for (i = 0; i < 3; i++)
-      from[i] = MSG_ReadCoord();
 
    count = blood * 0.5 + armor * 0.5;
    if (count < 10)
@@ -728,7 +733,7 @@ static void V_BoundOffsets(void)
       r_refdef.vieworg[1] = ent->origin[1] + 14;
    if (r_refdef.vieworg[2] < ent->origin[2] - 22)
       r_refdef.vieworg[2] = ent->origin[2] - 22;
-   else if (r_refdef.vieworg[2] > ent->origin[2] + 30)
+   else if (r_refdef.vieworg[2] > ent->origin[2] + 30 && !r_tinttab)
       r_refdef.vieworg[2] = ent->origin[2] + 30;
 }
 

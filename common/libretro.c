@@ -48,6 +48,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "quakedef.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "d_local.h"
 #include "sys.h"
@@ -323,6 +324,40 @@ gp_layout_t halflife = {
    },
 };
 
+/* Hexen II's, likewise */
+gp_layout_t hexen2 = {
+   {
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,  "Turn Left" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,    "Forward" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,  "Back" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turn Right" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,     "Jump" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,     "Use Item" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,     "Next Item" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y,     "Show Status" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,     "Crouch" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,     "Next Weapon" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,    "Previous Weapon" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,    "Fire" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,    "Run" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,    "Look Ahead" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT,"Show Puzzle Pieces" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Menu" },
+      { 0 },
+   },
+   {
+      {"JOY_LEFT",  "+left"},         {"JOY_RIGHT", "+right"},
+      {"JOY_DOWN",  "+back"},         {"JOY_UP",    "+forward"},
+      {"JOY_B",     "+jump"},         {"JOY_A",     "invuse"},
+      {"JOY_X",     "invright"},       {"JOY_Y",     "+showinfo"},
+      {"JOY_L",     "+crouch"},         {"JOY_R",     "impulse 10"},
+      {"JOY_L2",    "impulse 12"},      {"JOY_R2",    "+attack"},
+      {"JOY_L3",    "+speed"},        {"JOY_R3",    "centerview"},
+      {"JOY_SELECT","+showdm"},       {"JOY_START", "togglemenu"},
+      { 0 },
+   },
+};
+
 gp_layout_t *gp_layoutp = NULL;
 
 static float framerate      = 60.0f;
@@ -550,6 +585,8 @@ static void gp_layout_set(const gp_layout_t *gp_layout)
    unsigned i;
    if (COM_HalfLifeStart(false))
       gp_layout = &halflife;
+   if (hexen2_game)
+      gp_layout = &hexen2;
    environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*)gp_layout->desc);
    for (i=0; gp_layout->bind[i].key; ++i)
    {
@@ -1305,12 +1342,13 @@ static void extract_directory(char *out_dir, const char *in_dir, size_t size);
 static char hl_base[PATH_MAX_LENGTH];
 
 /* A game's CD.  The directory of the game on it, for one that is made of
- * Half-Life also where that is: on another disc beside this one, or
+ * another also where that is: on another disc beside this one, or
  * installed there (then hl_base is told).  False: no game for us. */
 static bool open_disc(const char *path, char *rom_dir, size_t size)
 {
    static char dir[PATH_MAX_LENGTH], file[PATH_MAX_LENGTH];
-   const char *game;
+   char need[32];
+   const char *game, *base = "valve";
    struct RDIR *entry;
 
    hl_base[0] = '\0';
@@ -1322,22 +1360,37 @@ static bool open_disc(const char *path, char *rom_dir, size_t size)
       game = "id1";
    else if (Disc_HasFile("valve/liblist.gam"))
       game = "valve";
+#ifdef HAVE_HEXEN2
+   else if (Disc_HasFile("portals/pak3.pak"))
+   {
+      game = "portals";
+      base = "data1";
+   }
+   else if (Disc_HasFile("data1/pak0.pak"))
+      game = base = "data1";
+#endif
    else if (!(game = Disc_Game(0)))
       return false;
    snprintf(rom_dir, size, "%s/%s", DISC_ROOT, game);
    extract_directory(dir, path, sizeof(dir));
    fill_pathname_join(file, dir, game, sizeof(file));
    Disc_SetOver(path_is_directory(file) ? dir : "");
-   if (strcmp(game, "id1") && !Disc_HasFile("valve/pak0.pak"))
+   strlcpy(need, base, sizeof(need));
+   strlcat(need, "/pak0.pak", sizeof(need));
+   if (strcmp(game, "id1") && !Disc_HasFile(need))
    {
       extract_directory(dir, path, sizeof(dir));
-      fill_pathname_join(file, dir, "valve", sizeof(file));
-      strlcat(file, "/pak0.pak", sizeof(file));
+      fill_pathname_join(file, dir, need, sizeof(file));
       if (path_is_valid(file))
-         strlcpy(hl_base, dir, sizeof(hl_base));
+      {
+         if (strcmp(base, "valve"))	/* (all of it is asked of the disc) */
+            Disc_SetOver(dir);
+         else
+            strlcpy(hl_base, dir, sizeof(hl_base));
+      }
       else if ((entry = retro_opendir(dir)))
       {
-         while (retro_readdir(entry) && !Disc_HasFile("valve/pak0.pak"))
+         while (retro_readdir(entry) && !Disc_HasFile(need))
          {
             const char *name = retro_dirent_get_name(entry);
             if (strcasecmp(path_get_extension(name), "iso")
@@ -1378,6 +1431,7 @@ bool retro_load_game(const struct retro_game_info *info)
    char cfg_file[PATH_MAX_LENGTH];
    char map_name[64];
    char *path_lower = NULL;
+   int h2_dir = 0;	/* Hexen II's directory, or its mission pack's */
    quakeparms_t parms;
    bool use_external_savedir = false;
    const char *base_save_dir = NULL;
@@ -1497,7 +1551,18 @@ bool retro_load_game(const struct retro_game_info *info)
    }
 #endif
 
-   if ( strstr(path_lower, "id1") ||
+#ifdef HAVE_HEXEN2
+   /* (by the directory alone: a path may well have these words in it) */
+   {
+      const char *dir = path_basename(g_rom_dir);
+      h2_dir = !strcasecmp(dir, "data1") ? 1 : !strcasecmp(dir, "portals") ? 2 : 0;
+      if (h2_dir && MEMSIZE_MB < 64)
+         MEMSIZE_MB = 64;
+   }
+#endif
+
+   if ( h2_dir ||
+        strstr(path_lower, "id1") ||
         strstr(path_lower, "quoth") ||
         strstr(path_lower, "hipnotic") ||
         strstr(path_lower, "rogue") )
@@ -1552,7 +1617,12 @@ bool retro_load_game(const struct retro_game_info *info)
 #endif
    argv[0] = empty_string;
 
-   if (strstr(path_lower, "rogue"))
+   if (h2_dir)
+   {
+      parms.argc++;
+      argv[1] = h2_dir == 2 ? "-portals" : "-hexen2";
+   }
+   else if (strstr(path_lower, "rogue"))
    {
       parms.argc++;
       argv[1] = "-rogue";
@@ -1648,6 +1718,22 @@ bool retro_load_game(const struct retro_game_info *info)
        for (i = 0; i < sizeof(binds) / sizeof(binds[0]); i++)
           Cmd_ExecuteString(va("bind %s \"%s\"", binds[i][0], binds[i][1]), src_command);
        gp_layout_set(&halflife);
+   }
+   else if (!path_is_valid(cfg_file) && hexen2_game)
+   {
+       static const char *const binds[][2] = {
+          {"a", "+moveleft"}, {"d", "+moveright"}, {"w", "+forward"},
+          {"s", "+back"}, {"q", "invleft"}, {"e", "invright"},
+          {"f", "invuse"}, {"ENTER", "invuse"}, {"r", "+showdm"},
+          {"o", "+infoplaque"}, {"TAB", "+showinfo"}, {"c", "+crouch"},
+          {"LCTRL", "+crouch"}, {"SPACE", "+jump"}, {"MOUSE1", "+attack"},
+          {"MOUSE2", "+jump"}, {"MWHEELUP", "impulse 12"},
+          {"MWHEELDOWN", "impulse 10"},
+          {"'", "toggleconsole"}, {"~", "toggleconsole"}, {"`", "toggleconsole"}
+       };
+       for (i = 0; i < sizeof(binds) / sizeof(binds[0]); i++)
+          Cmd_ExecuteString(va("bind %s \"%s\"", binds[i][0], binds[i][1]), src_command);
+       gp_layout_set(&hexen2);
    }
    else if (!path_is_valid(cfg_file))
    {

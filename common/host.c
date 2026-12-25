@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "draw.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "host.h"
 #include "input.h"
@@ -700,6 +701,8 @@ void Host_Frame(float time)
 
    if (HL_Active())
       HL_Frame();
+   else if (H2_Active())
+      H2_Frame();
    else if (sv.active)
       Host_ServerFrame();
 
@@ -721,11 +724,14 @@ void Host_Frame(float time)
    /* fetch results from server */
    if (HL_Active())
       HL_ReadFromServer();
+   else if (H2_Active())
+      H2_ReadFromServer();
    else if (cls.state >= ca_connected)
       CL_ReadFromServer();
 
    SCR_UpdateScreen();
-   CL_RunParticles();
+   if (!H2_Active())
+      CL_RunParticles();
 
    host_framecount++;
    host_abort_live = 0;
@@ -842,9 +848,11 @@ Host_Init(quakeparms_t *parms)
 	CDAudio_Init();
 	BGM_Init();
 
-	Sbar_Init();
+	if (!hexen2_game)
+	    Sbar_Init();
 	CL_Init();
 	HL_Init();
+	H2_Init();
 
 	IN_Init();
     }
@@ -858,7 +866,13 @@ Host_Init(quakeparms_t *parms)
     /* In case exec of quake.rc fails */
     if (!setjmp(host_abort)) {
 	host_abort_live = 1;
-	Cbuf_InsertText("exec quake.rc\n");
+	if (!hexen2_game)
+	    Cbuf_InsertText("exec quake.rc\n");
+	else if (COM_FileExists("hexen.rc"))
+	    Cbuf_InsertText("exec hexen.rc\n");
+	else	/* (it lies beside the packs, and may have been left behind) */
+	    Cbuf_InsertText("exec default.cfg\nexec config.cfg\n"
+			    "exec autoexec.cfg\nmenu_main\nstuffcmds\n");
 	Cbuf_Execute();
     }
     host_abort_live = 0;
@@ -895,6 +909,7 @@ Host_Shutdown(void)
     Host_WriteConfiguration();
 
     HL_Shutdown();
+    H2_Shutdown();
     CDAudio_Shutdown();
     NET_Shutdown();
     BGM_Shutdown();

@@ -77,6 +77,10 @@ typedef struct entity_s {
 
     const struct hl_look_s *look;	/* Half-Life's, or NULL */
 
+    /* Hexen II's: how large (100 is as made, 0 too), how it is drawn
+     * (h2_client.h's bits), its own light and its tint */
+    byte scale, drawflags, abslight, colorshade;
+
     /* Which of the client's moving entities this is a copy of, 0 for
      * none: the hardware renderers follow it from frame to frame. */
     int motion_id;
@@ -106,6 +110,20 @@ typedef struct entity_s {
     float previousanglestime;
     float currentanglestime;
 } entity_t;
+
+/* How an alias model is drawn over what is there: with holes (Half-Life's
+ * at 255, Hexen II's at 0), and then with every other colour shining
+ * through, all of them, or each a tint of its own */
+enum { ALIAS_SOLID, ALIAS_PLAIN, ALIAS_HOLES, ALIAS_HOLEY, ALIAS_ODD, ALIAS_OVER, ALIAS_TINT };
+int R_AliasMode(const entity_t *e);
+#define R_OwnLit(e) (((e)->drawflags & 7) == 7)	/* by its abslight */
+
+/* Hexen II's tables: [colour << 8 | what is there], the tints and the
+ * plain one; NULL where another game is played */
+extern const byte *r_tinttab, *r_overtab;
+
+/* The light that comes through one of the first's rows, and its colour */
+float R_TintColor(int row, float *rgb);
 
 extern cvar_t r_lerpmodels;
 extern cvar_t r_lerpmove;

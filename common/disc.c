@@ -1030,7 +1030,8 @@ Disc_Mount(const char *path)
 	size_t dirlen;
 	int j;
 	if (len < 14 || (strcmp(n + len - 12, "/liblist.gam")
-			 && strcmp(n + len - 9, "/pak0.pak")))
+			 && strcmp(n + len - 9, "/pak0.pak")
+			 && strcmp(n + len - 9, "/pak3.pak")))	/* (Hexen II's second) */
 	    continue;
 	dirlen = (size_t)(strrchr(n, '/') - n);
 	for (base = n + dirlen; base > n && base[-1] != '/'; base--)

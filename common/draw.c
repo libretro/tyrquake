@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "d_iface.h"
 #include "draw.h"
+#include "h2_server.h"
 #include "quakedef.h"
 #include "rhi.h"
 #include "sys.h"
@@ -60,8 +61,69 @@ typedef struct cachepic_s {
     cache_user_t cache;
 } cachepic_t;
 
-#define	MAX_CACHED_PICS		128
+#define	MAX_CACHED_PICS		320	/* (Hexen II's bar has many) */
 static cachepic_t menu_cachepics[MAX_CACHED_PICS];
+
+/* What Hexen II calls the pictures that the core asks for by Quake's names */
+static const char *const draw_h2names[][2] = {
+    { "gfx/conback.lmp", "gfx/menu/conback.lmp" },
+    { "gfx/loading.lmp", "gfx/menu/loading.lmp" },
+    { "gfx/pause.lmp", "gfx/menu/paused.lmp" },
+    { "gfx/qplaque.lmp", "gfx/menu/hplaque.lmp" },
+    { "gfx/ttl_main.lmp", "gfx/menu/title0.lmp" },
+    { "gfx/ttl_sgl.lmp", "gfx/menu/title1.lmp" },
+    { "gfx/p_load.lmp", "gfx/menu/load.lmp" },
+    { "gfx/p_save.lmp", "gfx/menu/save.lmp" },
+    { "gfx/p_option.lmp", "gfx/menu/title3.lmp" },
+    { "gfx/p_multi.lmp", "gfx/menu/title4.lmp" },
+    { "gfx/ttl_cstm.lmp", "gfx/menu/title6.lmp" },
+    { "gfx/menudot1.lmp", "gfx/menu/menudot1.lmp" },
+    { "gfx/menudot2.lmp", "gfx/menu/menudot2.lmp" },
+    { "gfx/menudot3.lmp", "gfx/menu/menudot3.lmp" },
+    { "gfx/menudot4.lmp", "gfx/menu/menudot4.lmp" },
+    { "gfx/menudot5.lmp", "gfx/menu/menudot5.lmp" },
+    { "gfx/menudot6.lmp", "gfx/menu/menudot6.lmp" },
+    { "gfx/help0.lmp", "gfx/menu/help01.lmp" },
+    { "gfx/help1.lmp", "gfx/menu/help02.lmp" },
+    { "gfx/help2.lmp", "gfx/menu/help03.lmp" },
+    { "gfx/help3.lmp", "gfx/menu/help04.lmp" },
+    { "gfx/help4.lmp", "gfx/menu/help05.lmp" },
+    { "gfx/help5.lmp", "gfx/menu/help05.lmp" }
+};
+
+static const char *
+Draw_PicName(const char *path)
+{
+    int i;
+
+    if (hexen2_game && strncmp(path, "gfx/menu/", 9))
+	for (i = 0; i < (int)(sizeof(draw_h2names) / sizeof(draw_h2names[0])); i++)
+	    if (!strcmp(path, draw_h2names[i][0]))
+		return draw_h2names[i][1];
+    return path;
+}
+
+/* Hexen II's letters: 512 in a row of 32 each.  Of them Quake's 256 are the
+ * first half of white ones and the first half of coloured. */
+static void
+Draw_Hexen2Chars(void)
+{
+    const byte *from = (const byte *)COM_LoadHunkFile("gfx/menu/conchars.lmp");
+    byte *to = (byte *)Hunk_Alloc(128 * 128);
+    int i, x, y;
+
+    draw_chars = to;
+    if (!from || com_filesize < 256 * 128)
+	return;
+    for (i = 0; i < 256; i++) {
+	const int num = i < 128 ? i : i + 128;
+	for (y = 0; y < 8; y++)
+	    for (x = 0; x < 8; x++)
+		to[((i >> 4) * 8 + y) * 128 + (i & 15) * 8 + x] =
+		    from[((num >> 5) * 8 + y) * 256 + (num & 31) * 8 + x];
+    }
+}
+
 static int menu_numcachepics;
 
 
@@ -89,6 +151,8 @@ Draw_CachePic(const char *path)
     cachepic_t *pic;
     int i;
     qpic_t *dat;
+
+    path = Draw_PicName(path);
 
     for (pic = menu_cachepics, i = 0; i < menu_numcachepics; pic++, i++)
 	if (!strcmp(path, pic->name))
@@ -185,12 +249,28 @@ void Draw_PrecachePics(void (*each)(const qpic_t *pic))
     for (i = 0; i < sizeof(draw_cachepic_names) / sizeof(draw_cachepic_names[0]); i++)
     {
         const qpic_t *pic;
-        if (!COM_FileExists(draw_cachepic_names[i]))
+        if (!COM_FileExists(Draw_PicName(draw_cachepic_names[i])))
             continue;
         pic = Draw_CachePic(draw_cachepic_names[i]);
         if (pic && each)
             each(pic);
     }
+#ifdef HAVE_HEXEN2
+    if (hexen2_game)
+    {
+        const char *name;
+        int j;
+        for (j = 0; (name = H2_PicName(j)) != NULL; j++)
+            if (COM_FileExists(name))
+            {
+                const qpic_t *pic = Draw_CachePic(name);
+                if (pic && each)
+                    each(pic);
+            }
+        for (j = 0; each && H2_OwnPic(j); j++)
+            each((const qpic_t *)H2_OwnPic(j));
+    }
+#endif
 }
 
 /*
@@ -309,9 +389,14 @@ static void Draw_Generate18BPPTable (void)
 
 void Draw_Init(void)
 {
-    draw_chars = (byte*)W_GetLumpName("conchars");
-    draw_disc = (const qpic_t*)W_GetLumpName("disc");
-    draw_backtile = (const qpic_t*)W_GetLumpName("backtile");
+    if (hexen2_game) {
+	Draw_Hexen2Chars();
+	draw_backtile = Draw_CachePic("gfx/menu/backtile.lmp");
+    } else {
+	draw_chars = (byte*)W_GetLumpName("conchars");
+	draw_disc = (const qpic_t*)W_GetLumpName("disc");
+	draw_backtile = (const qpic_t*)W_GetLumpName("backtile");
+    }
 
     r_rectdesc.width = draw_backtile->width;
     r_rectdesc.height = draw_backtile->height;

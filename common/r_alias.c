@@ -34,6 +34,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
           move) */
 #include "d_local.h"
 
+#include "draw.h"
+#include "host.h"
+
 /* SIMD batch path for R_AliasTransformAndProjectFinalVerts.  gcc -O3 will
  * autovec the scalar loop to 16-wide on AArch64 / SSE2, but emits ~1100
  * SSE2 / 525 AArch64 insns with heavy register spilling.  A manual 4-wide
@@ -103,6 +106,8 @@ float r_avertexnormals[NUMVERTEXNORMALS][3] = {
 };
 
 static void R_AliasAxes(const entity_t *e);
+static void R_AliasScale(const entity_t *e, const aliashdr_t *pahdr, float *scale,
+			 float *origin);
 static void R_AliasDrawModelHW(entity_t *e, const alight_t *plighting);
 static void R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr,
 				  int trivial_accept);
@@ -264,15 +269,17 @@ R_AliasInView(const entity_t *e, const aliashdr_t *pahdr)
    const maliasframedesc_t *frame =
       &pahdr->frames[e->frame >= 0 && e->frame < pahdr->numframes ? e->frame : 0];
    vec3_t mid, half, centre;
+   float scale[3], origin[3];
    float radius;
    int i;
 
    R_AliasAxes(e);
+   R_AliasScale(e, pahdr, scale, origin);
    for (i = 0; i < 3; i++)
    {
       const float lo = frame->bboxmin.v[i], hi = frame->bboxmax.v[i];
-      mid[i]  = (lo + hi) * 0.5f * pahdr->scale[i] + pahdr->scale_origin[i];
-      half[i] = (hi - lo) * 0.5f * pahdr->scale[i];
+      mid[i]  = (lo + hi) * 0.5f * scale[i] + origin[i];
+      half[i] = (hi - lo) * 0.5f * scale[i];
    }
    radius = Length(half);
    for (i = 0; i < 3; i++)
@@ -610,7 +617,117 @@ R_AliasAxes(const entity_t *e)
 	angles[PITCH] = -e->angles[PITCH];
 	angles[YAW] = e->angles[YAW];
     }
+    if (r_tinttab && (e->model->flags & (1 << 16))) {	/* it faces him */
+	vec3_t to;
+	VectorSubtract(r_origin, e->origin, to);
+	angles[YAW] = atan2f(to[1], to[0]) * (float)(180 / M_PI);
+	angles[PITCH] = -atan2f(to[2], sqrtf(to[0] * to[0] + to[1] * to[1]))
+	    * (float)(180 / M_PI);
+    } else if (r_tinttab && (e->model->flags & EF_ROTATE))
+	angles[YAW] = anglemod((e->origin[0] + e->origin[1]) * 0.8f
+			       + (float)(108 * cl.time));
     AngleVectors(angles, alias_forward, alias_right, alias_up);
+}
+
+/*
+================
+R_AliasScale
+
+The model's scale and origin with what its entity makes of them (Hexen II)
+================
+*/
+static void
+R_AliasScale(const entity_t *e, const aliashdr_t *pahdr, float *scale, float *origin)
+{
+    const int type = e->drawflags & 24, from = e->drawflags & 96;
+    float grow, by;
+    int i;
+
+    VectorCopy(pahdr->scale, scale);
+    VectorCopy(pahdr->scale_origin, origin);
+    if (!e->scale || e->scale == 100)
+	return;
+    grow = e->scale * 0.01f;
+    for (i = 0; i < 3; i++) {
+	if (i < 2 ? type == 16 : type == 8)
+	    continue;		/* only up, or only across */
+	/* (about the middle of it, its lower end or its upper) */
+	by = i < 2 || !from ? 127.95f : from == 64 ? 255.9f : 0;
+	origin[i] -= scale[i] * by * (grow - 1.0f);
+	scale[i] *= grow;
+    }
+}
+
+extern int coloredlights;	/* model.c */
+
+const byte *r_tinttab, *r_overtab;
+
+float
+R_TintColor(int row, float *rgb)
+{
+    /* the rows go by sixteens, from what hides nothing to what hides all */
+    static const byte colour[16] = {
+	0, 31, 47, 63, 79, 95, 111, 127, 143, 159, 175, 191, 199, 207, 223, 231
+    };
+    static const byte through[16] = {
+	25, 51, 76, 102, 114, 127, 140, 153, 165, 178, 191, 204, 216, 229, 237, 247
+    };
+    const byte *c = host_basepal + colour[(row >> 4) & 15] * 3;
+
+    rgb[0] = c[0] * (1.0f / 255);
+    rgb[1] = c[1] * (1.0f / 255);
+    rgb[2] = c[2] * (1.0f / 255);
+    return through[row & 15] * (1.0f / 255);
+}
+
+int
+R_AliasMode(const entity_t *e)
+{
+    const int flags = e->model->flags;
+
+    if (!r_tinttab)
+	return ALIAS_SOLID;
+    return flags & (1 << 15) ? ALIAS_TINT : e->drawflags & 128 ? ALIAS_OVER
+	: flags & (1 << 12) ? ALIAS_ODD : flags & (1 << 14) ? ALIAS_HOLEY : ALIAS_SOLID;
+}
+
+/* The light that Hexen II gives a thing whatever is around it */
+static qboolean
+R_AliasOwnLight(const entity_t *e, alight_t *light)
+{
+    const int style = e->drawflags & 7;
+    float l;
+
+    if (!r_tinttab)
+	return false;
+    if (e->model->flags & EF_ROTATE)
+	l = 94 + sinf(e->origin[0] + e->origin[1] + (float)(cl.time * 3.8)) * 34;
+    else if (style == 7)
+	l = e->abslight;
+    else if (style)
+	l = d_lightstylevalue[24 + style] * 0.5f;
+    else
+	return false;
+    light->ambientlight = light->shadelight = (int)l;
+    return true;
+}
+
+/* The tint of an entity, over the colours that light makes */
+static byte *
+R_AliasShade(const entity_t *e)
+{
+    static byte made[VID_GRADES * 256];
+    static int last;
+    int i;
+
+    if (!e->colorshade || !r_tinttab)
+	return e->colormap;
+    if (last != e->colorshade) {
+	last = e->colorshade;
+	for (i = 0; i < VID_GRADES * 256; i++)
+	    made[i] = r_tinttab[(last << 8) + ((const byte *)vid.colormap)[i]];
+    }
+    return made;
 }
 
 /*
@@ -622,7 +739,7 @@ static void
 R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr, int trivial_accept)
 {
     int i;
-    float rotationmatrix[3][4], t2matrix[3][4];
+    float rotationmatrix[3][4], t2matrix[3][4], scale[3], origin[3];
     static float tmatrix[3][4];
     static float viewmatrix[3][4];
 
@@ -632,13 +749,11 @@ R_AliasSetUpTransform(const entity_t *e, aliashdr_t *pahdr, int trivial_accept)
 
     R_AliasAxes(e);
 
-    tmatrix[0][0] = pahdr->scale[0];
-    tmatrix[1][1] = pahdr->scale[1];
-    tmatrix[2][2] = pahdr->scale[2];
-
-    tmatrix[0][3] = pahdr->scale_origin[0];
-    tmatrix[1][3] = pahdr->scale_origin[1];
-    tmatrix[2][3] = pahdr->scale_origin[2];
+    R_AliasScale(e, pahdr, scale, origin);
+    for (i = 0; i < 3; i++) {
+	tmatrix[i][i] = scale[i];
+	tmatrix[i][3] = origin[i];
+    }
 
 /* TODO: can do this with simple matrix rearrangement */
 
@@ -1053,7 +1168,16 @@ static void R_AliasSetupSkin(const entity_t *e, aliashdr_t *pahdr)
    maliasskindesc_t *pskindesc;
    byte *pdata;
    int skinnum = e->skinnum;
+   const qpic_t *stone = NULL;
 
+   if (skinnum >= 100 && r_tinttab)	/* it is of stone, or of ice */
+   {
+      const char *name = va("gfx/skin%d.lmp", skinnum);
+      stone = COM_FileExists(name) ? Draw_CachePic(name) : NULL;
+      if (stone && (stone->width < pahdr->skinwidth || stone->height < pahdr->skinheight))
+         stone = NULL;
+      skinnum = 0;
+   }
    if ((skinnum >= pahdr->numskins) || (skinnum < 0))
    {
       Con_DPrintf("%s: no such skin # %d\n", __func__, skinnum);
@@ -1081,7 +1205,12 @@ static void R_AliasSetupSkin(const entity_t *e, aliashdr_t *pahdr)
    r_affinetridesc.skinwidth = a_skinwidth;
    r_affinetridesc.seamfixupX16 = (a_skinwidth >> 1) << 16;
    r_affinetridesc.skinheight = pahdr->skinheight;
-
+   if (stone)
+   {
+      a_skinwidth = stone->width;
+      r_affinetridesc.pskin = (void *)stone->data;
+      r_affinetridesc.skinwidth = a_skinwidth;
+   }
 }
 
 /*
@@ -1316,6 +1445,8 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    aliashdr_t *pahdr;
    finalvert_t *pfinalverts;
    auxvert_t *pauxverts;
+   alight_t light = *plighting;
+   qboolean own;
 
    /* These working buffers are sized only from MAXALIASVERTS_RUNTIME,
     * so cache them across all alias entities for the lifetime of the
@@ -1349,7 +1480,10 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
-   R_AliasSetupLighting(plighting, e->origin);
+   own = R_AliasOwnLight(e, &light);
+   R_AliasSetupLighting(&light, e->origin);
+   if (own)
+      r_plightvec[0] = r_plightvec[1] = r_plightvec[2] = 0;
    R_AliasSetupFrame(e, pahdr);
 
    if (!e->colormap)
@@ -1361,10 +1495,16 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    r_affinetridesc.drawtype = (e->trivial_accept == 3) &&
       r_recursiveaffinetriangles;
 
+   d_polyset_holes = R_AliasMode(e);
+   if (d_polyset_holes)
+      r_affinetridesc.drawtype = 0;	/* (that has no holes) */
+   else if ((own || e->colorshade) && coloredlights)
+      d_polyset_holes = ALIAS_PLAIN;
+
    if (r_affinetridesc.drawtype)
       D_PolysetUpdateTables();	/* FIXME: precalc... */
 
-   acolormap = e->colormap;
+   acolormap = R_AliasShade(e);
 
    if (e != &cl.viewent)
       ziscale = ((float)0x8000) * ((float)0x10000);
@@ -1375,6 +1515,7 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
       R_AliasPrepareUnclippedPoints(pahdr, pfinalverts);
    else
       R_AliasPreparePoints(pahdr, pfinalverts, pauxverts);
+   d_polyset_holes = ALIAS_SOLID;
 }
 
 
@@ -1875,7 +2016,6 @@ void R_AliasDrawShadow(entity_t *e)
 }
 
 extern vec3_t lightcolor;	/* r_light.c */
-extern int coloredlights;	/* model.c */
 
 /*
 ================
@@ -1890,7 +2030,8 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     vec3_t shadow_dir;
     alight_t light = *plighting;
     hw_alias_t a;
-    float mean;
+    float mean, scale[3], origin[3], rgb[3];
+    qboolean own;
     int i;
 
     a.model = e->model;
@@ -1899,7 +2040,13 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
 	return;
     R_AliasSetupSkin(e, a.hdr);
     R_AliasAxes(e);
+    R_AliasScale(e, a.hdr, scale, origin);
+    a.scale        = scale;
+    a.scale_origin = origin;
+    own = R_AliasOwnLight(e, &light);
     R_AliasSetupLighting(&light, e->origin);
+    if (own)
+	r_plightvec[0] = r_plightvec[1] = r_plightvec[2] = 0;
     a.blend      = R_AliasPoses(e, a.hdr, a.pose);
     a.forward    = alias_forward;
     a.right      = alias_right;
@@ -1913,7 +2060,15 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     /* The ambient light is the mean of the colour's three */
     mean = (lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f);
     for (i = 0; i < 3; i++)
-	a.tint[i] = coloredlights && mean > 0.0f ? lightcolor[i] / mean : 1.0f;
+	a.tint[i] = coloredlights && !own && mean > 0.0f ? lightcolor[i] / mean : 1.0f;
+    if (e->colorshade && r_tinttab) {
+	const float through = R_TintColor(e->colorshade, rgb);
+	for (i = 0; i < 3; i++)
+	    a.tint[i] *= through + (1.0f - through) * rgb[i] * 2.0f;
+    }
+    a.mode       = R_AliasMode(e);
+    a.stone      = r_affinetridesc.skinwidth != a.hdr->skinwidth;
+    a.stonewidth = r_affinetridesc.skinwidth;
     a.skin       = (const byte *)r_affinetridesc.pskin;
     a.colormap   = e->colormap;
     a.motion_id  = e->motion_id;
