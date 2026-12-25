@@ -138,6 +138,11 @@ void HL_CloseGuest(void);
 qboolean HL_GuestLayout(void);
 qboolean HL_MeetGuest(void);
 qboolean HL_GuestBusy(void);	/* it is being run, or was stopped in it */
+/* A think of the library's that was left in the middle, being long */
+qboolean HL_GuestParked(void);
+void HL_GuestGoOn(void);	/* some more of it */
+void HL_GuestForget(void);
+void HL_KeepPaths(const char *name, const byte *data, int size);
 hl_ref_t HL_GuestAlloc(uint32_t size);
 void HL_GuestState(state_t *st, const hl_ref_t *models, const uint32_t *sizes, int count);
 int HL_GuestSum(void);		/* which library it is */
@@ -241,6 +246,7 @@ void HL_ChangeAngle(hl_edict_t *e, int axis, float ideal, float speed);
 qboolean HL_OpenForLoad(const char *map);
 void HL_LevelsState(state_t *st);
 void HL_ClientMoreState(state_t *st, qboolean older);
+void HL_ParkState(state_t *st);
 void HL_ForgetLevels(void);
 qboolean HL_LastSave(char *name, size_t size);
 qboolean HL_ChangeLevel(const char *map, const char *spot, qboolean landmark);

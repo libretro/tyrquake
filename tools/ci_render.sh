@@ -252,6 +252,7 @@ ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_m
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 
 W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
+W50=$(i=0; while [ $i -lt 50 ]; do printf 'wait\\n'; i=$((i+1)); done)
 # A box of shells, whose texture has a white strip that no face shows on
 # the other side of where they end: with the filter on, none of it is seen.
 box() {             # <name> <environment> <arguments...>
@@ -569,6 +570,54 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
     hl_ok $? "a saved game in a new core"
     KEEP_SAVE=""
 fi
+# The ways through a level that came without them, which the library makes in
+# one think of 8 million steps: over many frames, with nothing to be saved
+# until then; kept for the next time; gone on with from a state that was taken
+# in the middle, and that over another level; and all of it the same.
+WAYS=$(python3 -c "
+a, c, n, x, m = 1103515245, 12345, 8000000, 1, 1 << 32
+while n:
+    if n & 1: x = (a * x + c) % m
+    a, c, n = a * a % m, c * (a + 1) % m, n >> 1
+print('%08x' % x)")
+WAYS_MADE="developer 1\nmap hltest1\n${W50}test_paths\n"
+ways_kept() {       # the file's last word is what they come to
+    [ "$(tail -c 4 "${OUT}/save/valve/maps/graphs/hltest1.paths" | od -An -tx4 | tr -d ' ')" = "${WAYS}" ]
+}
+if [ -n "${CORE_NOSOCK:-}" ]; then
+    hl_run "${CORE_NOSOCK}" open.iso ways "${WAYS_MADE}${W10}save t4\n${W50}test_paths\n" --frames 160 \
+        && grep -q "TEST paths made ${WAYS} " "${OUT}/log" \
+        && grep -q "Can't save now" "${OUT}/log" \
+        && grep -q "TEST paths kept 8 ${WAYS}" "${OUT}/log" && ways_kept
+    hl_ok $? "a level's paths, made over many frames"
+fi
+hl_run "${CORE}" open.iso ways "${WAYS_MADE}" --frames 66 --save-state "65:${OUT}/play/ways.st" \
+    && [ ! -e "${OUT}/save/valve/maps/graphs/hltest1.paths" ]
+hl_ok $? "a state in the middle of a level's paths"
+for map in hltest1 hltest2 hltest3; do
+    hl_run "${CORE}" open.iso ways "map ${map}\n" --frames 100 \
+        --load-state "30:${OUT}/play/ways.st" \
+        && grep -q "state loaded: yes" "${OUT}/log" && ways_kept
+    hl_ok $? "the paths gone on with over ${map}"
+done
+# A level asks for a saved game, and the end of the story leads to the menu
+hl_run "${CORE}" open.iso auto "map hltest1\n${W10}test_autosave\n" --frames 40 \
+    && [ -s "${OUT}/save/valve/autosave.sav" ]
+hl_ok $? "a level's own saved game"
+hl_run "${CORE}" open.iso end0 "map hltest1\n${W10}test_end\n" --frames 80 --dump 79 \
+    && hl_run "${CORE}" open.iso end1 "map hltest1\n${W10}disconnect\nmenu_main\n" --frames 80 --dump 79 \
+    && hl_run "${CORE}" open.iso end2 "map hltest1\n${W10}disconnect\n" --frames 80 --dump 79 \
+    && cmp "${OUT}/play/end0_00079.ppm" "${OUT}/play/end1_00079.ppm" >> "${OUT}/log" 2>&1 \
+    && ! cmp -s "${OUT}/play/end0_00079.ppm" "${OUT}/play/end2_00079.ppm"
+hl_ok $? "its end leads to the menu"
+# Lights at the very eye, whose corners rounding puts beside the picture
+status=0
+for yaw in 0 20 160 250 340; do
+    hl_run "${CORE}" open.iso glow \
+        "map hltest2\n${W10}${W10}${W10}noclip\nsetpos 1280 2496 -216 0 ${yaw} 0\n${W10}test_glow\n" \
+        --frames 90 || status=1
+done
+hl_ok ${status} "lights at the eye"
 # A level whose colours are none of Quake's has a palette of its own where
 # there is one for the picture: it is as on the GPU, which has them all.  And
 # a variable of ours is heard while the game's library is asked for the rest.
@@ -998,7 +1047,6 @@ state_ok() {
         fail=1
     fi
 }
-W50=$(i=0; while [ $i -lt 50 ]; do printf 'wait\\n'; i=$((i+1)); done)
 FIGHT="r_persistgibs 1\nskill 3\nmap e1m3\ngod\nimpulse 9\n${W50}impulse 7\n+attack\n+left\n"
 LEVELS="map e1m1\n${W50}changelevel e1m2\n${W50}save st1\n${W50}map e1m3\n${W50}load st1\n${W50}playdemo demo2\n${W50}menu_options\n${W50}disconnect\n${W50}"
 for what in fight levels vulkan opengl; do

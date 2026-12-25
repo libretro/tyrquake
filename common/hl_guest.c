@@ -341,7 +341,8 @@ enum { W_ZERO, W_ONE, W_MINUS, W_HEAPALLOC, W_HEAPFREE, W_HEAPREALLOC, W_HEAPSIZ
        W_ENV, W_VERSION, W_VERSIONEX, W_STARTUP, W_CPINFO, W_ACP, W_STRINGTYPEW,
        W_STRINGTYPEA, W_LCMAPA, W_LCMAPW, W_TOWIDE, W_TOBYTES, W_FILENAME,
        W_FILENAMEW, W_MODULE, W_MODULEEX, W_SAME, W_INC, W_DEC, W_XCHG, W_CMPXCHG,
-       W_EXIT, W_TIME, W_WRITE, W_GETERR, W_SETERR, W_ZEROLIST, W_UNWIND, W_PROC };
+       W_EXIT, W_TIME, W_WRITE, W_GETERR, W_SETERR, W_ZEROLIST, W_UNWIND, W_PROC,
+       W_FILETYPE, W_CREATE, W_CLOSE, W_SEEK };
 
 static const g_windows_t g_windows[] = {
     { "HeapAlloc", 3, W_HEAPALLOC }, { "HeapFree", 3, W_HEAPFREE },
@@ -408,11 +409,11 @@ static const g_windows_t g_windows[] = {
     { "GetSystemTime", 1, W_ZERO }, { "GetTimeZoneInformation", 1, W_ZERO },
     { "QueryPerformanceCounter", 1, W_ZERO }, { "QueryPerformanceFrequency", 1, W_ZERO },
     { "SetHandleCount", 1, W_SAME }, { "GetStdHandle", 1, W_ZERO },
-    { "GetFileType", 1, W_ZERO }, { "SetStdHandle", 2, W_ONE },
-    { "CloseHandle", 1, W_ONE }, { "WriteFile", 5, W_WRITE }, { "ReadFile", 5, W_ZERO },
-    { "SetFilePointer", 4, W_MINUS }, { "SetFilePointerEx", 5, W_ZERO },
+    { "GetFileType", 1, W_FILETYPE }, { "SetStdHandle", 2, W_ONE },
+    { "CloseHandle", 1, W_CLOSE }, { "WriteFile", 5, W_WRITE }, { "ReadFile", 5, W_ZERO },
+    { "SetFilePointer", 4, W_SEEK }, { "SetFilePointerEx", 5, W_ZERO },
     { "FlushFileBuffers", 1, W_ONE }, { "SetEndOfFile", 1, W_ZERO },
-    { "CreateFileA", 7, W_MINUS }, { "CreateFileW", 7, W_MINUS },
+    { "CreateFileA", 7, W_CREATE }, { "CreateFileW", 7, W_MINUS },
     { "GetConsoleMode", 2, W_ZERO }, { "GetConsoleCP", 0, W_ZERO },
     { "GetConsoleOutputCP", 0, W_ZERO }, { "WriteConsoleW", 5, W_ZERO },
     { "ReadConsoleW", 5, W_ZERO },
@@ -457,6 +458,61 @@ G_CharType(uint32_t c)
     if (t & 3) t |= 0x100;
     if (c > 32 && c < 127 && !(t & 7)) t |= 0x10;
     return t;
+}
+
+/* The two files it writes, one at a time: a level's paths, which are kept
+ * (HL_KeepPaths), and a report on them, which nobody reads. */
+enum { G_REPORT = 0x1000, G_PATHS };
+#define G_ISFILE(h) ((h) == G_REPORT || (h) == G_PATHS)
+static byte *g_paths;
+static uint32_t g_pathsize;
+static char g_pathname[MAX_QPATH];
+
+static void
+G_DropFile(void)
+{
+    free(g_paths);
+    g_paths = NULL;
+    g_pathsize = 0;
+    g_pathname[0] = 0;
+}
+
+static uint32_t
+G_CreateFile(const char *name)
+{
+    if (!strcasecmp(COM_FileExtension(name), "nrp"))
+	return G_REPORT;
+    if (strcasecmp(COM_FileExtension(name), "nod"))
+	return 0xffffffffu;
+    G_DropFile();
+    strlcpy(g_pathname, name, sizeof(g_pathname));
+    return G_PATHS;
+}
+
+static void
+G_WriteFile(uint32_t file, const void *data, uint32_t size)
+{
+    byte *grown;
+
+    if (file != G_PATHS || !data || !g_pathname[0] || !size || size > (16u << 20) - g_pathsize)
+	return;
+    if (!(grown = (byte *)realloc(g_paths, g_pathsize + size))) {
+	G_DropFile();
+	return;
+    }
+    g_paths = grown;
+    memcpy(g_paths + g_pathsize, data, size);
+    g_pathsize += size;
+}
+
+static void
+G_CloseFile(uint32_t file)
+{
+    if (file != G_PATHS)
+	return;
+    if (g_pathsize)
+	HL_KeepPaths(g_pathname, g_paths, (int)g_pathsize);
+    G_DropFile();
 }
 
 static uint32_t
@@ -573,7 +629,11 @@ HL_WindowsCall(uint32_t n)
 	x86.fault = X86_BREAK;
 	break;
     case W_TIME: v = (uint32_t)(hls.time * 1000); break;
-    case W_WRITE: P32(A(3), A(2)); v = 1; break;
+    case W_WRITE: G_WriteFile(A(0), HL_At(A(1), A(2)), A(2)); P32(A(3), A(2)); v = 1; break;
+    case W_FILETYPE: v = G_ISFILE(A(0)); break;	/* (on a disk) */
+    case W_CREATE: v = (A(1) & 0x40000000) ? G_CreateFile(HL_StringAt(A(0))) : 0xffffffffu; break;
+    case W_CLOSE: G_CloseFile(A(0)); v = 1; break;
+    case W_SEEK: v = G_ISFILE(A(0)) ? 0 : 0xffffffffu; break;
     case W_GETERR: v = g_error; break;
     case W_SETERR: g_error = A(0); break;
     case W_ZEROLIST: P32(A(0), 0); P32(A(0) + 4, 0); break;
@@ -633,18 +693,9 @@ X86_Stop(uint32_t n)
     x86.fault = X86_BAD_CODE;
 }
 
-static uint32_t
-X86_Enter(uint32_t address, int count, const uint32_t *args)
+static void
+G_CheckFault(void)
 {
-    uint32_t v;
-
-    if (!g_depth) {
-	X86_Reset(G_STACKEND);
-	x86.left = 0x20000000;
-    }
-    g_depth++;
-    v = X86_Call(address, count, args);
-    g_depth--;
     if (!g_depth && x86.fault) {
 	static const char *const why[] = {
 	    "", "an address of nothing", "an instruction not known here",
@@ -653,7 +704,74 @@ X86_Enter(uint32_t address, int count, const uint32_t *args)
 	Host_Error("Half-Life's game stopped at %05x: %s (%08x)",
 		   (unsigned)(x86.fault_eip - g_image), why[x86.fault], (unsigned)x86.fault_at);
     }
+}
+
+static uint32_t
+X86_Enter(uint32_t address, int count, const uint32_t *args)
+{
+    uint32_t v;
+
+    if (!g_depth)		/* (what is parked keeps its stack) */
+	X86_Reset(x86_parked ? (x86_park.r[4] - 1024) & ~255u : G_STACKEND);
+    g_depth++;
+    v = X86_Call(address, count, args);
+    g_depth--;
+    G_CheckFault();
     return v;
+}
+
+/*
+================
+A think that takes long
+
+There is one: where a level comes without its monsters' paths the game makes
+them, in a single call that can take minutes.  It is made a slice in each
+frame, and nothing else of the level happens till it is through.
+================
+*/
+#define G_FIRSTSLICE 1000000	/* the most a think takes else is 700000 */
+#define G_SLICE      400000	/* jumps, a few milliseconds */
+#define G_MOSTSLICES 50000
+static int g_slices;
+
+qboolean
+HL_GuestParked(void)
+{
+    return x86_parked;
+}
+
+void
+HL_GuestForget(void)
+{
+    x86_parked = false;
+    g_slices = 0;
+}
+
+void
+HL_GuestGoOn(void)
+{
+    g_depth++;
+    X86_GoOn(G_SLICE);
+    g_depth--;
+    if (!x86_parked)
+	g_slices = 0;
+    else if (++g_slices > G_MOSTSLICES) {
+	HL_GuestForget();
+	x86.fault = X86_STUCK;
+	x86.fault_eip = x86.eip;
+    }
+    G_CheckFault();
+}
+
+void
+HL_ParkState(state_t *st)
+{
+    State_Word(st, &x86_parked);
+    State_Word(st, &g_slices);
+    if (x86_parked)
+	State_Words(st, &x86_park, (int)(sizeof(x86_park) / 4));
+    if (st->loading && (st->failed || x86_park.r[4] < G_STACK || x86_park.r[4] > G_STACKEND))
+	HL_GuestForget();
 }
 
 static void
@@ -934,7 +1052,11 @@ Game_think(hl_edict_t *e)
     uint32_t a[1];
 
     a[0] = HL_Ref(e);
+    if (!g_depth && !x86_parked)
+	x86_slice = G_FIRSTSLICE;
     X86_Enter(game_at[2], 1, a);
+    if (!g_depth)
+	x86_slice = 0;
 }
 
 static void
@@ -1503,6 +1625,9 @@ HL_CloseGuest(void)
     g_first = NULL;
     x86_size = 0;
     g_depth = 0;
+    x86_slice = 0;
+    HL_GuestForget();
+    G_DropFile();
     memset(&x86, 0, sizeof(x86));
 }
 

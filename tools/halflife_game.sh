@@ -12,6 +12,6 @@ flags="-std=gnu99 -DINLINE=inline -ffreestanding -fno-builtin-memcpy -fno-stack-
 "$CC32" $flags -O2 -march=pentium4 -mfpmath=sse -DKERNEL=KernelNew -c "$src/tools/halflife_kernel.c" -o "$tmp/2.o"
 "$CC32" $flags -Os -march=i386 -mfpmath=387 -ffloat-store -DKERNEL=KernelSmall -c "$src/tools/halflife_kernel.c" -o "$tmp/3.o"
 "$CC32" $flags ${HOLE:+-DHOLE=$HOLE} -O2 -march=pentium2 -w -I"$src/common" -I"$src/libretro-common/include" -c "$src/tools/halflife_game.c" -o "$tmp/4.o"
-"$CC32" -shared -nostdlib -Wl,--entry=_DllMain@12 -Wl,--kill-at -s "$tmp"/?.o -lgcc -o "$1"
+"$CC32" -shared -nostdlib -Wl,--entry=_DllMain@12 -Wl,--kill-at -s "$tmp"/?.o -lgcc -lkernel32 -o "$1"
 "${CC:-cc}" -O1 -ffp-contract=off -DKERNEL_MAIN "$src/tools/halflife_kernel.c" -o "$tmp/kernel" -lm
 "$tmp/kernel"

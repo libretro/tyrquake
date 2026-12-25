@@ -280,6 +280,12 @@ Where an operand is
 static uint32_t cur;		/* what is read next (eip) */
 static uint32_t segment;
 
+/* See X86_GoOn */
+int32_t x86_slice;
+qboolean x86_parked;
+x86_t x86_park;
+static int x86_level;		/* calls that are in one another */
+
 static INLINE uint32_t F8(void) { return R8(cur++); }
 static INLINE uint32_t F16(void) { const uint32_t v = R16(cur); cur += 2; return v; }
 static INLINE uint32_t F32(void) { const uint32_t v = R32(cur); cur += 4; return v; }
@@ -1108,8 +1114,7 @@ TwoBytes(uint32_t pre, qboolean half)
 	const uint32_t to = F32();
 	if (Cond(op & 15)) {
 	    cur += to;
-	    if (--x86.left <= 0)
-		X86_Fault(X86_STUCK, cur);
+	    x86.left--;		/* (looked at by who called) */
 	}
 	return;
     }
@@ -1403,6 +1408,7 @@ X86_Run(void)
     int reg, rm;
 
     cur = x86.eip;
+more:
     for (;;) {
 	x86.eip = cur;
 	op = F8();
@@ -1643,6 +1649,18 @@ X86_Run(void)
 bad:
     X86_Fault(X86_BAD_CODE, x86.eip);
 stuck:
+    if (!x86.fault && x86_slice) {
+	/* Its time for now is up.  What the engine was called for in the
+	 * middle of it is seen through first. */
+	if (x86_level > 1) {
+	    x86.left = 1000;
+	    goto more;
+	}
+	x86.eip = cur;
+	x86_parked = true;
+	x86_park = x86;
+	return;
+    }
     if (!x86.fault)
 	X86_Fault(X86_STUCK, x86.eip);
 done:
@@ -1657,6 +1675,20 @@ done:
 
 static uint32_t stack_end;
 
+/* It goes on where it was parked.  Parked again, or through. */
+void
+X86_GoOn(int32_t slice)
+{
+    x86 = x86_park;
+    x86_parked = false;
+    x86_level = 1;
+    x86_slice = x86.left = slice;
+    segment = 0;
+    X86_Run();
+    x86_slice = 0;
+    x86_level = 0;
+}
+
 uint32_t
 X86_Call(uint32_t address, int count, const uint32_t *args)
 {
@@ -1668,7 +1700,7 @@ X86_Call(uint32_t address, int count, const uint32_t *args)
 	return 0;
     /* Each time the engine calls it anew, not when it is called back */
     if (ESP == stack_end)
-	x86.left = X86_JUMPS;
+	x86.left = x86_slice ? x86_slice : X86_JUMPS;
     memcpy(keep, x86.r, sizeof(keep));
     ESP &= ~15u;
     ESP -= (uint32_t)((4 - (count & 3)) & 3) * 4;
@@ -1681,7 +1713,9 @@ X86_Call(uint32_t address, int count, const uint32_t *args)
     }
     x86.eip = address;
     segment = 0;
+    x86_level++;
     X86_Run();
+    x86_level--;
     /* (all but the answer is as it was, whatever became of the call) */
     x86.eip = eip;
     segment = seg;
@@ -1709,6 +1743,7 @@ void
 X86_Reset(uint32_t stack)
 {
     memset(&x86, 0, sizeof(x86));
+    x86_level = 0;
     ESP = stack_end = stack;
     x86.fpcw = 0x27f;
     x86.mxcsr = 0x1f80;

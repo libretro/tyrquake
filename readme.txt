@@ -69,6 +69,10 @@ A level's own file (valve/maps/name.bsp) can be loaded too. A level of a mod
 that has no library is played with Quake's rules, as far as the two games
 agree. Not in the builds for consoles with little memory.
 
+Most levels made by fans come without the paths their monsters walk by. They
+are made the first time such a level is played, which takes from a second to
+some minutes with a note on the screen, and kept in the save directory.
+
 
 Hexen II
 --------

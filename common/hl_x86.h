@@ -82,6 +82,15 @@ uint32_t X86_Call(uint32_t address, int count, const uint32_t *args);
 float X86_Float(void);
 void X86_Reset(uint32_t stack);
 
+/* A call that may take long is made with x86_slice set to how many jumps it
+ * may make at once: if those do not do, it is left in the middle, with
+ * x86_parked set and all it needs in x86_park and on its stack, and
+ * X86_GoOn has it make some more. */
+extern int32_t x86_slice;
+extern qboolean x86_parked;
+extern x86_t x86_park;
+void X86_GoOn(int32_t slice);
+
 /* The one who is called for an address below X86_OUT.  Arguments are from
  * esp + 4.  Returns how many bytes of them the function takes with it
  * (__stdcall); the answer goes to x86.r[0], or on the floating point stack

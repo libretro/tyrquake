@@ -76,6 +76,7 @@ enum {
     HW_PIPE_PICTURE,     /* flat fs, no depth: over all that is there */
     HW_PIPE_OVER,        /* as SHADOW, back faces culled: a model */
     HW_PIPE_ADD,         /* as SHADOW, added to what is there */
+    HW_PIPE_2D_ADD,      /* as 2D, added to what is there */
     HW_PIPE_COUNT
 };
 

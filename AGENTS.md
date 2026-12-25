@@ -196,6 +196,13 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **A library that goes wrong ends the game, not the core:** an unknown
   instruction, an address outside, or more jumps in one call than
   `X86_JUMPS`. A bad file is a console message.
+- **A think may take longer than a frame.** One that does is left where it is
+  (`x86_park`) and gone on with a slice at a time by `HL_GuestGoOn`, with no
+  time going by for the level: a level without a `.nod` has the library make
+  the ways through it. Nothing else of the library's runs by itself until
+  then, and nothing is saved, but a save state has it as it stands
+  (`HL_ParkState`). What it makes is kept as `maps/graphs/<level>.paths` in
+  the save directory, under the sum of the level's file.
 - **A disc is a directory.** `common/disc.c` stands between the frontend's
   files and the core: `disc:/valve/...` is the image, its setup program's
   streams included (Wise's deflate, or LHA's for Quake's CD: `common/lha.c`). A large one is indexed at load and read from the
@@ -227,7 +234,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   `r_hl_light 0` lights it as Quake is, which is how the suite lays the same
   level of both beside each other.
 - **What is added is added.** Glows and beams go through `HW_PIPE_ADD`, or
-  `SPRITE_ADD` in software; laid over by their alpha they are dull lines.
+  `SPRITE_ADD` in software, and what is shown over the view through
+  `HW_PIPE_2D_ADD`; laid over by their alpha they are dull lines.
 - **Nothing that is seen asks the mixer.** Run-ahead's second core has no
   sound: a mouth moves by the time since the word began (`HL_Mouth`).
 - **What the library does not say is in the state by hand.** Its memory is

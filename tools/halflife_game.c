@@ -105,6 +105,7 @@ static void Init(void)
 static int frames, settled = -1;	/* those of the level before there is a player */
 static int ruled, moves, crated;
 static hl_edict_t *turner, *crate, *speaker;
+static int making;
 static int beam;
 
 static hl_edict_t *Thing(const float *at, int solid, int movetype, const float *mins,
@@ -236,6 +237,44 @@ static int Later(hl_edict_t *clock)
     return wrong;
 }
 
+/* "test_paths": the ways through the level, as a game library has them from
+ * a file, or makes them in one think if there is none: too long a work for a
+ * frame, and it is asked for things of the engine's all the while */
+#define PATH_STEPS 8000000
+#define PATH_FILE  "maps/graphs/hltest1.nod"
+
+static void Paths(hl_edict_t *clock)
+{
+    unsigned x = 1;
+    DWORD done;
+    int i, size = 0, inside = 0;
+    const unsigned *kept = (const unsigned *)eng.load_file(PATH_FILE, &size);
+    HANDLE f;
+
+    if (kept) {
+	eng.alert_message(1, "TEST paths kept %d %08x\n", size, kept[1]);
+	eng.free_file((void *)kept);
+	return;
+    }
+    if (!clock) {
+	making = 1;
+	return;
+    }
+    making = 0;
+    for (i = 0; i < PATH_STEPS; i++) {
+	x = x * 1103515245u + 12345u;
+	__asm__ volatile("" : "+r"(x));
+	if (!(i % 100000))
+	    inside += eng.point_contents(E1(eng.ent_of_index_all(1))->origin);
+    }
+    eng.alert_message(1, "TEST paths made %08x %d\n", x, inside);
+    f = CreateFileA("valve/" PATH_FILE, 0x40000000, 0, 0, 2, 0x80, 0);
+    i = 16;
+    WriteFile(f, &i, 4, &done, 0);
+    WriteFile(f, &x, 4, &done, 0);
+    CloseHandle(f);
+}
+
 static int Spawn(hl_edict_t *e)
 {
     const char *name = (const char *)globals->string_base + E1(e)->classname;
@@ -263,6 +302,9 @@ static int Spawn(hl_edict_t *e)
     }
     if (o->kind == WORLD) {
 	beam = eng.precache_model("sprites/beam.spr");
+	/* (one there is not, as theirs do, and in one level only) */
+	if (Same((const char *)globals->string_base + globals->mapname, "hltest2"))
+	    eng.precache_model("models/none.mdl");
 	speaker = 0;
     }
     if (o->kind == GLASS) {
@@ -288,6 +330,8 @@ static void Think(hl_edict_t *e)
     if (!o || o->kind != CLOCK)
 	return;
     o->thoughts++;
+    if (making)
+	Paths(e);
     if (o->thoughts <= 3 || !(o->thoughts % 5))
 	eng.alert_message(1, "TEST thought %d on %s\n", o->thoughts,
 			  (const char *)globals->string_base + globals->mapname);
@@ -513,6 +557,25 @@ static void Laser(hl_edict_t *e)
     E2(b)->scale = 60;
     E2(b)->frame = 3;
 }
+/* "test_glow": lights all around his very eye, too near to be seen: their
+ * corners come out beside the picture, as a number has only so many places */
+static void Glow(hl_edict_t *e)
+{
+    static const float none[3];
+    int i, j;
+    for (j = 0; j < 125; j++) {
+	const int step[3] = { j % 5 - 2, j / 5 % 5 - 2, j / 25 - 2 };
+	hl_edict_t *b;
+	float at[3];
+	for (i = 0; i < 3; i++)
+	    at[i] = E1(e)->origin[i] + E2(e)->view_ofs[i] + 0.03125f + 0.008f * step[i];
+	b = Thing(at, 0, 0, none, none);
+	eng.set_model(b, "sprites/beam.spr");
+	E2(b)->rendermode = HL_RENDER_ADD;
+	E2(b)->renderamt = 255;
+	E2(b)->scale = 1;
+    }
+}
 static void Command(hl_edict_t *e)
 {
     static const int weapon[] = { 2, 90, 255, 255, 1, 1, 2, 0 }, current[] = { 1, 2, 30 };
@@ -531,6 +594,22 @@ static void Command(hl_edict_t *e)
     }
     if (Same(eng.cmd_argv(0), "test_laser")) {
 	Laser(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_glow")) {
+	Glow(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_paths")) {
+	Paths(0);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_autosave")) {
+	eng.server_command("autosave\n");
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_end")) {
+	eng.end_section("oem_end_credits");
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_say")) {

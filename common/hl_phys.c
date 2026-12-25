@@ -69,6 +69,8 @@ HL_RunThinkAt(hl_edict_t *e, double now, float frametime)
 	EV2(e)->nextthink = 0;
 	hl_globals.time = t;
 	hl_game.think(e);
+	if (HL_GuestParked())
+	    return false;
     }
     if (EV2(e)->flags & HL_FL_KILLME)
 	HL_FreeEdict(e);
@@ -791,6 +793,8 @@ HL_Physics(void)
 	    HL_RunThink(e);
 	    break;
 	}
+	if (HL_GuestParked())
+	    return;		/* (the others wait for it) */
 	if (!e->isfree && (EV2(e)->flags & HL_FL_KILLME))
 	    HL_FreeEdict(e);
     }

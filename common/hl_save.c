@@ -797,7 +797,7 @@ HL_SaveGame(const char *name)
 
     if (!hls.active)
 	return false;
-    if (EV2(HL_PLAYER)->health <= 0 || cl.intermission) {
+    if (EV2(HL_PLAYER)->health <= 0 || cl.intermission || HL_GuestParked()) {
 	Con_Printf("Can't save now\n");
 	return true;
     }

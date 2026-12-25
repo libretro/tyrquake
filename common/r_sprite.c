@@ -185,6 +185,19 @@ static void R_DrawSpriteFace(void)
       }
    }
 
+   /* One laid over the picture is not seen nearer than anything else is by
+    * the renderers of a GPU: a glow the eye is in would fill the view */
+   if (r_spritelook.mode != SPRITE_SOLID)
+   {
+      clipplane_t ahead;
+
+      VectorCopy(vpn, ahead.plane.normal);
+      ahead.plane.dist = DotProduct(r_origin, vpn) + HW_NEAR;
+      nump = R_ClipSpriteFace(nump, &ahead);
+      if (nump < 3)
+         return;
+   }
+
    /* transform vertices into viewspace and project */
    pv = &clip_verts[clip_current][0][0];
    r_spritedesc.nearzi = -999999;
@@ -209,6 +222,10 @@ static void R_DrawSpriteFace(void)
 
       scale = yscale * pout->zi;
       pout->v = (ycenter - scale * transformed[1]);
+
+      /* (close to the eye, what was clipped still comes out beside it) */
+      pout->u = qmax(r_refdef.fvrectx_adj, qmin(pout->u, r_refdef.fvrectright_adj));
+      pout->v = qmax(r_refdef.fvrecty_adj, qmin(pout->v, r_refdef.fvrectbottom_adj));
 
       pv += sizeof(vec5_t) / sizeof(*pv);
    }

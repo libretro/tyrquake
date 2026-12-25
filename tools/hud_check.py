@@ -87,6 +87,15 @@ for what, (x, y, bw, bh, colour, part) in want.items():
         most = max(d[c] for c in range(3) if not colour[c]) if 0 in colour else 0
         if least <= most:
             bad.append("%s: %s" % (what, d))
+# The lamp is lit twice, its charge over its body, and its beam once
+def light(what):
+    x, y, bw, bh = want[what][:4]
+    area = lit(x, y, bw, bh)
+    return sum(b[(v * W + u) * 3 + 1] - a[(v * W + u) * 3 + 1] for u, v in area) / len(area)
+
+
+if light("lamp") < 1.3 * light("its beam"):
+    bad.append("the lamp's light: %.0f, its beam's %.0f" % (light("lamp"), light("its beam")))
 stray = [p for p in changed if p not in seen]
 if len(stray) > 40:
     bad.append("%d pixels elsewhere, at %s" % (len(stray), sorted(stray)[:3]))

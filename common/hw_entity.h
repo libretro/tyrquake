@@ -33,6 +33,9 @@ typedef struct hw_alias_s {
     const float        *shadow_dir;
 } hw_alias_t;
 
+/* Nothing is seen that is nearer to the eye */
+#define HW_NEAR 1.0f
+
 void hw_render_alias(const hw_alias_t *a);
 /* four corners in order: x, y, z, s, t (in texels) */
 struct studiomesh_s;

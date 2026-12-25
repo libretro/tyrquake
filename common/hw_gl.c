@@ -910,7 +910,8 @@ static void gl_set_pipe(int pipe)
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
                      || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D
-                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD);
+                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD
+                     || pipe == HW_PIPE_2D_ADD);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -950,7 +951,8 @@ static void gl_set_pipe(int pipe)
                        (vcolor || p->blend) ? GL_MODULATE : GL_REPLACE);
         }
         gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW
-                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD ? 0.004f : 0.25f);
+                     || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD
+                     || pipe == HW_PIPE_2D_ADD ? 0.004f : 0.25f);
     }
 }
 

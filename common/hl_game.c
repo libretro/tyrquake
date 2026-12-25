@@ -75,6 +75,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* forward declarations */
 int64_t rfread(void* buffer,
    size_t elem_size, size_t elem_count, RFILE* stream);
+int64_t rfwrite(void const *buffer, size_t elem_size, size_t elem_count, RFILE *stream);
 int rfclose(RFILE* stream);
 int64_t rfseek(RFILE* stream, int64_t offset, int origin);
 int64_t rftell(RFILE* stream);
@@ -384,6 +385,100 @@ FILES
 
 ===============================================================================
 */
+static byte *HL_KeptPaths(const char *name, int *length);
+
+/* The paths of a level that came without them, as the library made them, are
+ * kept beside the saved games: behind a mark and what the level's file comes
+ * to, for they are of no use to another. */
+#define HL_PATHSMARK 0x31544150	/* "PAT1" */
+
+static qboolean
+HL_PathsFile(const char *name, char *path, size_t size)
+{
+    char stem[MAX_QPATH];
+    int i;
+
+    strlcpy(stem, name, sizeof(stem));
+    for (i = 0; stem[i]; i++)
+	if (stem[i] == '\\')
+	    stem[i] = '/';
+    if (strcasecmp(COM_FileExtension(stem), "nod"))
+	return false;
+    COM_StripExtension(stem);
+    return COM_JoinPath(path, size, com_savedir, '/',
+			va("maps/graphs/%s.paths", path_basename(stem))) >= 0;
+}
+
+static uint32_t
+HL_LevelSum(const char *paths)
+{
+    char stem[MAX_QPATH];
+    uint32_t sum = 2166136261u;
+    byte *level;
+    int size, i;
+
+    strlcpy(stem, path_basename(paths), sizeof(stem));
+    COM_StripExtension(stem);
+    level = HL_LoadFile(va("maps/%s.bsp", stem), &size);
+    for (i = 0; level && i < size; i++)
+	sum = (sum ^ level[i]) * 16777619u;
+    free(level);
+    return sum;
+}
+
+void
+HL_KeepPaths(const char *name, const byte *data, int size)
+{
+    static char path[MAX_OSPATH], dir[MAX_OSPATH];
+    uint32_t head[2];
+    RFILE *f;
+
+    if (!HL_PathsFile(name, path, sizeof(path)))
+	return;
+    fill_pathname_parent_dir(dir, path, sizeof(dir));
+    if (!path_is_directory(dir) && !path_mkdir(dir))
+	return;
+    head[0] = HL_PATHSMARK;
+    head[1] = HL_LevelSum(path);
+    if (!(f = rfopen(path, "wb")))
+	return;
+    rfwrite(head, 1, sizeof(head), f);
+    rfwrite(data, 1, (size_t)size, f);
+    rfclose(f);
+}
+
+static byte *
+HL_KeptPaths(const char *name, int *length)
+{
+    static char path[MAX_OSPATH];
+    uint32_t head[2];
+    byte *data = NULL;
+    int64_t size;
+    RFILE *f;
+
+    if (!HL_PathsFile(name, path, sizeof(path)) || !path_is_valid(path)
+	|| !(f = rfopen(path, "rb")))
+	return NULL;
+    rfseek(f, 0, SEEK_END);
+    size = rftell(f) - (int64_t)sizeof(head);
+    rfseek(f, 0, SEEK_SET);
+    if (size > 0 && size < (16 << 20)
+	&& rfread(head, 1, sizeof(head), f) == (int64_t)sizeof(head)
+	&& head[0] == HL_PATHSMARK && head[1] == HL_LevelSum(path)
+	&& (data = (byte *)malloc((size_t)size + 1))) {
+	if (rfread(data, 1, (size_t)size, f) == size) {
+	    data[size] = 0;
+	    if (length)
+		*length = (int)size;
+	} else {
+	    free(data);
+	    data = NULL;
+	}
+    }
+    rfclose(f);
+    return data;
+}
+
 byte *
 HL_LoadFile(const char *name, int *length)
 {
@@ -401,7 +496,7 @@ HL_LoadFile(const char *name, int *length)
     if (length)
 	*length = 0;
     if (!f)
-	return NULL;
+	return HL_KeptPaths(path, length);
     data = (byte *)malloc((size_t)len + 1);
     if (data && rfread(data, 1, (size_t)len, f) == len) {
 	data[len] = 0;
@@ -458,8 +553,11 @@ HL_FileSize(const char *name)
     RFILE *f;
     int len = COM_FOpenFile(name, &f);
 
-    if (!f)
-	return -1;
+    if (!f) {
+	byte *kept = HL_KeptPaths(name, &len);
+	free(kept);
+	return kept ? len : -1;
+    }
     rfclose(f);
     return len;
 }
@@ -1700,6 +1798,12 @@ HL_EngineCommand(const char *name)
 	if (v->health > 0)
 	    hl_game.client_kill(HL_PLAYER);
 	return true;
+    } else if (!strcasecmp(name, "autosave")) {
+	/* (a level asks for one at its places for it; the last is what comes
+	 * back once the player is dead) */
+	if (v->health > 0 && !cl.intermission)
+	    (void)HL_SaveGame("autosave");
+	return true;
     } else if (!strcasecmp(name, "pause")) {
 	cl.paused = !cl.paused;
 	return true;
@@ -1744,6 +1848,8 @@ HL_ConsoleCommand(void)
 	return false;
     if (Cvar_FindVar(Cmd_Argv(0)))
 	return false;		/* (one of ours) */
+    if (HL_GuestParked())
+	return true;
     if (HL_EngineCommand(Cmd_Argv(0)))
 	return true;
     hl_command_ent = HL_PLAYER;
@@ -1838,7 +1944,7 @@ static void HL_QueryCvar2(const hl_edict_t *e, const char *n, int i) { (void)e; 
 static int HL_CheckParm(char *p, hl_ref_t *n) { (void)p; if (n) *n = 0; return 0; }
 static int HL_NumEntities(void) { return hls.num_edicts; }
 static void HL_StaticDecal(const float *o, int d, int e, int m) { (void)m; HL_ClientDecal(o, d, e, true); }
-static void HL_EndSection(const char *n) { (void)n; Cbuf_AddText("disconnect\n"); }
+static void HL_EndSection(const char *n) { (void)n; Cbuf_AddText("disconnect\nmenu_main\n"); }
 
 static void
 HL_SetView(const hl_edict_t *client, const hl_edict_t *view)
@@ -2283,6 +2389,7 @@ HL_EndLevel(void)
     if (!hl_edicts || !hls.num_edicts)
 	return;
     hls.active = false;
+    HL_GuestForget();
     if (hl_game.deactivate)
 	hl_game.deactivate();
     for (i = 0; i < hls.num_edicts; i++) {
@@ -2535,9 +2642,8 @@ HL_NamesState(state_t *st)
 	fresh[i] = given[i] != hls.given[i] || strcmp(name, hls.models_name[i]);
 	if (st->loading && strcmp(name, hls.models_name[i])) {
 	    strlcpy(hls.models_name[i], name, sizeof(hls.models_name[i]));
+	    /* (one that is not there was not there in the level either) */
 	    hls.models[i] = name[0] ? Mod_ForName(name, false) : NULL;
-	    if (name[0] && !hls.models[i])
-		st->failed = true;
 	}
 	cl.model_precache[i] = hls.models[i];
 	if (given[i]) {
@@ -2634,6 +2740,15 @@ HL_Frame(void)
 	HL_ChangeLevel(map, spot, landmark);
 	return;
     }
+    if (HL_GuestParked()) {
+	/* (no time goes by for the level) */
+	SCR_CenterPrint("This level came without paths\nfor its monsters.\n\n"
+			"They are being made, this once.");
+	HL_GuestGoOn();
+	if (!HL_GuestParked())
+	    SCR_CenterPrint("");
+	return;
+    }
     if (hls.paused || key_dest != key_game)
 	return;
 
@@ -2651,6 +2766,8 @@ HL_Frame(void)
     hls.player_time = hls.time + host_frametime - cmd.msec * 0.001;
     if (cmd.msec)
 	HL_RunPlayer(&cmd);
+    if (HL_GuestParked())
+	return;
     hl_globals.frametime = hls.frametime;
     HL_Physics();
     hls.time += host_frametime;

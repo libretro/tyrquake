@@ -73,7 +73,8 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES },   /* MODEL_PHONG */
     { HW_FS_FLAT,  0,   0,    0,    0,   0 },   /* PICTURE */
     { HW_FS_FLAT,  1,   0,    1,    1,   0 },   /* OVER */
-    { HW_FS_FLAT,  1,   0,    2,    0,   0 }    /* ADD */
+    { HW_FS_FLAT,  1,   0,    2,    0,   0 },   /* ADD */
+    { HW_FS_FLAT,  0,   0,    2,    0,   0 }    /* 2D_ADD */
 };
 
 hw_view_t hw_view;
@@ -83,7 +84,6 @@ int       hw_can_grab, hw_level_filter;
 static unsigned hw_jitter_index;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
-#define HW_NEAR 1.0f
 #define HW_FAR  32768.0f
 
 #define LM_PAGE      1024
@@ -3377,8 +3377,9 @@ static qboolean hw_2d_begin(void)
     return true;
 }
 
-static void hw_quad(int tex, float x, float y, float w, float h,
-                    float s0, float t0, float s1, float t1, unsigned rgba)
+static void hw_quad_with(int tex, float x, float y, float w, float h,
+                         float s0, float t0, float s1, float t1, unsigned rgba,
+                         int pipe)
 {
     hw_vertex_t *out;
     unsigned *idx, base;
@@ -3403,9 +3404,15 @@ static void hw_quad(int tex, float x, float y, float w, float h,
     idx = &hw_frame.indices[hw_num_indices];
     idx[0] = base;     idx[1] = base + 1; idx[2] = base + 2;
     idx[3] = base;     idx[4] = base + 2; idx[5] = base + 3;
-    hw_add_draw(HW_PIPE_2D, HW_VB_STREAM, tex, hw_tex_white, hw_consts_2d,
+    hw_add_draw(pipe, HW_VB_STREAM, tex, hw_tex_white, hw_consts_2d,
                 hw_num_indices, 6, 0);
     hw_num_indices += 6;
+}
+
+static void hw_quad(int tex, float x, float y, float w, float h,
+                    float s0, float t0, float s1, float t1, unsigned rgba)
+{
+    hw_quad_with(tex, x, y, w, h, s0, t0, s1, t1, rgba, HW_PIPE_2D);
 }
 
 /* The view under water, as D_WarpScreen ripples it: a wave of 3 pixels
@@ -3569,7 +3576,7 @@ static void hw_queue_tile_clear(int x, int y, int w, int h, const qpic_t *tile)
             (float)(y + h) / (float)tile->height, 0xffffffffu);
 }
 
-/* Light is laid over what is there: the brighter, the less of that is left */
+/* Light is added to what is there */
 static void hw_queue_part(int x, int y, const qpic_t *pic, int s, int t,
                           int w, int h, int scale, const byte *tint)
 {
@@ -3590,9 +3597,10 @@ static void hw_queue_part(int x, int y, const qpic_t *pic, int s, int t,
             c[i] = (unsigned char)(tint[i] * 255 / most);
         c[3] = (unsigned char)most;
     }
-    hw_quad(pic ? hw_part_make(pic, tint != NULL) : hw_tex_white, (float)x, (float)y,
-            (float)(w * scale), (float)(h * scale), (float)s * dx, (float)t * dy,
-            (float)(s + w) * dx, (float)(t + h) * dy, rgba);
+    hw_quad_with(pic ? hw_part_make(pic, tint != NULL) : hw_tex_white, (float)x, (float)y,
+                 (float)(w * scale), (float)(h * scale), (float)s * dx, (float)t * dy,
+                 (float)(s + w) * dx, (float)(t + h) * dy, rgba,
+                 tint ? HW_PIPE_2D_ADD : HW_PIPE_2D);
 }
 
 /* The palette shifts (damage, pickups, liquids, powerups) as blends
