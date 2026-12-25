@@ -1085,6 +1085,31 @@ h2_still "vulkan rasteriser" ${VK}
 h2_still "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_still "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_still "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+# Water of its own that is seen through: the floor is there under a third of
+# it (once: a level has both sides of it), and the rest stays as it was
+H2WATER="scr_conspeed 9999\nr_drawviewmodel 0\nmap test4\nwait\nwait\nnoclip\n+lookdown\n${W10}wait\nwait\n-lookdown\n"
+h2_water() {        # <expected> <arguments...>
+    how="$1"; shift
+    h2_run "${H2}" solid "r_transwater 0\n${H2WATER}" --frames 51 --near 2 --dump 45 --expect "${how%%,*}" "$@" \
+        && h2_run "${H2}" water "r_transwater 1\n${H2WATER}" --frames 51 --near 2 --dump 45 --expect "${how%%,*}" "$@" \
+        && python3 - "${OUT}/h2/solid_00045.ppm" "${OUT}/h2/water_00045.ppm" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+a, b = (open(p, "rb").read().split(b"\n", 3)[3] for p in sys.argv[1:])
+def green(d, rows):
+    return sum(d[i + 1] - d[i + 2] for y in rows for i in range(y * 960 + 300, y * 960 + 660, 3)) / 120.0 / len(rows)
+solid, through = green(a, range(130, 170)), green(b, range(130, 170))
+beside = sum(abs(x - y) for x, y in zip(a[20 * 960:110 * 960], b[20 * 960:110 * 960])) / (90 * 960)
+floor = sum(b[130 * 960:170 * 960]) / (40 * 960)
+print("green %.1f to %.1f, %.1f in all; %.2f beside it" % (solid, through, floor, beside))
+sys.exit(not (0.35 * solid < through < 0.63 * solid and floor > 12 and beside < 0.5))
+EOF
+    h2_ok $? "water that is seen through, ${how}"
+}
+h2_water software
+h2_water "vulkan rasteriser" ${VK}
+h2_water "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
+h2_water "opengl"            --glcore --opt tyrquake_renderer=opengl
+h2_water "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 H2TRIP="map test1\n${W10}invright\ninvright\ninvuse\n${W10}save a\n${W10}changelevel2 test2 there\n${W10}${W10}save b\n${W10}changelevel2 test1 here\n${W10}${W10}save c\n${W10}load b\n${W10}${W10}save d\n"
 { h2_run "${H2}" trip "${H2TRIP}" --frames 220 \
   && python3 - "${OUT}/save/data1" <<'EOF'

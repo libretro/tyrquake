@@ -323,7 +323,8 @@ void D_DrawSurfaces(void)
                liquids_translucent = false; /* take vanilla z-write below */
             } else {
                r_turb_alpha     = (int)(alpha * 255.0f + 0.5f);
-               r_turb_blendmode = (int)r_liquidblend.value;
+               r_turb_blendmode = R_IsOwnWater(pface->texinfo->texture) ? 2
+                  : (int)r_liquidblend.value == 2 ? 0 : (int)r_liquidblend.value;
                /* Pass-2 z-test: the edge list contains only liquid
                 * surfaces in pass 2, so without per-pixel z-test
                 * liquid would smear over foreground walls/floors
@@ -391,7 +392,7 @@ void D_DrawSurfaces(void)
           * SW-only mode (no RHI / vtable entry NULL) is
           * unaffected -- the else-branch runs Turbulent8 +
           * D_DrawZSpans exactly as before. */
-         if (g_rhi && g_rhi->dispatch_3d_turb_surface
+         if (g_rhi && g_rhi->dispatch_3d_turb_surface && !r_ownwater
              && ((r_renderpass != 2 && !cl.worldmodel->fences
                   && r_turb_alpha == 255
                   && r_turb_blendmode == 0)

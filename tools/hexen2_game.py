@@ -350,6 +350,43 @@ def box(size):
             + struct.pack("<i", 0) + bytes(4) + bytes([255] * 3 + [0]) + b"box".ljust(16, b"\0") + corners)
 
 
+def seen_through(lumps):
+    """Its slime has the name of the water that is seen through, and is by
+    the levels' visibility too; the middle of the most of it that has air
+    above"""
+    base = struct.unpack("<i", lumps[2][:4])[0]
+    texture = lambda i: struct.unpack_from("<i", lumps[2], 4 + 4 * i)[0]
+    for i in range(base):
+        if texture(i) >= 0 and lumps[2][texture(i):texture(i) + 6] == b"*slime":
+            lumps[2][texture(i):texture(i) + 16] = b"*lowlight".ljust(16, b"\0")
+            liquid = i
+    for at in range(0, len(lumps[10]), 28):
+        struct.pack_into("<i", lumps[10], at + 4, -1)
+
+    def holds(*at):
+        node = 0
+        while node >= 0:
+            plane, *sides = struct.unpack_from("<i2h", lumps[5], 24 * node)
+            *normal, dist = struct.unpack_from("<4f", lumps[1], 20 * plane)
+            node = sides[sum(a * b for a, b in zip(at, normal)) < dist]
+        return struct.unpack_from("<i", lumps[10], 28 * ~node)[0]
+
+    best = (0,)
+    for _, _, first, count, info in struct.iter_unpack("<hhihh8x", lumps[7]):
+        if struct.unpack_from("<i", lumps[6], 40 * info + 32)[0] != liquid:
+            continue
+        corners = []
+        for e in struct.unpack_from("<%di" % count, lumps[13], 4 * first):
+            v = struct.unpack_from("<2H", lumps[12], 4 * abs(e))[e < 0]
+            corners.append(struct.unpack_from("<3f", lumps[3], 12 * v))
+        low, high = [[f(c[k] for c in corners) for k in range(3)] for f in (min, max)]
+        size = (high[0] - low[0]) * (high[1] - low[1])
+        x, y, z = [(a + b) / 2 for a, b in zip(low, high)]
+        if all(holds(x + side, y, z + up) == -1 for side in (-40, 0, 40) for up in range(8, 160, 8)):
+            best = max(best, (size, x, y, z + 50))
+    return best[1:]
+
+
 def level(bsp, kind):
     """Eight hulls a model, and other things in it"""
     lumps = [bytearray(bsp[a:a + n]) for a, n in struct.iter_unpack("<2i", bsp[4:124])]
@@ -364,6 +401,8 @@ def level(bsp, kind):
     start = next(t for t in things if '"info_player_start"' in t)
     x, y, z = (float(v) for v in re.search(r'"origin" "([^"]*)"', start)[1].split())
     angle = float((re.search(r'"angle" "([^"]*)"', start) or [0, "0"])[1])
+    if kind == 4:
+        x, y, z = seen_through(lumps)
     fx, fy = math.cos(math.radians(angle)), math.sin(math.radians(angle))
     out = '{\n"classname" "worldspawn"\n"wad" ""\n"CD" "3"\n"MIDI" "tune"\n}\n'
     out += '{\n"classname" "info_player_start"\n"origin" "%d %d %d"\n"angle" "%d"\n}\n' % (x, y, z, angle)
@@ -375,7 +414,7 @@ def level(bsp, kind):
         out += '{\n"classname" "test_portal"\n"model" "*%d"\n"origin" "%d %d %d"\n}\n' % (m[6], *at)
         out += '{\n"classname" "test_shell"\n"model" "models/shell.mdl"\n"origin" "%d %d %d"\n}\n' % (x, y, z)
     kinds = ["test_plain", "test_large", "test_over", "test_holes"]
-    for i, name in enumerate({1: kinds, 2: kinds[::-1], 3: []}[kind]):
+    for i, name in enumerate({1: kinds, 2: kinds[::-1], 3: [], 4: []}[kind]):
         side = (i - 1.5) * 36
         out += '{\n"classname" "%s"\n"origin" "%d %d %d"\n}\n' % (
             name, x + fx * 110 - fy * side, y + fy * 110 + fx * side, z)
@@ -475,6 +514,7 @@ def main():
     files = {"progs.dat": program(), "maps/test1.bsp": level(have["maps/e1m1.bsp"], 1),
              "maps/test2.bsp": level(have["maps/e1m1.bsp"], 2), "gfx.wad": have["gfx.wad"],
              "maps/test3.bsp": level(have["maps/e1m1.bsp"], 3), "models/shell.mdl": box(80.0),
+             "maps/test4.bsp": level(have["maps/e1m1.bsp"], 4),
              "gfx/palette.lmp": pal, "gfx/colormap.lmp": have["gfx/colormap.lmp"][:16384] + b"\1",
              "models/test.mdl": with_flags(small, 0), "models/holes.mdl": with_flags(small, 1 << 14),
              "models/over.mdl": with_flags(small, 1 << 12), "models/gun.mdl": gun}

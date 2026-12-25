@@ -205,7 +205,28 @@ D_DrawTurbulent8Span(void)
    };
    const int alpha = r_turb_alpha;
 
-   if (alpha >= 255 || r_turb_blendmode != 1) {
+   if (r_turb_blendmode == 2 && r_overtab) {
+      /* Water of Hexen II's own: a third of it by the game's table,
+       * where nothing is before it */
+      const short *pzbuf = d_pzbuffer + (d_zwidth * r_turb_screen_y) + r_turb_screen_x;
+      int izi = r_turb_izi;
+      r_turb_screen_x += r_turb_spancount;
+      do
+      {
+         if ((short)(izi >> 16) >= *pzbuf++) {
+            int sturb = r_turb_s + r_turb_turb[(r_turb_t >> 16) & (TURB_CYCLE - 1)];
+            int tturb = r_turb_t + r_turb_turb[(r_turb_s >> 16) & (TURB_CYCLE - 1)];
+            sturb = (sturb >> 16) & (TURB_TEX_SIZE - 1);
+            tturb = (tturb >> 16) & (TURB_TEX_SIZE - 1);
+            *r_turb_pdest = r_overtab[(r_turb_pbase[tturb * TURB_TEX_SIZE + sturb] << 8)
+                                      + *r_turb_pdest];
+         }
+         r_turb_pdest++;
+         izi      += r_turb_izistep;
+         r_turb_s += r_turb_sstep;
+         r_turb_t += r_turb_tstep;
+      } while (--r_turb_spancount > 0);
+   } else if (alpha >= 255 || r_turb_blendmode != 1) {
       if (!r_turb_ztest) {
          /* Vanilla opaque fast path: byte-for-byte identical to
           * the original tyrquake inner loop.  No z-test, no
@@ -236,6 +257,7 @@ D_DrawTurbulent8Span(void)
          short    *pzbuf   = d_pzbuffer + (d_zwidth * r_turb_screen_y) + r_turb_screen_x;
          int       izi     = r_turb_izi;
          const int izistep = r_turb_izistep;
+         r_turb_screen_x += r_turb_spancount;
          do
          {
             int tturb;

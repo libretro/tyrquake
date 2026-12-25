@@ -225,6 +225,10 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **`hexen2_game`** says that the directory is Hexen II's, `H2_Active()` that
   a level of it is played. `r_tinttab` is there for its translucency and is
   what a renderer asks for.
+- **Water is seen through by its texture's name** (`R_IsOwnWater`), at what
+  `r_overtab` comes to, in levels whose visibility goes through it: it takes
+  the two passes of liquid blend and not its search for more leaves.
+  `r_transwater 0` has it solid.
 - The levels of a hub that were left are kept in memory, packed, and are in a
   save state; a new variable that outlives a frame goes into the `H2_*State`
   of its file.

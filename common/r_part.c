@@ -760,7 +760,7 @@ void R_DrawParticles(void)
     * dispatch call so the SW raster state the backend
     * snapshots (r_pright / r_pup / r_ppn) reflects this
     * frame's camera. */
-   if (g_rhi && g_rhi->dispatch_3d_particles
+   if (g_rhi && g_rhi->dispatch_3d_particles && !r_ownwater_active
             && RHI_GPU_3D()) {
       if (r_over_particles && g_rhi_hw_raster)
       {

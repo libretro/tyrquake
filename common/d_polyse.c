@@ -259,7 +259,7 @@ D_PolysetDraw(void)
     * coloured light, and the models far away (drawtype), whose
     * few pixels cost less to draw than to hand over. */
    if (g_rhi && !d_polyset_holes
-       && g_rhi->dispatch_3d_alias
+       && g_rhi->dispatch_3d_alias && !r_ownwater_active
        && RHI_GPU_3D()
        && !r_phongshading.value && !coloredlights
        && !r_affinetridesc.drawtype

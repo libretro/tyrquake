@@ -70,6 +70,11 @@ extern cvar_t r_liquidblend;
 
 float R_LiquidAlphaForTexture(const struct texture_s *tex);
 qboolean R_LiquidsAreTransparent(void);
+qboolean R_IsOwnWater(const struct texture_s *tex);
+#define OWNWATER_ALPHA (87 / 255.0f)	/* what r_overtab comes to */
+extern qboolean r_ownwater;
+/* what is drawn before it is the CPU's, for it to be tinted */
+extern qboolean r_ownwater_active;
 extern int r_renderpass;
 extern int r_renderpass_seen_liquid;
 extern int r_renderpass_seen_fence;

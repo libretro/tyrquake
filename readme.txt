@@ -81,6 +81,8 @@ The music is the disc's when a .cue sheet is loaded, or else what is in
 data1/music: tracks (track02.ogg and so on), or files that have the tunes'
 names (casa1.ogg).
 
+Water is seen through where the game has it so; "r_transwater 0" has it solid.
+
 Known limits: the MIDI files are not played; no network game. Not in the builds for consoles with little memory.
 
 

@@ -60,7 +60,7 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     /* fs          test write blend cull input */
     { HW_FS_WORLD, 1,   1,    0,    1,   0 },   /* WORLD */
     { HW_FS_TURB,  1,   1,    0,    0,   0 },   /* TURB */
-    { HW_FS_TURB,  1,   0,    1,    0,   0 },   /* TURB_BLEND */
+    { HW_FS_TURB,  1,   0,    1,    1,   0 },   /* TURB_BLEND: a level has both sides of it */
     { HW_FS_SKY,   1,   1,    0,    1,   0 },   /* SKY */
     { HW_FS_LIT,   1,   1,    0,    1,   0 },   /* ALIAS */
     { HW_FS_FLAT,  1,   1,    0,    0,   0 },   /* SPRITE */

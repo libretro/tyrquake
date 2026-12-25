@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <float.h>
 
 #include "d_local.h"
+#include "r_local.h"
 #include "quakedef.h"
 #include "render.h"
 #include "hl_api.h"
@@ -553,7 +554,7 @@ D_DrawSprite(void)
     * Quake (TRANSPARENT_COLOR; matches the SW path's
     * `if (btemp != 255)` test in D_SpriteDrawSpans). */
    if (g_rhi
-       && g_rhi->dispatch_3d_sprite
+       && g_rhi->dispatch_3d_sprite && !r_ownwater_active
        && RHI_GPU_3D()
        && r_spritelook.mode == SPRITE_SOLID
        && r_spritedesc.nump >= 3

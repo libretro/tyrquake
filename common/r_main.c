@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "halflife.h"
 #include "hl_api.h"
 #include "hl_client.h"
+#include "h2_server.h"
 #include "hl_server.h"
 #include "r_local.h"
 #include "r_subdiv.h"
@@ -145,6 +146,13 @@ int r_renderpass_seen_fence;
  * blend on, as long as no liquid is in view. */
 int r_nocull_active;
 
+/* Water that the game itself has seen through, in levels whose visibility
+ * goes through it: Hexen II's, by the names of its textures.  It takes the
+ * two passes and nothing else of what liquid blend does.  In this level,
+ * and in this view: */
+qboolean r_ownwater;
+qboolean r_ownwater_active;
+
 mleaf_t *r_viewleaf, *r_oldviewleaf;
 
 texture_t *r_notexture_mip;
@@ -161,6 +169,7 @@ cvar_t r_wateralpha   = { "r_wateralpha",   "1", true };
 cvar_t r_lavaalpha    = { "r_lavaalpha",    "1", true };
 cvar_t r_slimealpha   = { "r_slimealpha",   "1", true };
 cvar_t r_telealpha    = { "r_telealpha",    "1", true };
+cvar_t r_transwater   = { "r_transwater",   "1", true };
 cvar_t r_liquidblend  = { "r_liquidblend",  "0", true };
 cvar_t r_phongshading = { "r_phongshading", "0", true };
 cvar_t r_coloredlight = { "r_coloredlight", "0", true };
@@ -322,6 +331,8 @@ R_Init(void)
     Cvar_RegisterVariable(&r_slimealpha);
     Cvar_RegisterVariable(&r_telealpha);
     Cvar_RegisterVariable(&r_liquidblend);
+    if (hexen2_game)
+	Cvar_RegisterVariable(&r_transwater);
     Cvar_RegisterVariable(&r_phongshading);
     Cvar_RegisterVariable(&r_coloredlight);
     Cvar_RegisterVariable(&r_lightdither);
@@ -372,6 +383,22 @@ R_Init(void)
     D_Init();
 }
 
+static qboolean
+R_IsWaterSeenThrough(const texture_t *tex)
+{
+    return tex && (!strncasecmp(tex->name, "*rtex078", 8)
+		   || !strncasecmp(tex->name, "*lowlight", 9));
+}
+
+/* (who has chosen a blend for his water has that) */
+qboolean
+R_IsOwnWater(const texture_t *tex)
+{
+    return r_ownwater && r_transwater.value
+	&& ((int)r_liquidblend.value == 0 || r_wateralpha.value >= 1.0f)
+	&& R_IsWaterSeenThrough(tex);
+}
+
 /*
 ===============
 R_LiquidAlphaForTexture
@@ -394,6 +421,10 @@ R_LiquidAlphaForTexture(const texture_t *tex)
     const char *name;
 
     if (!tex || !tex->name[0] || tex->name[0] != '*')
+	return 1.0f;
+    if (R_IsOwnWater(tex))
+	return OWNWATER_ALPHA;
+    if ((int)r_liquidblend.value == 0)
 	return 1.0f;
     name = tex->name + 1;     /* skip leading '*' */
 
@@ -418,6 +449,12 @@ R_NewMap(void)
     int i;
 
     HL_UseLight(cl.worldmodel->halflife);
+    r_ownwater = false;
+    for (i = 0; r_tinttab && i < cl.worldmodel->numtextures; i++)
+	if (R_IsWaterSeenThrough(cl.worldmodel->textures[i]))
+	    r_ownwater = true;
+    if (r_ownwater)
+	cl.worldmodel->fences = true;	/* (tinted by the CPU, over what it drew) */
     if (g_rhi_hw_raster)
 	hw_render_new_map();
 
@@ -693,6 +730,8 @@ R_ViewChanged(vrect_t *pvrect, int lineadj, float aspect)
 }
 
 
+static qboolean R_LiquidsAreBlended(void);
+
 /*
 ===============
 R_LiquidsAreTransparent
@@ -707,6 +746,14 @@ extra leaf-marking work isn't worth the cost.
 */
 qboolean
 R_LiquidsAreTransparent(void)
+{
+    if (r_ownwater && r_transwater.value)
+	return true;
+    return R_LiquidsAreBlended();
+}
+
+static qboolean
+R_LiquidsAreBlended(void)
 {
     if ((int)r_liquidblend.value == 0)
 	return false;
@@ -746,7 +793,10 @@ R_MarkSurfaces(void)
     pvs = Mod_LeafPVS(cl.worldmodel, r_viewleaf);
     {
 	qboolean pvs_has_liquid = false;
-	qboolean want_nocull = R_LiquidsAreTransparent();
+	const qboolean want_nocull = R_LiquidsAreBlended();
+	const qboolean want_own = r_ownwater && r_transwater.value;
+
+	r_ownwater_active = false;
 
 	foreach_leafbit(pvs, leafnum, check) {
 	    leaf = &cl.worldmodel->leafs[leafnum + 1];
@@ -766,6 +816,15 @@ R_MarkSurfaces(void)
 		    }
 		    mark++;
 		}
+	    }
+	    if (want_own && !r_ownwater_active) {
+		mark = leaf->firstmarksurface;
+		for (i = 0; i < leaf->nummarksurfaces; i++, mark++)
+		    if (((*mark)->flags & SURF_DRAWTURB)
+			&& R_IsOwnWater((*mark)->texinfo->texture)) {
+			r_ownwater_active = true;
+			break;
+		    }
 	    }
 
 	    if (!pvs_changed)
@@ -1413,7 +1472,7 @@ static void R_EdgeDrawing(void)
     * fall through to single-pass vanilla rendering even with
     * liquid blend on -- saves the second BSP walk for the common
     * case of being in a pure-land room. */
-   if (r_nocull_active) {
+   if (r_nocull_active || r_ownwater_active) {
       r_renderpass = 1;
       r_renderpass_seen_liquid = 0;
    } else {

@@ -62,7 +62,7 @@ typedef struct hw_consts_s {
 enum {
     HW_PIPE_WORLD = 0,   /* world fs, depth test + write, back faces culled */
     HW_PIPE_TURB,        /* turb fs, depth test + write */
-    HW_PIPE_TURB_BLEND,  /* as TURB, alpha blended, no depth write */
+    HW_PIPE_TURB_BLEND,  /* as TURB, alpha blended, no depth write, back faces culled */
     HW_PIPE_SKY,         /* sky fs, as WORLD */
     HW_PIPE_ALIAS,       /* lit fs, depth test + write, back faces culled */
     HW_PIPE_SPRITE,      /* flat fs, depth test + write */
