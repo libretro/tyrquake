@@ -91,6 +91,35 @@ static int WAV_ReadChunkInfo(RFILE *f, char *name)
 	return len;
 }
 
+/* A track of a disc that was recorded with its treble raised (disc.c says
+ * so with a chunk of ours) is brought down again: a time of 50 us, up to
+ * 15 us, at the rate of a disc.  It comes out as floats. */
+typedef struct {
+	float    x[2], y[2];		/* the last frame, before and after */
+} wav_emphasis_t;
+
+/* 16 bit samples in the first half of the buffer to floats in all of it */
+static void WAV_Deemphasis(wav_emphasis_t *e, void *buffer, int samples)
+{
+	float *out = (float *)buffer;
+	int i;
+
+	for (i = samples - 1; i >= 0; i--) {
+		int16_t v;
+		memcpy(&v, (const byte *)buffer + i * 2, sizeof(v));
+		out[i] = (float)v * (1.0f / 32768.0f);
+	}
+	for (i = 0; i < samples; i++) {
+		const int   c = i & 1;
+		const float v = out[i];
+		float       y = 0.45995452f * v - 0.08782334f * e->x[c] + 0.62786882f * e->y[c];
+		if (y < 1e-20f && y > -1e-20f)
+			y = 0.0f;
+		e->x[c] = v;
+		e->y[c] = out[i] = y;
+	}
+}
+
 /*
 =================
 WAV_FindRIFFChunk
@@ -98,7 +127,7 @@ WAV_FindRIFFChunk
 Returns the length of the data in the chunk, or -1 if not found
 =================
 */
-static int WAV_FindRIFFChunk(RFILE *f, const char *chunk)
+static int WAV_FindRIFFChunk(RFILE *f, const char *chunk, qboolean *emphasis)
 {
 	char	name[5];
 	int		len;
@@ -108,6 +137,8 @@ static int WAV_FindRIFFChunk(RFILE *f, const char *chunk)
 		/* If this is the right chunk, return */
 		if (!strncmp(name, chunk, 4))
 			return len;
+		if (emphasis && !len && !strncmp(name, "emph", 4))
+			*emphasis = true;
 		len = ((len + 1) & ~1);	/* pad by 2 . */
 
 		/* Not the right chunk - skip it */
@@ -122,7 +153,8 @@ static int WAV_FindRIFFChunk(RFILE *f, const char *chunk)
 WAV_ReadRIFFHeader
 =================
 */
-static qboolean WAV_ReadRIFFHeader(const char *name, RFILE *file, snd_info_t *info)
+static qboolean WAV_ReadRIFFHeader(const char *name, RFILE *file, snd_info_t *info,
+		qboolean *emphasis)
 {
 	char dump[16];
 	int wav_format;
@@ -137,7 +169,7 @@ static qboolean WAV_ReadRIFFHeader(const char *name, RFILE *file, snd_info_t *in
 	}
 
 	/* Scan for the format chunk */
-	if ((fmtlen = WAV_FindRIFFChunk(file, "fmt ")) < 0)
+	if ((fmtlen = WAV_FindRIFFChunk(file, "fmt ", NULL)) < 0)
 	{
 		Con_Printf("%s is missing fmt chunk\n", name);
 		return false;
@@ -190,7 +222,7 @@ static qboolean WAV_ReadRIFFHeader(const char *name, RFILE *file, snd_info_t *in
 	}
 
 	/* Scan for the data chunk */
-	if ((info->size = WAV_FindRIFFChunk(file, "data")) < 0)
+	if ((info->size = WAV_FindRIFFChunk(file, "data", emphasis)) < 0)
 	{
 		Con_Printf("%s is missing data chunk\n", name);
 		return false;
@@ -220,12 +252,14 @@ S_WAV_CodecOpenStream
 static qboolean S_WAV_CodecOpenStream(snd_stream_t *stream)
 {
 	long start = stream->fh.start;
+	qboolean emphasis = false;
+	wav_emphasis_t *e;
 
 	/* Read the RIFF header */
 	/* The file reads are sequential, therefore no need
 	 * for the FS_*() functions: We will manipulate the
 	 * file by ourselves from now on. */
-	if (!WAV_ReadRIFFHeader(stream->name, stream->fh.file, &stream->info))
+	if (!WAV_ReadRIFFHeader(stream->name, stream->fh.file, &stream->info, &emphasis))
 		return false;
 
 	stream->fh.start = rftell(stream->fh.file); /* reset to data position */
@@ -233,6 +267,13 @@ static qboolean S_WAV_CodecOpenStream(snd_stream_t *stream)
 	{
 		Con_Printf("%s data size mismatch\n", stream->name);
 		return false;
+	}
+	if (emphasis && stream->info.width == 2 && stream->info.channels == 2)
+	{
+		e = (wav_emphasis_t *)calloc(1, sizeof(*e));
+		if (e)
+			stream->info.width = 4;
+		stream->priv = e;
 	}
 
 	return true;
@@ -247,24 +288,34 @@ int S_WAV_CodecReadStream(snd_stream_t *stream, int bytes, void *buffer)
 {
 	int remaining = stream->info.size - stream->fh.pos;
 	int i, samples;
+	wav_emphasis_t *e = (wav_emphasis_t *)stream->priv;
 
 	if (remaining <= 0)
 		return 0;
+	if (e)
+		bytes /= 2;
 	if (bytes > remaining)
 		bytes = remaining;
 	stream->fh.pos += bytes;
 	rfread(buffer, 1, bytes, stream->fh.file);
-	if (stream->info.width == 2)
+	if (stream->info.width == 2 || e)
 	{
 		samples = bytes / 2;
 		for (i = 0; i < samples; i++)
 			((short *)buffer)[i] = LittleShort( ((short *)buffer)[i] );
+		if (e)
+		{
+			WAV_Deemphasis(e, buffer, samples);
+			return bytes * 2;
+		}
 	}
 	return bytes;
 }
 
 static void S_WAV_CodecCloseStream (snd_stream_t *stream)
 {
+	free(stream->priv);
+	stream->priv = NULL;
 	S_CodecUtilClose(&stream);
 }
 

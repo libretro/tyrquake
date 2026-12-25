@@ -57,6 +57,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "compat/strl.h"
 
 #include "quakedef.h"
+#include "sound.h"
 #include "client.h"
 #include "cmd.h"
 #include "common.h"
@@ -2162,6 +2163,7 @@ HL_LoadWorld(const char *map, const char *spot)
 {
     int i;
 
+    Audio_Rest();
     HL_EndLevel();
     Host_ClearMemory();
     memset(&hls, 0, sizeof(hls));

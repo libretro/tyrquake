@@ -169,7 +169,9 @@ Soundtrack / background music
   game directory (music/track02.<ext>, etc.) play automatically as the
   level soundtrack.
 - The audio tracks of a disc loaded by its .cue sheet play by themselves;
-  rips in that directory beside the disc go before them.
+  rips in that directory beside the disc go before them. Tracks that were
+  recorded with pre-emphasis are played back as a CD player does, where the
+  sheet ("FLAGS PRE") or a .toc file beside it says so; Quake's CD is known.
 - WAV, FLAC and Ogg Vorbis are enabled by default; MP3, Opus, and
   tracker formats (MikMod, ModPlug, UMX) are available as build-time
   options.

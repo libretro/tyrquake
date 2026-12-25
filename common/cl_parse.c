@@ -350,6 +350,7 @@ CL_ParseServerInfo(void)
     static const char *sound_precache[MAX_SOUNDS];
     size_t names_used = 0;
 
+    Audio_Rest();
     if (!cl_names || cl_names_size < (size_t)net_message.maxsize + 2)
     {
        free(cl_names);

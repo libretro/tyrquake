@@ -301,6 +301,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   picture. What the frontend does not take in a call is kept
   (`audio_carry_*` in `libretro.c`) and offered first the next frame;
   `HL_AUDIO_LUMPY=1` with `tools/headless.c` checks it.
+- **What blocks comes after silence.** `Audio_Rest` before a level's files
+  are read: the frontend may run out of sound there, and is not to be cut
+  off in the middle of a wave.
 - **Loudness is levelled, then limited.** Effects add up to several
   times full scale for seconds on end. A slow level under the limiter
   takes that up (down in a tenth of a second, back over seconds) and the

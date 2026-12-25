@@ -526,6 +526,7 @@ void H2_SV_SpawnServer (const char *server, const char *startspot)
 	scr_centertime_off = 0;
 
 	Con_DPrintf ("%s: %s\n", __func__, server);
+	Audio_Rest();
 	if (h2_svs.changelevel_issued)
 	{
 		H2_SaveGamestate(true);

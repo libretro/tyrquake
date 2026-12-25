@@ -694,6 +694,10 @@ void BGM_Mix (float *out, int frames, int out_rate, float level)
 	vol *= level;
 	if (bgm_buf_stream != bgmstream)
 	{
+		/* (the one before it was not let end) */
+		if (bgm_sounding)
+			S_AddStep(out, frames, bgm_out_l, bgm_out_r);
+		bgm_sounding   = false;
 		bgm_buf_stream = bgmstream;
 		bgm_have = 0;
 		bgm_pos  = bgm_frac = 0;

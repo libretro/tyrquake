@@ -177,6 +177,10 @@ static int16_t audio_out16[(AUDIO_MAX_FRAMES + AUDIO_OUT_SLACK) * 2];
  * rate / fps is rarely whole, and what is cut off one frame is made up
  * in a later one instead of being lost. */
 static unsigned audio_frames_owed;
+/* While the engine runs its frame, how much of the frame's audio has gone
+ * out already (see Audio_Rest), and whether that ended in silence. */
+static qboolean audio_going, audio_rested;
+static unsigned audio_ahead;
 
 /* System analog stick range is -0x8000 to 0x8000 */
 #define ANALOG_RANGE 0x8000
@@ -1288,7 +1292,10 @@ void retro_run(void)
    if (hw_frame && g_rhi->begin_frame)
       g_rhi->begin_frame();
 
+   audio_ahead = 0;
+   audio_going = true;
    Host_Frame(1.0 / framerate);
+   audio_going = false;
 
    Link_FrameEnd();
 
@@ -2239,50 +2246,45 @@ static void audio_carry_drop(unsigned n)
             (size_t)audio_carry_frames * 2 * sizeof(int16_t));
 }
 
-/* Per-frame audio: the engine mixes this video frame's samples and the
- * buffer it mixed them in is what the frontend is handed. */
-static void audio_step(void)
+/* rate / fps sample frames a video frame, the fraction carried. */
+static unsigned audio_owed(unsigned *carried)
 {
-   unsigned frames, done = 0;
-   const float *audio_mix;
-   qboolean push_audio;
+   float    per_frame = (float)audio_samplerate / framerate;
+   unsigned owed;
+   if (IS_NAN(per_frame) || per_frame < 1.0f)
+      per_frame = 1.0f;
+   else if (per_frame > (float)(AUDIO_MAX_FRAMES - 1))
+      per_frame = (float)(AUDIO_MAX_FRAMES - 1);
+   owed     = audio_frames_owed + (unsigned)(per_frame * 1000.0f + 0.5f);
+   *carried = owed % 1000;
+   return owed / 1000;
+}
 
-   /* HARD_DISABLE (run-ahead's secondary core) is permanent for that
-    * instance: nothing is done at all.  Without ENABLE_AUDIO
-    * (fast-forward and the like) the sounds still move on in time, but
-    * nothing is mixed. */
-   if (av_enable & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO)
-      return;
-   push_audio = (av_enable & RETRO_AV_ENABLE_AUDIO) != 0;
+/* Mixes the next frames and offers them, the first or the last of them on
+ * the way up from silence or down to it (AUDIO_RAMP_FRAMES at most). */
+#define AUDIO_RAMP_FRAMES 256
+static void audio_push(unsigned frames, qboolean up, qboolean down)
+{
+   unsigned done = 0, n = frames < AUDIO_RAMP_FRAMES ? frames : AUDIO_RAMP_FRAMES, i;
+   const float *audio_mix = S_Render(use_float_output ? NULL : audio_out16, (int)frames, false);
 
-   /* rate / fps sample frames a video frame, the fraction carried. */
-   {
-      float    per_frame = (float)audio_samplerate / framerate;
-      unsigned owed;
-      if (IS_NAN(per_frame) || per_frame < 1.0f)
-         per_frame = 1.0f;
-      else if (per_frame > (float)(AUDIO_MAX_FRAMES - 1))
-         per_frame = (float)(AUDIO_MAX_FRAMES - 1);
-      owed              = audio_frames_owed + (unsigned)(per_frame * 1000.0f + 0.5f);
-      frames            = owed / 1000;
-      audio_frames_owed = owed % 1000;
-   }
-
-   BGM_Update(push_audio);
-   if (cls.state == ca_active)
-      S_Update(r_origin, vpn, vright, vup);
-   else
-      S_Update(vec3_origin, vec3_origin, vec3_origin, vec3_origin);
-   CDAudio_Update();
-
-   if (!push_audio)
-   {
-      S_Render(NULL, (int)frames, true);
-      return;
-   }
-   audio_mix = S_Render(use_float_output ? NULL : audio_out16, (int)frames, false);
    if (!audio_mix)
       return;
+   for (i = 0; (up || down) && i < n; i++)
+   {
+      const unsigned at = (up ? i : frames - 1 - i) * 2;
+      const float    g  = (float)i / (float)n;
+      if (use_float_output)
+      {
+         ((float *)audio_mix)[at]     *= g;
+         ((float *)audio_mix)[at + 1] *= g;
+      }
+      else
+      {
+         audio_out16[at]     = (int16_t)((float)audio_out16[at] * g);
+         audio_out16[at + 1] = (int16_t)((float)audio_out16[at + 1] * g);
+      }
+   }
 
    /* A frontend may take less than it is offered, or nothing for a frame
     * or two while its buffer is full.  What it has not taken waits here
@@ -2317,6 +2319,59 @@ static void audio_step(void)
          memcpy(audio_carry_16 + audio_carry_frames * 2, audio_out16 + done * 2,
                (size_t)rest * 2 * sizeof(int16_t));
       audio_carry_frames += rest;
+   }
+}
+
+/* (when the frame is not heard its sounds still move on by as much) */
+void Audio_Rest(void)
+{
+   unsigned carried, frames;
+
+   if (!audio_going || audio_ahead || (av_enable & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO))
+      return;
+   frames = audio_owed(&carried);
+   if (frames < 2)
+      return;
+   audio_ahead = frames - 1 < AUDIO_RAMP_FRAMES ? frames - 1 : AUDIO_RAMP_FRAMES;
+   if (av_enable & RETRO_AV_ENABLE_AUDIO)
+   {
+      audio_push(audio_ahead, false, true);
+      audio_rested = true;
+   }
+   else
+      S_Render(NULL, (int)audio_ahead, true);
+}
+
+/* Per-frame audio: the engine mixes this video frame's samples and the
+ * buffer it mixed them in is what the frontend is handed. */
+static void audio_step(void)
+{
+   unsigned frames;
+   qboolean push_audio;
+
+   /* HARD_DISABLE (run-ahead's secondary core) is permanent for that
+    * instance: nothing is done at all.  Without ENABLE_AUDIO
+    * (fast-forward and the like) the sounds still move on in time, but
+    * nothing is mixed. */
+   if (av_enable & RETRO_AV_ENABLE_HARD_DISABLE_AUDIO)
+      return;
+   push_audio = (av_enable & RETRO_AV_ENABLE_AUDIO) != 0;
+
+   frames = audio_owed(&audio_frames_owed) - audio_ahead;
+
+   BGM_Update(push_audio);
+   if (cls.state == ca_active)
+      S_Update(r_origin, vpn, vright, vup);
+   else
+      S_Update(vec3_origin, vec3_origin, vec3_origin, vec3_origin);
+   CDAudio_Update();
+
+   if (!push_audio)
+      S_Render(NULL, (int)frames, true);
+   else
+   {
+      audio_push(frames, audio_rested, false);
+      audio_rested = false;
    }
 }
 

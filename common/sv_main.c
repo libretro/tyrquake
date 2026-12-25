@@ -1255,6 +1255,7 @@ void SV_SpawnServer(char *server)
    scr_centertime_off = 0;
 
    Con_DPrintf("SpawnServer: %s\n", server);
+   Audio_Rest();
    svs.changelevel_issued = false;	/* now safe to issue another */
 
    /**/

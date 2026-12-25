@@ -53,9 +53,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define RAW_SECTOR  2352
 #define RAW_AT_ONCE 16
 #define DISC_IMAGES 112		/* (a disc may have a file for each of 99 tracks) */
-#define WAV_HEAD    44
+#define WAV_HEAD    52
 #define DISC_FILES  16384
 #define POINT_EVERY (512 * 1024)	/* bytes of a file from one to the next */
+#define LHA_EVERY   (96 * 1024)		/* (these take less, and Quake's packs have
+					 * many small files) */
 #define WINDOW      32768
 #define WHOLE       (4 * 1024 * 1024)	/* up to here a file is just unpacked */
 
@@ -76,6 +78,7 @@ typedef struct {
     qboolean packed;
     qboolean lha;		/* with that; its crc has 16 bits then */
     qboolean track;		/* a WAV file: its head is made up */
+    qboolean emphasis;		/* with that: its treble is raised */
     int64_t offset, stored, size;
     uint32_t crc;
     index_t *index;		/* of a packed one, once it is read */
@@ -309,8 +312,9 @@ Track_Read(const disc_file_t *f, byte *out, int64_t at, int64_t size)
 	Put32(head + 24, 44100);
 	Put32(head + 28, 44100 * 4);
 	Put32(head + 32, 4 | 16 << 16);
-	memcpy(head + 36, "data", 4);
-	Put32(head + 40, (uint32_t)(f->size - WAV_HEAD));
+	/* (a chunk that is ours, for snd_wave.c) */
+	memcpy(head + 36, f->emphasis ? "emph\0\0\0\0data" : "none\0\0\0\0data", 12);
+	Put32(head + 48, (uint32_t)(f->size - WAV_HEAD));
 	n = WAV_HEAD - at < size ? WAV_HEAD - at : size;
 	memcpy(out, head + at, (size_t)n);
     }
@@ -333,6 +337,7 @@ typedef struct {
 } disc_handle_t;
 
 #define INPUT 65536
+#define SKIP  32768		/* behind it: what is unpacked and not wanted */
 
 /* What is before a place in a file, for it to be gone on from there */
 static size_t
@@ -415,7 +420,7 @@ Packed_Begin(disc_handle_t *h, const point_t *p, const byte *window)
     const int64_t bits = p ? p->bits : 0;
 
     if (!h->input)
-	h->input = (byte *)malloc(INPUT);
+	h->input = (byte *)malloc(INPUT + SKIP);
     if (h->file->lha) {
 	if (!h->lha)
 	    h->lha = Lha_New();
@@ -454,6 +459,7 @@ Packed_Index(disc_handle_t *h)
     index_t *ix = (index_t *)calloc(1, sizeof(*ix));
     const size_t room = WINDOW + 262144;
     const size_t window = Packed_Window(f);
+    const int every = f->lha ? LHA_EVERY : POINT_EVERY;
     byte *buf = (byte *)malloc(room);
     size_t have = 0;		/* in buf, the last of it being the newest */
     uint32_t crc = 0;
@@ -461,7 +467,7 @@ Packed_Index(disc_handle_t *h)
     qboolean ok = ix && buf && Packed_Begin(h, NULL, NULL);
 
     if (ok) {
-	ix->room = (int)(f->size / POINT_EVERY) + 2;
+	ix->room = (int)(f->size / every) + 2;
 	ix->points = (point_t *)malloc((size_t)ix->room * sizeof(point_t));
 	ix->windows = (byte *)malloc((size_t)ix->room * window);
 	ok = ix->points && ix->windows;
@@ -486,7 +492,7 @@ Packed_Index(disc_handle_t *h)
 	crc = Packed_Sum(f, crc, buf + have, (size_t)n);
 	have += (size_t)n;
 	if (how == RDEFLATE_PROCESS_BLOCK && have >= WINDOW && ix->count < ix->room
-	    && h->out >= (int64_t)(ix->count + 1) * POINT_EVERY) {
+	    && h->out >= (ix->count ? ix->points[ix->count - 1].out : 0) + every) {
 	    point_t *p = &ix->points[ix->count];
 	    p->out = h->out;
 	    /* (told from the start of the input it has) */
@@ -536,11 +542,10 @@ Packed_Read(disc_handle_t *h, byte *out, int64_t at, int64_t size)
 	    return 0;
     }
     while (h->out < at) {
-	byte skip[2048];
 	int64_t n = at - h->out;
-	if (n > (int64_t)sizeof(skip))
-	    n = sizeof(skip);
-	if (Packed_Next(h, skip, n, &how) != n)
+	if (n > SKIP)
+	    n = SKIP;
+	if (Packed_Next(h, h->input + INPUT, n, &how) != n)
 	    return 0;
     }
     got = Packed_Next(h, out, size, &how);
@@ -1224,6 +1229,7 @@ typedef struct {
     int sector;
     int image;			/* the file it is in */
     char ext[5];		/* that is a sound file by itself: which kind */
+    qboolean emphasis;
     int64_t begin, end;		/* bytes in it */
 } track_t;
 
@@ -1364,6 +1370,12 @@ Cue_Read(const char *path, track_t *tracks, int *opened)
 	    t->image = first + *opened - 1;
 	    t->begin = -1;
 	    strlcpy(t->ext, ext, sizeof(t->ext));
+	} else if (!strcasecmp(word, "FLAGS") && t) {
+	    while (*rest) {
+		rest = Cue_Word(rest, word, sizeof(word));
+		if (!strcasecmp(word, "PRE"))
+		    t->emphasis = true;
+	    }
 	} else if (!strcasecmp(word, "INDEX") && t
 		   && sscanf(rest, "%d %d:%d:%d", &index, &m, &s, &fr) == 4
 		   && m >= 0 && m < 1000 && s >= 0 && s < 60 && fr >= 0 && fr < 75) {
@@ -1391,6 +1403,48 @@ Cue_Read(const char *path, track_t *tracks, int *opened)
     return count;
 }
 
+/* Which tracks were recorded with their treble raised, for the player to
+ * lower it.  The disc says so beside the sound, and a sheet seldom hands it
+ * on: so what cdrdao wrote of the disc is asked too, the .toc beside the
+ * sheet; and Quake's CD is known by where its tracks are. */
+static void
+Cue_Emphasis(const char *path, track_t *tracks, int count)
+{
+    char file[2048], word[32];
+    struct retro_vfs_file_handle *f;
+    char *text, *line, *next;
+    int64_t size;
+    int n = -1, i;
+
+    if (count == 11 && tracks[1].audio && tracks[1].image == tracks[10].image
+	&& tracks[2].begin - tracks[1].begin == 23145 * RAW_SECTOR
+	&& tracks[10].begin - tracks[1].begin == 241535 * RAW_SECTOR)
+	for (i = 1; i < count; i++)
+	    tracks[i].emphasis = true;
+    strlcpy(file, path, sizeof(file));
+    path_remove_extension(file);
+    strlcat(file, ".toc", sizeof(file));
+    f = inner.open(file, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+    if (!f)
+	return;
+    size = inner.size(f);
+    text = size > 0 && size < 256 * 1024 ? (char *)malloc((size_t)size + 1) : NULL;
+    if (text)
+	text[File_Read(f, text, 0, size)] = 0;
+    inner.close(f);
+    for (line = text; line && *line; line = next) {
+	next = line + strcspn(line, "\r\n");
+	while (*next == '\r' || *next == '\n')
+	    *next++ = 0;
+	Cue_Word(line, word, sizeof(word));
+	if (!strcmp(word, "TRACK"))
+	    n++;
+	else if (!strcmp(word, "PRE_EMPHASIS") && n >= 0 && n < count && tracks[n].audio)
+	    tracks[n].emphasis = true;
+    }
+    free(text);
+}
+
 /* The sheet's music, where a game looks for it: track02.wav */
 static void
 Disc_AddTracks(const char *game, const track_t *tracks, int count)
@@ -1410,8 +1464,10 @@ Disc_AddTracks(const char *game, const track_t *tracks, int count)
 	    f = t->begin ? NULL : Disc_Add(name, 0, t->end);
 	else {
 	    f = Disc_Add(name, t->begin, ((t->end - t->begin) & ~(int64_t)3) + WAV_HEAD);
-	    if (f)
+	    if (f) {
 		f->track = true;
+		f->emphasis = t->emphasis;
+	    }
 	}
 	if (f)
 	    f->image = t->image;
@@ -1429,6 +1485,7 @@ Disc_Mount(const char *path)
 
     if (!strcasecmp(path_get_extension(path), "cue")) {
 	count = Cue_Read(path, tracks, &opened);
+	Cue_Emphasis(path, tracks, count);
 	for (i = 0; i < count && (tracks[i].audio || !tracks[i].number); i++)
 	    ;
 	if (i < count) {	/* the data goes first, and by itself */

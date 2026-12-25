@@ -1075,6 +1075,24 @@ d = w.readframes(w.getnframes())
 sys.exit('no music' if max(d) == 0 else 0)
 " "${OUT}/q/disc.wav" > "${OUT}/log" 2>&1
 q_ok $? "its music plays"
+# (recorded with its treble raised, as a sheet says or what is beside it)
+sed 's/AUDIO$/&\n    FLAGS DCP PRE/' "${OUT}/q/disc.cue" > "${OUT}/q/flags.cue"
+cp "${OUT}/q/disc.cue" "${OUT}/q/toc.cue"
+printf 'CD_ROM\nTRACK MODE1\nNO PRE_EMPHASIS\nTRACK AUDIO\nPRE_EMPHASIS\n' > "${OUT}/q/toc.toc"
+for sheet in flags toc; do
+    q_run "${OUT}/q/${sheet}.cue" "${sheet}" --frames 100 --wav "${OUT}/q/${sheet}.wav" \
+        && python3 -c "
+import struct, sys, wave
+def treble(path):
+    w = wave.open(path)
+    d = struct.unpack('<%dh' % (w.getnframes() * 2), w.readframes(w.getnframes()))[::2]
+    return sum(abs(a - b) for a, b in zip(d, d[1:]))
+part = treble(sys.argv[2]) / treble(sys.argv[1])
+print('%.3f of the treble' % part)
+sys.exit(not 0.5 < part < 0.95)
+" "${OUT}/q/disc.wav" "${OUT}/q/${sheet}.wav" > "${OUT}/log" 2>&1
+    q_ok $? "its treble is lowered, ${sheet}"
+done
 bad=""
 for i in $(seq 40); do
     python3 -c "
@@ -1377,6 +1395,49 @@ mkdir -p "${DATA}/id1/music"
 if "${OUT}/snd_kernel_test" tone "${DATA}/id1/music/citone.wav"; then
     CFG="volume 0\\nbgmvolume 1\\nmap e1m1\\n${WAITS}music_loop 1\\nmusic citone\\n${WAITS}music_pause\\n${WAITS}music_resume\\n${WAITS}bgmvolume 0.3\\n${WAITS}music_stop\\n${WAITS}music citone\\n${WAITS}bgmvolume 0\\n"
     run "sound, no steps in the music"  "" --frames 360 --float-audio --expect-smooth
+    # Tracks that go before the one before them is over, at any place of it
+    CFG="volume 0\\nbgmvolume 1\\nmap e1m1\\n${WAITS}music_loop 1\\n$(i=0; while [ $i -lt 40 ]; do
+        printf 'music citone\\nwait\\n'; i=$((i+1)); done)"
+    run "sound, one track right after another" "" --frames 200 --expect-smooth \
+        --wav "${OUT}/after.wav"
+    python3 -c "
+import struct, sys, wave
+w = wave.open(sys.argv[1])
+d = struct.unpack('<%dh' % (w.getnframes() * 2), w.readframes(w.getnframes()))[::2]
+step = max(abs(a - b) for a, b in zip(d, d[1:]))
+sys.exit('a step of %d' % step if step > 2000 else 0)      # (the tone's are 1170)
+" "${OUT}/after.wav" > "${OUT}/log" 2>&1
+    if [ $? -eq 0 ]; then
+        echo "ok    sound, no step from one track to another"
+    else
+        echo "FAIL  sound, no step from one track to another"
+        cat "${OUT}/log"
+        fail=1
+    fi
+    # What there is of the sound before a level is loaded ends in silence,
+    # which is what a frontend that runs out of it then goes on with
+    CFG="volume 0\\nbgmvolume 1\\nmap e1m1\\n${WAITS}music_loop 1\\nmusic citone\\n${WAITS}map e1m1\\n"
+    run "sound, silence before a level is loaded" "" --frames 140 --expect-smooth \
+        --wav "${OUT}/rest.wav"
+    python3 -c "
+import struct, sys, wave
+w = wave.open(sys.argv[1])
+d = struct.unpack('<%dh' % (w.getnframes() * 2), w.readframes(w.getnframes()))[::2]
+on = next(i for i, v in enumerate(d) if abs(v) > 4000)
+off = len(d) - next(i for i, v in enumerate(d[::-1]) if abs(v) > 4000)
+for i in range(on + 2000, off + 1000): # down to it, and quicker than a step dies
+    if abs(d[i]) < 3 and abs(d[i + 1]) < 3 and max(map(abs, d[i - 60:i])) < 2500 \\
+            and max(map(abs, d[i - 400:i - 200])) > 4000:
+        sys.exit(0)
+sys.exit('it is cut off')
+" "${OUT}/rest.wav" > "${OUT}/log" 2>&1
+    if [ $? -eq 0 ]; then
+        echo "ok    sound, faded before a level is loaded"
+    else
+        echo "FAIL  sound, faded before a level is loaded"
+        cat "${OUT}/log"
+        fail=1
+    fi
     # A frontend that takes no audio for a frame or two now and then:
     # the core offers it again, and all of it gets across unbroken.
     run "sound, kept for a frontend that takes none" "HL_AUDIO_LUMPY=1" \

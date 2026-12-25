@@ -108,6 +108,11 @@ const float *S_Render(short *out16, int frames, qboolean silent);
  * left in the buffer.  It is taken up by an offset that dies away. */
 void S_AddStep(float *out, int n, float l, float r);
 
+/* Before what takes longer than the frontend has sound for, as a level's
+ * files do: the sound goes down to silence, and what there is of this
+ * frame's goes out now.  It comes back with the next (libretro.c). */
+void Audio_Rest(void);
+
 sfx_t *S_PrecacheSound(const char *sample);
 void S_TouchSound(const char *sample);
 void S_BeginPrecaching(void);
