@@ -251,6 +251,38 @@ ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 
+W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
+# A box of shells, whose texture has a white strip that no face shows on
+# the other side of where they end: with the filter on, none of it is seen.
+box() {             # <name> <environment> <arguments...>
+    name="$1"; envs="$2"; shift 2
+    CFG="scr_conspeed 9999\\ndither_filter 1\\nr_drawviewmodel 0\\nmap e1m3\\n${W10}noclip\\nsetpos 1660 -500 -120 40 180 0\\n"
+    run "a box's edges, ${name}" "${envs}" --opt tyrquake_resolution=960x540 --frames 40 \
+        --near 2 --dump 35 --out "${OUT}/box" "$@"
+    if python3 -c "
+import sys
+d = open(sys.argv[1], 'rb').read().split(b'\\n', 3)[3]
+row = lambda y: [d[(y * 960 + x) * 3:(y * 960 + x) * 3 + 3] for x in range(300, 560)]
+white = sum(p[2] > 45 for y in range(345, 360) for p in row(y))
+box = sum(p[0] > 60 for y in range(300, 345) for p in row(y))
+print('%d white ones, %d of the box' % (white, box))
+sys.exit(white > 0 or box < 1000)
+" "${OUT}/box_00035.ppm" > "${OUT}/log" 2>&1; then
+        echo "ok    a box's edges are its own, ${name}"
+    else
+        echo "FAIL  a box's edges are its own, ${name}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+    rm -f "${OUT}"/box_*
+    CFG='playdemo demo1\n'
+}
+box "vulkan rasteriser" "" ${VK}
+on_deko3d box "deko3d" ""
+on_metal box "metal" ""
+box "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
+box "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+
 # The compute renderer's picture is the software renderer's: models, water
 # and lava, the sky of the level a session starts with, a view from under
 # water, Phong shading.  Two sums in single precision that round the other
@@ -384,7 +416,6 @@ done
 # A light that flickers (e1m1, style 10), filmed from one place by the
 # software renderer and by the rasteriser: the lightmaps must be rebuilt
 # on the same frames in both.
-W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
 CFG="map e1m1\n${W10}${W10}${W10}${W10}${W10}${W10}god\nnoclip\nnotarget\nsetpos 480 256 118 90 0 0\n"
 LIT=$(i=90; while [ $i -le 150 ]; do printf '%s,' $i; i=$((i+2)); done)
 rm -f "${OUT}"/lit_sw_*.ppm "${OUT}"/lit_vk_*.ppm

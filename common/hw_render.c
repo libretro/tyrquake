@@ -123,6 +123,7 @@ typedef struct hw_texref_s {
     short       tex2;     /* sky: the front layer */
     unsigned char level;  /* freed with the level */
     unsigned char used;
+    unsigned char framed; /* twice as large, the picture in its middle */
     unsigned    sum;      /* a skin: its translated colours */
 } hw_texref_t;
 
@@ -551,10 +552,102 @@ static qboolean hw_lm_alloc_block(int w, int h, int *page, int *x, int *y)
     return false;
 }
 
-static void hw_level_texture(texture_t *t)
+/* A face of a model by itself (a box of shells) ends where its texture
+ * does, and the texture may have what no face shows: a filter would take
+ * some of that, or of the opposite side, into the face's edge.  What the
+ * faces show of a texture, in one tile of it, as from and to: false when
+ * they need more than that. */
+static float hw_tile(float low, float high, float size)
 {
+    return (float)floor((low + high) * 0.5f / size) * size;
+}
+
+static void hw_surf_span(const model_t *m, const msurface_t *s, float *low, float *high)
+{
+    int i, k;
+    for (i = 0; i < s->numedges; i++)
+    {
+        int e = m->surfedges[s->firstedge + i];
+        const float *p = m->vertexes[e >= 0 ? m->edges[e].v[0] : m->edges[-e].v[1]].position;
+        for (k = 0; k < 2; k++)
+        {
+            float f = DotProduct(p, s->texinfo->vecs[k]) + s->texinfo->vecs[k][3];
+            if (!i || f < low[k])
+                low[k] = f;
+            if (!i || f > high[k])
+                high[k] = f;
+        }
+    }
+}
+
+static qboolean hw_texture_shown(const model_t *m, const texture_t *t, int *from, int *to)
+{
+    int i, k, size[2];
+
+    if (m == cl.worldmodel || t->name[0] == '*' || t->name[0] == '+'
+        || !strncmp(t->name, "sky", 3) || t->width > 256 || t->height > 256)
+        return false;
+    size[0] = (int)t->width;
+    size[1] = (int)t->height;
+    from[0] = size[0];
+    from[1] = size[1];
+    to[0]   = to[1] = 0;
+    for (i = 0; i < m->numsurfaces; i++)
+    {
+        const msurface_t *s = &m->surfaces[i];
+        float low[2], high[2];
+        if (s->texinfo->texture != t || s->numedges < 1)
+            continue;
+        hw_surf_span(m, s, low, high);
+        for (k = 0; k < 2; k++)
+        {
+            float tile = hw_tile(low[k], high[k], (float)size[k]);
+            int   a    = (int)floor(low[k] - tile + 0.01f);
+            int   b    = (int)ceil(high[k] - tile - 0.01f);
+            if (a < 0 || b > size[k])
+                return false;
+            if (a < from[k])
+                from[k] = a;
+            if (b > to[k])
+                to[k] = b;
+        }
+    }
+    return from[0] < to[0] && from[1] < to[1];
+}
+
+/* A level of a texture into the middle of one twice as large, and around
+ * what is shown of it the nearest of that. */
+static void hw_put_framed(byte *out, const byte *in, int w, int h, int level,
+                     const int *from, const int *to)
+{
+    int x, y, k, low[2], high[2];
+    for (k = 0; k < 2; k++)
+    {
+        int size = k ? h : w;
+        low[k]   = from[k] >> level;
+        high[k]  = (to[k] + (1 << level) - 1) >> level;
+        if (high[k] > size)
+            high[k] = size;
+        if (low[k] >= high[k])
+            low[k] = high[k] - 1;
+    }
+    for (y = 0; y < h * 2; y++)
+    {
+        int v = y - h / 2;
+        const byte *row = in + (size_t)(v < low[1] ? low[1] : v >= high[1] ? high[1] - 1 : v) * w;
+        for (x = 0; x < w * 2; x++)
+        {
+            int u  = x - w / 2;
+            *out++ = row[u < low[0] ? low[0] : u >= high[0] ? high[0] - 1 : u];
+        }
+    }
+}
+
+static void hw_level_texture(const model_t *m, texture_t *t)
+{
+    int          from[2], to[2];
     hw_texref_t *r;
-    const byte  *src, *own, *rgba;
+    const byte  *src, *own, *rgba, *in;
     unsigned    *px;
     int          level, w, h;
 
@@ -582,10 +675,13 @@ static void hw_level_texture(texture_t *t)
         return;
     }
 
-    r->tex = hw_dev->tex_create((int)t->width, (int)t->height, MIPLEVELS, 0);
+    r->framed = hw_texture_shown(m, t, from, to) != 0;
+    r->tex = hw_dev->tex_create((int)t->width << r->framed, (int)t->height << r->framed,
+                                MIPLEVELS, 0);
     if (r->tex < 0)
         return;
-    px = hw_scratch_get((int)(t->width * t->height));
+    /* (one that is framed has its indices behind its colours) */
+    px = hw_scratch_get((int)(t->width * t->height) * (r->framed ? 5 : 1));
     if (!px)
         return;
     own = HL_Own(src, &rgba);
@@ -595,11 +691,20 @@ static void hw_level_texture(texture_t *t)
         h = (int)t->height >> level;
         if (w < 1 || h < 1)
             break;
+        in = own ? own + (t->offsets[level] - t->offsets[0])
+                 : (const byte *)t + t->offsets[level];
+        if (r->framed)
+        {
+            byte *framed = (byte *)(px + (size_t)t->width * t->height * 4);
+            hw_put_framed(framed, in, w, h, level, from, to);
+            in = framed;
+            w *= 2;
+            h *= 2;
+        }
         if (own)
-            hw_convert(px, own + (t->offsets[level] - t->offsets[0]), w * h,
-                       (const unsigned *)(const void *)rgba, -1, false);
+            hw_convert(px, in, w * h, (const unsigned *)(const void *)rgba, -1, false);
         else
-            hw_convert(px, (const byte *)t + t->offsets[level], w * h, hw_rgba_pal,
+            hw_convert(px, in, w * h, hw_rgba_pal,
                        t->name[0] == '{' ? 255 : -1, t->name[0] != '*');
         hw_dev->tex_upload(r->tex, level, 0, 0, w, h,
                            (const unsigned char *)px, w * 4);
@@ -627,7 +732,8 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
         const texture_t *t   = ti->texture;
         int   smax = (s->extents[0] >> 4) + 1;
         int   tmax = (s->extents[1] >> 4) + 1;
-        float tw   = 64.0f, th = 64.0f;
+        float tw   = 64.0f, th = 64.0f, ds = 0.0f, dt = 0.0f;
+        const hw_texref_t *r = hw_texref_find(t, NULL, false);
         int   page = 0, lx = 0, ly = 0;
 
         hs->surf       = s;
@@ -651,6 +757,15 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
             tw = (float)t->width;
             th = (float)t->height;
         }
+        if (t && r && r->framed)
+        {
+            float low[2], high[2];
+            hw_surf_span(m, s, low, high);
+            ds  = tw * 0.5f - hw_tile(low[0], high[0], tw);
+            dt  = th * 0.5f - hw_tile(low[1], high[1], th);
+            tw *= 2.0f;
+            th *= 2.0f;
+        }
 
         for (j = 0; j < s->numedges; j++)
         {
@@ -665,8 +780,8 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
             v->pos[0] = p[0];
             v->pos[1] = p[1];
             v->pos[2] = p[2];
-            v->st[0]  = fs / tw;
-            v->st[1]  = ft / th;
+            v->st[0]  = (fs + ds) / tw;
+            v->st[1]  = (ft + dt) / th;
             if (hs->lit)
             {
                 v->lm[0] = (fs - s->texturemins[0] + lx * 16 + 8) / (LM_PAGE * 16.0f);
@@ -774,7 +889,7 @@ static void hw_level_build(void)
         if (!hm->surfs)
             continue;
         for (j = 0; j < list[i]->numtextures; j++)
-            hw_level_texture(list[i]->textures[j]);
+            hw_level_texture(list[i], list[i]->textures[j]);
         hw_build_model(hm, verts, &cursor);
         if (hm->model == cl.worldmodel)
             hw_vis_create(hm);
