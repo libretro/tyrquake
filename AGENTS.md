@@ -193,6 +193,14 @@ The draw path is everything `retro_run` reaches while a level plays.
   `tools/halflife_kernel.c`'s sums; `tools/halflife_disc.py` puts it on a
   disc. No file of Half-Life's goes into this repository. A call or an
   instruction that is added is used there too.
+- **Its pictures keep their colours on the GPU.** `HL_KeepOwn` holds a
+  picture's own palette under the pointer to its Quake-coloured bytes and
+  the hardware renderers ask `HL_Own` for it. The software renderer has the
+  one palette, which Quake's 2D and particles index too.
+- **What the library does not say is in the state by hand.** Its memory is
+  saved whole (`HL_GameState`); what is kept beside it (`HL_HudState`,
+  the decals) has a function of its own there, or run-ahead shows
+  it wrong.
 
 ## Sound
 

@@ -12,7 +12,11 @@ would have it, for a core to draw the same.
   <out>/hl/valve/maps/hltest.bsp  to start the core with
   <out>/game/maps/hltest1.bsp, hltest2.bsp  the same with what
                              tools/halflife_game.c plays: a clock, and in the
-                             first a trigger that leads to the second
+                             first a trigger that leads to the second; and
+                             hltest3.bsp, from under a sky (gfx/env)
+  <out>/game/sprites, titles.txt, decals.wad  numbers, a weapon and a title
+                             of ours, for tools/hud_check.py: every part a
+                             plain block; and a mark for walls
   <out>/level.pak            the level and its archive, for damaged_files.py
 
 pak0.pak is linked into both.  Both have the textures without the colours
@@ -135,6 +139,88 @@ def wad3(items):
     return b"WAD3" + struct.pack("<ii", len(items), 12 + len(body)) + body + table
 
 
+def sprite(frames, kind=1, pal=None):
+    """Pictures as Half-Life's sprites are, of (width, height, bytes)"""
+    pal = pal or bytes(v for c in range(256) for v in (c, c, c))
+    w, h = frames[0][:2]
+    out = b"IDSP" + struct.pack("<iiifiiifi", 2, 2, kind, 1.0, w, h, len(frames), 0, 0)
+    out += struct.pack("<H", 256) + pal
+    for w, h, px in frames:
+        out += struct.pack("<iiiii", 0, -w // 2, h // 2, w, h) + px
+    return out
+
+
+def hud(out):
+    """What is on the screen: in the sprite "blocks" the left half is light,
+    the right half is half as bright.  Figure n is n + 1 rows of light."""
+    os.makedirs(out + "/sprites", exist_ok=True)
+    parts, arts = "", ""
+    for size, k in ((320, 1), (640, 2)):
+        w, h = 256, 64
+        px = bytearray(b"\xff" * 128 + b"\x80" * 128) * h
+        parts += "".join("%s %d blocks %d 0 %d %d\n" % (n, size, s, a * k, b * k) for n, s, a, b in (
+            ("selection", 128, 40, 10), ("cross", 0, 12, 12), ("suit_full", 0, 10, 20),
+            ("suit_empty", 128, 10, 20), ("flash_full", 0, 16, 8), ("flash_empty", 128, 16, 8),
+            ("flash_beam", 0, 4, 8), ("divider", 0, 1, 12), ("dmg_heat", 0, 16, 16)))
+        parts += "".join("bucket%d %d blocks 0 0 %d %d\n" % (n, size, 6 * k, 6 * k) for n in range(6))
+        parts += "".join("number_%d %d figures%d %d 0 %d %d\n" % (n, size, size, n * 6 * k, 6 * k, 10 * k)
+                         for n in range(10))
+        arts += "weapon %d blocks 0 0 %d %d\n" % (size, 30 * k, 10 * k)
+        arts += "weapon_s %d blocks 0 0 %d %d\n" % (size, 30 * k, 10 * k)
+        arts += "ammo %d blocks 0 0 %d %d\n" % (size, 8 * k, 8 * k)
+        arts += "crosshair %d aim 0 0 %d %d\n" % (size, 8 * k, 8 * k)
+        fig = bytes(255 if y // k <= x // (6 * k) else 0
+                    for y in range(10 * k) for x in range(60 * k))
+        open(out + "/sprites/figures%d.spr" % size, "wb").write(sprite([(60 * k, 10 * k, fig)]))
+        red = bytes(v for c in range(256) for v in (c, 0, 0))
+        side = [(16 * k, 8 * k, b"\xff" * (128 * k * k)), (8 * k, 16 * k, b"\xff" * (128 * k * k))]
+        open(out + "/sprites/%d_pain.spr" % size, "wb").write(sprite(side * 2, pal=red))
+        open(out + "/sprites/%d_train.spr" % size, "wb").write(
+            sprite([(12 * k, 12 * k, bytes([c]) * (144 * k * k)) for c in (64, 255)]))
+    open(out + "/sprites/blocks.spr", "wb").write(sprite([(w, h, bytes(px))]))
+    # a green square with a hole in the middle
+    aim = bytes(255 if 4 <= x < 12 and 4 <= y < 12 else 1 for y in range(16) for x in range(16))
+    green = b"\0\0\0" + b"\0\xff\0" * 255
+    open(out + "/sprites/aim.spr", "wb").write(sprite([(16, 16, aim)], 3, green))
+    open(out + "/sprites/hud.txt", "w").write("%d\n%s" % (parts.count("\n"), parts))
+    open(out + "/sprites/weapon_test.txt", "w").write("%d // two sizes\n%s" % (arts.count("\n"), arts))
+    # what can be left on a wall: the second is a red square, all but its edge
+    def mark(name, c, px):
+        pal = b"\xff" * 765 + c
+        return name, miptex(name, 64, 64, [px, px[:1024], px[:256], px[:64]],
+                            struct.pack("<H", 256) + pal + b"\0\0")
+    px = bytes(255 if 4 <= x < 60 and 4 <= y < 60 else 0 for y in range(64) for x in range(64))
+    open(out + "/decals.wad", "wb").write(wad3([mark(b"{other", b"\0\0\xff", px),
+                                                mark(b"{mark", b"\xff\x10\x10", px)]))
+    open(out + "/titles.txt", "w").write(
+        "$position 0.25 0.5\r\n$effect 0\r\n$color 40 80 250\r\n$color2 0 0 0\r\n"
+        "$fadein 0.1\r\n$holdtime 9\r\n$fadeout 1\r\n\r\n"
+        "TESTTITLE\r\n{\r\nMMMMMMMM\r\nMMMM\r\n}\r\n")
+
+
+def sky_box(out):
+    """A box whose sides have a colour for each quarter (sky_check.py)"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from sky_check import colour
+    os.makedirs(out + "/gfx/env", exist_ok=True)
+    for i, side in enumerate(("rt", "lf", "bk", "ft", "up", "dn")):
+        rows = b""
+        for y in range(63, -1, -1):     # (from the lowest up)
+            for x in range(64):
+                r, g, b = colour(i, x >= 32, y >= 32)
+                rows += bytes((b, g, r))
+        if side == "bk":                # one as it also may be
+            pal = b"".join(bytes(colour(i, n & 1, n & 2)[::-1]) + b"\0" for n in range(4))
+            data = b"BM" + struct.pack("<IIIIiiHHIIiiII", 1078 + 4096, 0, 1078, 40, 64, 64, 1, 8,
+                                       0, 4096, 0, 0, 0, 0) + pal + b"\0" * (1024 - len(pal))
+            data += b"".join(bytes((x >= 32) + 2 * (y >= 32) for x in range(64))
+                             for y in range(63, -1, -1))
+            open("%s/gfx/env/test%s.bmp" % (out, side), "wb").write(data)
+        else:
+            open("%s/gfx/env/test%s.tga" % (out, side), "wb").write(
+                bytes((0, 0, 2)) + b"\0" * 9 + struct.pack("<HHBB", 64, 64, 24, 0) + rows)
+
+
 def main():
     files = read_pack(sys.argv[1])
     out = sys.argv[2]
@@ -230,6 +316,13 @@ def main():
         lumps[ENT] = "\n".join([world] + keep[1:] + own).encode("latin-1") + b"\0"
         return write_bsp(30, lumps)
 
+    # and one from under the sky, with a camera that wants the player at once
+    under = [re.sub(r'"origin" "[^"]*"', '"origin" "60 900 96"', e)
+             if '"info_player_start"' in e else e for e in keep[1:]]
+    under.append('{\n"classname" "trigger_camera"\n"origin" "60 900 96"\n}')
+    lumps[ENT] = "\n".join([world.replace('"none"', '"test"')] + under).encode("latin-1") + b"\0"
+    outside = write_bsp(30, lumps)
+
     write_pack(out + "/quake/id1/pak1.pak", [("maps/hltest.bsp", quake)])
     write_pack(out + "/level.pak", [("maps/hltest.bsp", theirs),
                                     ("test.wad", wad3(archive))])
@@ -245,6 +338,9 @@ def main():
     os.makedirs(out + "/game/maps", exist_ok=True)
     open(out + "/game/maps/hltest1.bsp", "wb").write(played("hltest2"))
     open(out + "/game/maps/hltest2.bsp", "wb").write(played(""))
+    open(out + "/game/maps/hltest3.bsp", "wb").write(outside)
+    hud(out + "/game")
+    sky_box(out + "/game")
     for d in ("quake", "hl"):
         link = out + "/" + d + "/id1/pak0.pak"
         if not os.path.lexists(link):

@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <compat/intrinsics.h>
 
 #include "quakedef.h"
+#include "hl_decal.h"
 #include "r_local.h"
 #include "sys.h"
 
@@ -900,6 +901,8 @@ void R_DrawSurface(void)
 
       pcolumndest += horzblockstep;
    }
+   if (HL_SurfDecals(r_drawsurf.surf))
+      HL_PaintDecals();
 }
 
 

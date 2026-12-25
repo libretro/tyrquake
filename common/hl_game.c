@@ -61,7 +61,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
-#include "hl_local.h"
+#include "hl_hud.h"
+#include "hl_x86.h"
 #include "host.h"
 #include "keys.h"
 #include "screen.h"
@@ -90,6 +91,7 @@ hl_movevars_t *hl_movevars_at;
 hl_engine_t hl_engine;
 char *hl_physinfo, *hl_userinfo;
 static int hl_num_usermsgs;
+static char hl_usermsgs[HL_USERMSGS][32];
 
 /* Strings live as long as a level; the game's own constants are named by
  * how far they are from here. */
@@ -380,7 +382,7 @@ FILES
 
 ===============================================================================
 */
-static byte *
+byte *
 HL_LoadFile(const char *name, int *length)
 {
     int64_t len;
@@ -805,6 +807,7 @@ HL_CreateNamed(int classname)
 	HL_FreeEdict(e);
 	return NULL;
     }
+    HL_HudWeapon(HL_STRING(classname));
     return e;
 }
 
@@ -1466,16 +1469,15 @@ HL_WriteString(const char *s)
 static int
 HL_RegUserMsg(const char *name, int size)
 {
-    static char names[HL_USERMSGS][32];
     int i;
 
     for (i = 0; i < hl_num_usermsgs; i++)
-	if (!strcmp(names[i], name))
+	if (!strcmp(hl_usermsgs[i], name))
 	    return 64 + i;
     if (hl_num_usermsgs == 192)
 	return 0;
-    strlcpy(names[i], name, sizeof(names[i]));
-    HL_ClientUserMessage(64 + i, names[i], size);
+    strlcpy(hl_usermsgs[i], name, sizeof(hl_usermsgs[i]));
+    HL_ClientUserMessage(64 + i, hl_usermsgs[i], size);
     hl_num_usermsgs++;
     return 64 + i;
 }
@@ -1830,7 +1832,7 @@ static void HL_QueryCvar(const hl_edict_t *e, const char *n) { (void)e; (void)n;
 static void HL_QueryCvar2(const hl_edict_t *e, const char *n, int i) { (void)e; (void)n; (void)i; }
 static int HL_CheckParm(char *p, hl_ref_t *n) { (void)p; if (n) *n = 0; return 0; }
 static int HL_NumEntities(void) { return hls.num_edicts; }
-static void HL_StaticDecal(const float *o, int d, int e, int m) { (void)m; HL_ClientDecal(o, d, e); }
+static void HL_StaticDecal(const float *o, int d, int e, int m) { (void)m; HL_ClientDecal(o, d, e, true); }
 static void HL_EndSection(const char *n) { (void)n; Cbuf_AddText("disconnect\n"); }
 
 static void
@@ -2328,7 +2330,9 @@ HL_StartMap(const char *map)
     if (!HL_LoadWorld(map, NULL))
 	return true;
     HL_SpawnEntities(hls.worldmodel->entities);
-    HL_ActivateLevel(true);
+    /* (a camera may take hold of the player as the level begins: he is not
+     * there while it settles.  It is begun as if walked in on.) */
+    HL_ActivateLevel(HL_FindByString(NULL, "classname", "trigger_camera") == hl_edicts);
     HL_PutPlayer();
     HL_ClientBegin();
     return true;
@@ -2345,6 +2349,14 @@ HL_StopGame(void)
     memset(&hls, 0, sizeof(hls));
     HL_ForgetLevels();
     return true;
+}
+
+void
+HL_AbandonGame(void)
+{
+    HL_DropGame();
+    memset(&hls, 0, sizeof(hls));
+    HL_ForgetLevels();
 }
 
 void
@@ -2407,6 +2419,182 @@ HL_Init(void)
     HL_ClientInit();
 }
 
+static float hl_carry;		/* what of the player's time is not a millisecond yet */
+
+/*
+================
+HL_GameState
+
+A save state: the library's memory, and what the server has beside it.
+What it was made from comes from the same files: the level by its name, the
+library by its sum.
+================
+*/
+typedef struct { char map[64]; int library, entities; } hl_statehead_t;
+
+/* Whether the level a state was made in is what is played, or can be */
+qboolean
+HL_EnterState(state_t *st)
+{
+    hl_statehead_t h;
+
+    memset(&h, 0, sizeof(h));
+    if (!st->loading) {
+	strlcpy(h.map, hls.name, sizeof(h.map));
+	h.library = HL_GuestSum();
+	h.entities = HL_EDICTS;
+    }
+    State_String(st, h.map, sizeof(h.map));
+    State_Word(st, &h.library);
+    State_Word(st, &h.entities);
+    if (!st->loading)
+	return true;
+    if (st->failed || h.entities != HL_EDICTS)
+	return false;
+    if (!hls.active || strcmp(hls.name, h.map)) {
+	if (!HL_OpenForLoad(h.map) || HL_GuestSum() != h.library)
+	    return false;
+	HL_ForgetLevels();
+	if (!HL_LoadWorld(h.map, NULL))
+	    return false;
+	hls.active = true;
+	HL_ClientBegin();
+    }
+    return HL_GuestSum() == h.library;
+}
+
+static void
+HL_ServerState(state_t *st)
+{
+    hl_ref_t view = hls.view ? HL_Ref(hls.view) : 0;
+    int leaf = hls.seen_from ? (int)(hls.seen_from - hls.worldmodel->leafs) : -1;
+
+    State_Word(st, &hls.paused);
+    State_Double(st, &hls.time);
+    State_Word(st, &hls.group_op);
+    State_Double(st, &hls.seen_time);
+    State_Range(st, &leaf, -1, hls.worldmodel->numleafs);
+    State_Word(st, &hls.frametime);
+    State_Double(st, &hls.player_time);
+    State_Words(st, &hls.frames, 1);
+    State_Word(st, &hl_carry);
+    State_String(st, hls.startspot, sizeof(hls.startspot));
+    State_Bytes(st, hls.styles, (int)sizeof(hls.styles));
+    State_Range(st, &hls.num_edicts, 2, HL_EDICTS);
+    State_String(st, hls.next_map, sizeof(hls.next_map));
+    State_String(st, hls.next_spot, sizeof(hls.next_spot));
+    State_Word(st, &hls.next_landmark);
+    State_String(st, hls.next_load, sizeof(hls.next_load));
+    State_Words(st, &view, 1);
+    State_Words(st, &hl_cvars, 1);
+    State_String(st, hl_commands, sizeof(hl_commands));
+    State_Range(st, &hl_strings_used, 0, HL_STRING_BYTES);
+    State_Block(st, hl_string_hash, HL_STRING_HASH);
+    if (st->loading) {
+	int i;
+	hls.seen_from = leaf < 0 ? NULL : hls.worldmodel->leafs + leaf;
+	hls.view = view ? HL_EdictAt(view) : NULL;
+	for (i = 0; i < HL_STYLES; i++)
+	    hls.styles[i][63] = 0;
+	for (i = 0; i < HL_STRING_HASH; i++)
+	    if (hl_string_hash[i] >= HL_STRING_BYTES)
+		st->failed = true;
+    }
+    if (!hl_layout.third)
+	State_Block(st, hl_thirds, HL_EDICTS * (int)(sizeof(*hl_thirds) / 4));
+}
+
+/* The names of what it has loaded, and where the library has a copy */
+static void
+HL_NamesState(state_t *st)
+{
+    static hl_ref_t given[HL_MODELS];
+    static uint32_t sizes[HL_MODELS];
+    static qboolean fresh[HL_MODELS];
+    char name[MAX_QPATH];
+    int i, count = 0;
+
+    for (i = 1; i < HL_MODELS && !st->loading; i++)
+	if (hls.models_name[i][0])
+	    count = i + 1;
+    State_Range(st, &count, 2, HL_MODELS);
+    memset(given, 0, sizeof(given));
+    memset(sizes, 0, sizeof(sizes));
+    for (i = 1; i < count && !st->failed; i++) {
+	strlcpy(name, hls.models_name[i], sizeof(name));
+	given[i] = hls.given[i];
+	State_String(st, name, sizeof(name));
+	State_Words(st, &given[i], 1);
+	fresh[i] = given[i] != hls.given[i] || strcmp(name, hls.models_name[i]);
+	if (st->loading && strcmp(name, hls.models_name[i])) {
+	    strlcpy(hls.models_name[i], name, sizeof(hls.models_name[i]));
+	    hls.models[i] = name[0] ? Mod_ForName(name, false) : NULL;
+	    if (name[0] && !hls.models[i])
+		st->failed = true;
+	}
+	cl.model_precache[i] = hls.models[i];
+	if (given[i]) {
+	    const studio_t *s = Studio_Data(hls.models[i]);
+	    if (!s || given[i] < 0x10000 || (uint32_t)s->hdr->length > x86_size
+		|| given[i] > x86_size - (uint32_t)s->hdr->length) {
+		st->failed = true;
+		return;
+	    }
+	    sizes[i] = (uint32_t)s->hdr->length;
+	}
+    }
+    if (st->loading && !st->failed) {
+	for (i = count; i < HL_MODELS; i++) {
+	    hls.models_name[i][0] = 0;
+	    hls.models[i] = cl.model_precache[i] = NULL;
+	}
+	memcpy(hls.given, given, sizeof(given));
+    }
+    count = 0;
+    for (i = 0; i < HL_SOUNDS && !st->loading; i++)
+	if (hls.sounds_name[i][0])
+	    count = i + 1;
+    State_Range(st, &count, 0, HL_SOUNDS);
+    for (i = 0; i < HL_SOUNDS && !st->failed; i++) {
+	if (i < count)
+	    State_String(st, hls.sounds_name[i], sizeof(hls.sounds_name[i]));
+	else if (st->loading)
+	    hls.sounds_name[i][0] = 0;
+    }
+    count = 0;
+    for (i = 0; i < HL_EVENTS && !st->loading; i++)
+	if (hls.events_name[i][0])
+	    count = i + 1;
+    State_Range(st, &count, 0, HL_EVENTS);
+    for (i = 0; i < HL_EVENTS && !st->failed; i++) {
+	if (i < count)
+	    State_String(st, hls.events_name[i], sizeof(hls.events_name[i]));
+	else if (st->loading)
+	    hls.events_name[i][0] = 0;
+    }
+    State_Range(st, &hl_num_usermsgs, 0, 192);
+    for (i = 0; i < hl_num_usermsgs && !st->failed; i++)
+	State_String(st, hl_usermsgs[i], sizeof(hl_usermsgs[i]));
+    if (st->failed)
+	return;
+
+    HL_GuestState(st, given, sizes, HL_MODELS);
+    for (i = 1; i < HL_MODELS && st->loading && !st->failed; i++)
+	if (given[i] && fresh[i])
+	    memcpy(HL_At(given[i], sizes[i]), Studio_Data(hls.models[i])->hdr, sizes[i]);
+}
+
+void
+HL_GameState(state_t *st)
+{
+    HL_NamesState(st);
+    if (!st->failed)
+	HL_ServerState(st);
+    HL_WorldState(st);
+    HL_PhysicsState(st);
+    HL_ClientState(st);
+}
+
 /*
 ================
 HL_Frame
@@ -2418,7 +2606,6 @@ nothing of the game's on the way back.
 void
 HL_Frame(void)
 {
-    static float carry;
     hl_usercmd_t cmd;
     float ms;
     int i;
@@ -2451,9 +2638,9 @@ HL_Frame(void)
 	EV2(HL_Edict(i))->effects &= ~(EF_MUZZLEFLASH | HL_EF_NOINTERP);
 
     /* (the player's time is in whole milliseconds) */
-    ms = (float)(host_frametime * 1000.0) + carry;
+    ms = (float)(host_frametime * 1000.0) + hl_carry;
     HL_ClientMove(&cmd, (int)ms);
-    carry = ms - (int)ms;
+    hl_carry = ms - (int)ms;
     hls.player_time = hls.time + host_frametime - cmd.msec * 0.001;
     if (cmd.msec)
 	HL_RunPlayer(&cmd);

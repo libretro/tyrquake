@@ -611,6 +611,12 @@ typedef struct render_backend_s {
      * the status bar).  NULL: the software path writes vid.buffer. */
     void     (*queue_2d_tile_clear)(int x, int y, int w, int h,
                                     const qpic_t *tile);
+
+    /* Draw_Part: the w by h part at s, t of a pic (NULL: white), scale times
+     * as large; tint NULL when its bytes are colours.  NULL where the
+     * software renderer's picture is the one that is shown. */
+    void     (*queue_2d_part)(int x, int y, const qpic_t *pic, int s, int t,
+                              int w, int h, int scale, const byte *tint);
 } render_backend_t;
 
 /* The active backend.  Set by rhi_init(), read by every

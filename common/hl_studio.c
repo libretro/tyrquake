@@ -131,7 +131,7 @@ Studio_Skins(studio_t *st, const char *name)
     for (i = 0; i < hdr->numtextures; i++, tex++) {
 	const byte *in;
 	byte map[256], *out;
-	int count = tex->width * tex->height;
+	int edge, count = tex->width * tex->height;
 
 	if (tex->width < 1 || tex->height < 1 || tex->width > 1024
 	    || tex->height > 1024)
@@ -141,10 +141,19 @@ Studio_Skins(studio_t *st, const char *name)
 	HL_PaletteMap(map, in + count, 256);
 	if (tex->flags & STUDIO_MASKED)
 	    map[255] = 255;
-	out = (byte *)Hunk_Alloc(count);
+	/* A triangle's edge is rounded, so the software renderer can step one
+	 * texel off the skin: what it finds there is the skin's edge again. */
+	edge = tex->width + 1;
+	out = (byte *)Hunk_Alloc(count + 2 * edge) + edge;
 	for (j = 0; j < count; j++)
 	    out[j] = map[in[j]];
+	for (j = 0; j < edge; j++) {
+	    out[j - edge] = out[j ? j - 1 : 0];
+	    out[count + j] = out[count - tex->width
+				 + (j < tex->width ? j : tex->width - 1)];
+	}
 	st->skins[i] = out;
+	HL_KeepOwn(out, in, HL_OwnPalette(in + count, (tex->flags & STUDIO_MASKED) ? 255 : -1));
     }
 }
 

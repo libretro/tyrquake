@@ -48,7 +48,7 @@
 #define STATE_MAGIC   0x54535154	/* "TQST" */
 #define STATE_VERSION 1
 
-enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO };
+enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE };
 
 typedef struct {
     int magic;
@@ -422,6 +422,8 @@ State_Game(state_t *st, const state_header_t *h)
 	SV_WorldState(st);
 	SV_State(st);
     }
+    if (h->kind == STATE_HALFLIFE)
+	HL_GameState(st);
     if (h->kind != STATE_IDLE) {
 	CL_State(st);
 	CL_TEntState(st);
@@ -430,6 +432,8 @@ State_Game(state_t *st, const state_header_t *h)
     }
     Cmd_State(st);
     S_State(st);
+    if (h->kind == STATE_HALFLIFE)
+	HL_LevelsState(st);
     if (h->kind != STATE_IDLE)
 	R_PartState(st);
 }
@@ -477,6 +481,10 @@ State_Kind(int *kind)
 	*kind = STATE_DEMO;
 	return !sv.active && cls.demofile != NULL;
     }
+    if (HL_Active()) {
+	*kind = STATE_HALFLIFE;
+	return true;
+    }
     if (sv.active) {
 	int i;
 	*kind = STATE_LEVEL;
@@ -495,7 +503,11 @@ State_Kind(int *kind)
 size_t
 State_Size(void)
 {
-    return (size_t)CORE_STATE_KB * 1024;
+    size_t size = (size_t)CORE_STATE_KB * 1024;
+
+    /* (Half-Life's library has a memory of its own, and the levels that
+     * have been left are kept) */
+    return COM_HalfLifeDir(0) ? size * HL_STATE_SIZES : size;
 }
 
 static qboolean
@@ -531,7 +543,8 @@ State_Write(byte *data, size_t size, int kind, qboolean packed)
 	h.demo_level = cls.demolevel;
 	h.demo_at    = CL_DemoTell();
 	strlcpy(name, cls.demoname, sizeof(name));
-    }
+    } else if (kind == STATE_HALFLIFE)
+	strlcpy(name, cl.mapname, sizeof(name));
 
     memset(&st, 0, sizeof(st));
     st.data   = data;
@@ -540,6 +553,8 @@ State_Write(byte *data, size_t size, int kind, qboolean packed)
     State_Words(&st, &h, HEADER_WORDS);
     State_String(&st, name, sizeof(name));
     State_Cvars(&st);
+    if (kind == STATE_HALFLIFE && !HL_EnterState(&st))
+	return false;
     State_Game(&st, &h);
     if (st.failed)
 	return false;
@@ -559,11 +574,9 @@ State_Save(void *data, size_t size)
 
     if (!host_initialized || size < State_Size() || !State_Kind(&kind))
 	return false;
-    /* (the state of Half-Life's game is in its library, out of reach) */
-    if (HL_Active())
-	return false;
     /* (a level with more in it than there is room for as it stands) */
-    return State_Write((byte *)data, State_Size(), kind, false)
+    return (kind != STATE_HALFLIFE
+	    && State_Write((byte *)data, State_Size(), kind, false))
 	|| State_Write((byte *)data, State_Size(), kind, true);
 }
 
@@ -692,6 +705,12 @@ State_Read(state_t *st, const state_header_t *h, const char *name)
 	ok = State_EnterLevel(h, name, st);
     else if (h->kind == STATE_DEMO)
 	ok = State_EnterDemo(h, name, st);
+    else if (h->kind == STATE_HALFLIFE) {
+	State_Cvars(st);
+	if (sv.active || cls.demoplayback)
+	    State_Leave();
+	ok = HL_EnterState(st);
+    }
     else {
 	State_Leave();
 	State_Cvars(st);
@@ -702,6 +721,8 @@ State_Read(state_t *st, const state_header_t *h, const char *name)
     }
     if (!ok) {
 	/* half a game is none */
+	if (h->kind == STATE_HALFLIFE)
+	    HL_AbandonGame();
 	State_Leave();
 	SCR_EndLoadingPlaque();
 	return false;
@@ -761,7 +782,7 @@ State_Load(const void *data, size_t size)
     st->size   = (size_t)h->used;
     st->packed = h->packed != 0;
     State_String(st, load.name, sizeof(load.name));
-    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_DEMO
+    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_HALFLIFE
 	|| h->signon < 0 || h->signon > SIGNONS)
 	return false;
     if (h->kind != STATE_IDLE && !load.name[0])

@@ -939,6 +939,52 @@ Draw_StringScaled(int x, int y, char *str, int scale)
     }
 }
 
+void
+Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
+	  const byte *tint)
+{
+    const int w = part->w * scale, h = part->h * scale;
+    const int first = x < 0 ? -x : 0, up = y < 0 ? -y : 0;
+    const int last = x + w > (int)vid.width ? (int)vid.width - x : w;
+    const int down = y + h > (int)vid.height ? (int)vid.height - y : h;
+    byte adds[256][3];
+    int i, j, u, v;
+
+    if (first >= last || up >= down)
+	return;
+    if (g_rhi && g_rhi->queue_2d_part) {
+	g_rhi->queue_2d_part(x, y, pic, part->s, part->t, part->w, part->h,
+			     scale, tint);
+	return;
+    }
+    if (tint)
+	for (i = 0; i < 256; i++)
+	    for (j = 0; j < 3; j++)
+		adds[i][j] = (byte)(tint[j] * i / 255);
+    for (v = up; v < down; v++) {
+	const byte *in = pic ? pic->data + (part->t + v / scale) * pic->width + part->s : NULL;
+	byte *out = vid.buffer + (y + v) * vid.rowbytes + x;
+	int left = scale - first % scale, at = first / scale;
+	for (u = first; u < last; u++) {
+	    const int c = in ? in[at] : 255;
+	    if (!--left) {
+		left = scale;
+		at++;
+	    }
+	    if (!tint) {
+		if (c != TRANSPARENT_COLOR)
+		    out[u] = (byte)c;
+	    } else if (c) {
+		const byte *there = host_basepal + out[u] * 3, *add = adds[c];
+		const int red = there[0] + add[0], green = there[1] + add[1];
+		const int blue = there[2] + add[2];
+		out[u] = palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
+				[blue > 255 ? 63 : blue >> 2];
+	    }
+	}
+    }
+}
+
 
 #define CONBACK_CHAR_W	8
 #define CONBACK_CHAR_H	8

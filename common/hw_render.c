@@ -21,6 +21,8 @@
 #include "hl_api.h"
 #include "hl_client.h"
 #include "hl_studio.h"
+#include "halflife.h"
+#include "hl_decal.h"
 #include "hl_server.h"
 #include "hw_kernel.h"
 #include "hw_render.h"
@@ -548,7 +550,7 @@ static qboolean hw_lm_alloc_block(int w, int h, int *page, int *x, int *y)
 static void hw_level_texture(texture_t *t)
 {
     hw_texref_t *r;
-    const byte  *src;
+    const byte  *src, *own, *rgba;
     unsigned    *px;
     int          level, w, h;
 
@@ -582,14 +584,19 @@ static void hw_level_texture(texture_t *t)
     px = hw_scratch_get((int)(t->width * t->height));
     if (!px)
         return;
+    own = HL_Own(src, &rgba);
     for (level = 0; level < MIPLEVELS; level++)
     {
         w = (int)t->width >> level;
         h = (int)t->height >> level;
         if (w < 1 || h < 1)
             break;
-        hw_convert(px, (const byte *)t + t->offsets[level], w * h, hw_rgba_pal,
-                   t->name[0] == '{' ? 255 : -1, t->name[0] != '*');
+        if (own)
+            hw_convert(px, own + (t->offsets[level] - t->offsets[0]), w * h,
+                       (const unsigned *)(const void *)rgba, -1, false);
+        else
+            hw_convert(px, (const byte *)t + t->offsets[level], w * h, hw_rgba_pal,
+                       t->name[0] == '{' ? 255 : -1, t->name[0] != '*');
         hw_dev->tex_upload(r->tex, level, 0, 0, w, h,
                            (const unsigned char *)px, w * 4);
     }
@@ -893,14 +900,18 @@ static hw_texref_t *hw_sprite_texture(const byte *texdata, int tex_w, int tex_h,
                                       int transparent_idx)
 {
     hw_texref_t *r = hw_texref_find(texdata, NULL, true);
+    const byte *own, *rgba;
     if (!r)
         return NULL;
     if (r->tex < 0 || r->w != tex_w || r->h != tex_h)
     {
         if (r->tex >= 0)
             hw_dev->tex_destroy(r->tex);
-        r->tex   = hw_tex_from_indexed(texdata, tex_w, tex_h, hw_rgba_pal,
-                                       transparent_idx, false);
+        own      = HL_Own(texdata, &rgba);
+        r->tex   = own ? hw_tex_from_indexed(own, tex_w, tex_h,
+                                             (const unsigned *)(const void *)rgba, -1, false)
+                       : hw_tex_from_indexed(texdata, tex_w, tex_h, hw_rgba_pal,
+                                             transparent_idx, false);
         r->w     = tex_w;
         r->h     = tex_h;
         r->level = 1;
@@ -923,6 +934,106 @@ static int hw_pic_make(const qpic_t *pic)
         r->h   = pic->height;
     }
     return r->tex;
+}
+
+/* One of Half-Life's, that goes with the level: light is white, and the byte
+ * how much of it */
+static int hw_part_make(const qpic_t *pic, qboolean light)
+{
+    static const byte lit = 0;
+    hw_texref_t *r = hw_texref_find(pic, &lit, true);
+    unsigned pal[256];
+    int i;
+    if (!r)
+        return -1;
+    if (r->tex < 0 || r->w != pic->width || r->h != pic->height)
+    {
+        for (i = 0; i < 256; i++)
+        {
+            memset(&pal[i], 255, 4);
+            ((unsigned char *)&pal[i])[3] = (unsigned char)i;
+        }
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        r->tex   = hw_tex_from_indexed(pic->data, pic->width, pic->height,
+                                       light ? pal : hw_rgba_pal, light ? -1 : 255, false);
+        r->w     = pic->width;
+        r->h     = pic->height;
+        r->level = 1;
+    }
+    return r->tex;
+}
+
+static void hw_preload_part(const qpic_t *pic, qboolean light)
+{
+    hw_part_make(pic, light);
+}
+
+/* What is left on walls: of one colour, and the byte how much of it */
+static int hw_mark_make(const hl_mark_t *mark)
+{
+    hw_texref_t *r = hw_texref_find(mark->data, NULL, true);
+    unsigned pal[256];
+    int i;
+    if (!r)
+        return -1;
+    if (r->tex < 0 || r->w != mark->w || r->h != mark->h)
+    {
+        for (i = 0; i < 256; i++)
+        {
+            unsigned char *c = (unsigned char *)&pal[i];
+            memcpy(c, mark->color, 3);
+            c[3] = (unsigned char)i;
+        }
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        r->tex   = hw_tex_from_indexed(mark->data, mark->w, mark->h, pal, -1, false);
+        r->w     = mark->w;
+        r->h     = mark->h;
+        r->level = 1;
+    }
+    return r->tex;
+}
+
+static void hw_preload_mark(const hl_mark_t *mark)
+{
+    hw_mark_make(mark);
+}
+
+/* A side of the box round one of Half-Life's levels, in its own colours */
+static int hw_skyside_make(int i)
+{
+    const int w = hl_sky.width[i], h = hl_sky.height[i];
+    hw_texref_t *r = hw_texref_find(hl_sky.rgb[i], NULL, true);
+    unsigned *px;
+    int j;
+    if (!r)
+        return -1;
+    if (r->tex < 0 || r->w != w || r->h != h)
+    {
+        px = hw_scratch_get(w * h);
+        if (!px)
+            return -1;
+        for (j = 0; j < w * h; j++)
+        {
+            memcpy(&px[j], hl_sky.rgb[i] + j * 3, 3);
+            ((unsigned char *)&px[j])[3] = 255;
+        }
+        if (r->tex >= 0)
+            hw_dev->tex_destroy(r->tex);
+        r->tex = hw_dev->tex_create(w, h, 1, HW_TEX_LINEAR_CLAMP);
+        if (r->tex >= 0)
+            hw_dev->tex_upload(r->tex, 0, 0, 0, w, h, (const unsigned char *)px, w * 4);
+        r->w     = w;
+        r->h     = h;
+        r->level = 1;
+    }
+    return r->tex;
+}
+
+static qboolean hw_has_skybox(void)
+{
+    return cl.worldmodel && cl.worldmodel->halflife && hl_sky.sides;
 }
 
 /* Textures for everything the level can show, made while it loads so
@@ -972,6 +1083,14 @@ static void hw_preload(void)
 
     hw_preload_poses();
     Draw_PrecachePics(hw_preload_pic);
+    if (HL_Active())
+    {
+        HL_HudPics(hw_preload_part);
+        HL_EachMark(hw_preload_mark);
+    }
+    if (hw_has_skybox())
+        for (i = 0; i < HL_SKY_SIDES; i++)
+            hw_skyside_make(i);
 
     if (wad_base && wad_lumps)
         for (i = 0; i < wad_numlumps; i++)
@@ -1542,6 +1661,8 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
 
     if (!r || r->tex < 0)
         return;
+    if ((flags & SURF_DRAWSKY) && hw_has_skybox())
+        return;             /* it is there already */
     if (flags & SURF_DRAWSKY)
         hw_add_draw(HW_PIPE_SKY, hw_level_vb, r->tex,
                     r->tex2 >= 0 ? r->tex2 : hw_tex_white,
@@ -1645,6 +1766,178 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
     hw_chain_add(hs, R_TextureAnimation(e, s->texinfo->texture), set);
 }
 
+/* The part of a polygon on one side of a line of its texture's: s (which
+ * is 0) or t is at least, or at most, a number.  in and out have room for
+ * one more than there are. */
+#define HW_DECAL_VERTS 72
+typedef struct { float pos[3], st[2]; } hw_cut_t;
+static int hw_cut(const hw_cut_t *in, int n, hw_cut_t *out, int which, float at, float sign)
+{
+    int i, j, count = 0;
+    for (i = 0; i < n && count < HW_DECAL_VERTS - 2; i++)
+    {
+        const hw_cut_t *a = &in[i], *b = &in[(i + 1) % n];
+        const float da = (a->st[which] - at) * sign, db = (b->st[which] - at) * sign;
+        if (da >= 0.0f)
+            out[count++] = *a;
+        if ((da > 0.0f && db < 0.0f) || (da < 0.0f && db > 0.0f))
+        {
+            const float f = da / (da - db);
+            for (j = 0; j < 3; j++)
+                out[count].pos[j] = a->pos[j] + (b->pos[j] - a->pos[j]) * f;
+            for (j = 0; j < 2; j++)
+                out[count].st[j] = a->st[j] + (b->st[j] - a->st[j]) * f;
+            count++;
+        }
+    }
+    return count;
+}
+
+/* What is left on one surface of a model, from there on: the part of it
+ * that each covers is drawn over it, cut where the light has its samples,
+ * so that the light at the corners makes that between.  org is the eye in
+ * the model's space, consts of hw_decal_consts. */
+static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
+                           const vec3_t org, unsigned consts)
+{
+    static hw_cut_t whole[HW_DECAL_VERTS], a[HW_DECAL_VERTS], b[HW_DECAL_VERTS],
+                    strip[HW_DECAL_VERTS];
+    static unsigned char light[LM_MAX_BLOCK * LM_MAX_BLOCK * 4];
+    const int smax = (s->extents[0] >> 4) + 1, tmax = (s->extents[1] >> 4) + 1;
+    const mtexinfo_t *ti = s->texinfo;
+    const float side = DotProduct(org, s->plane->normal) - s->plane->dist;
+    int i, j, k, n;
+
+    if (   ((s->flags & SURF_PLANEBACK) ? side > 0.0f : side < 0.0f)
+        || s->numedges < 3 || s->numedges > HW_DECAL_VERTS - 8
+        || smax > LM_MAX_BLOCK || tmax > LM_MAX_BLOCK)
+        return;
+    R_BuildLightMapHW(s, light, smax * 4, s->dlightframe == r_framecount);
+    for (i = 0; i < s->numedges; i++)
+    {
+        const int e = m->surfedges[s->firstedge + i];
+        const float *p = e >= 0 ? m->vertexes[m->edges[e].v[0]].position
+                                : m->vertexes[m->edges[-e].v[1]].position;
+        VectorCopy(p, whole[i].pos);
+        for (k = 0; k < 2; k++)
+            whole[i].st[k] = DotProduct(p, ti->vecs[k]) + ti->vecs[k][3] - s->texturemins[k];
+    }
+    for (; d; d = d->next)
+    {
+        const float w = d->mark->w * d->ds, h = d->mark->h * d->dt;
+        const float s0 = d->at.s - s->texturemins[0] - w * 0.5f;
+        const float t0 = d->at.t - s->texturemins[1] - h * 0.5f;
+        const int tex = hw_mark_make(d->mark);
+        const unsigned first = hw_num_indices;
+        if (tex < 0)
+            continue;
+        n = hw_cut(whole, s->numedges, a, 0, s0, 1.0f);
+        n = hw_cut(a, n, b, 0, s0 + w, -1.0f);
+        n = hw_cut(b, n, a, 1, t0, 1.0f);
+        n = hw_cut(a, n, b, 1, t0 + h, -1.0f);
+        if (n < 3)
+            continue;
+        memcpy(a, b, (size_t)n * sizeof(a[0]));
+        for (j = (int)floorf(qmax(t0, 0.0f)) >> 4; j < tmax && j * 16 < t0 + h; j++)
+        {
+            int ns = hw_cut(a, n, b, 1, (float)(j * 16), 1.0f);
+            ns = hw_cut(b, ns, strip, 1, (float)(j * 16 + 16), -1.0f);
+            if (ns < 3)
+                continue;
+            for (i = (int)floorf(qmax(s0, 0.0f)) >> 4; i < smax && i * 16 < s0 + w; i++)
+            {
+                hw_vertex_t *out;
+                static hw_cut_t cell[HW_DECAL_VERTS];
+                int nc = hw_cut(strip, ns, b, 0, (float)(i * 16), 1.0f);
+                nc = hw_cut(b, nc, cell, 0, (float)(i * 16 + 16), -1.0f);
+                if (nc < 3 || !hw_room((unsigned)nc, (unsigned)(nc - 2) * 3))
+                    continue;
+                out = &hw_frame.verts[hw_num_verts];
+                for (k = 0; k < nc; k++, out++)
+                {
+                    const float ls = cell[k].st[0] / 16.0f, lt = cell[k].st[1] / 16.0f;
+                    const float fs = ls - i, ft = lt - j;
+                    const unsigned char *l = &light[(j * smax + i) * 4];
+                    const int right = i < smax - 1 ? 4 : 0;
+                    const int down = j < tmax - 1 ? smax * 4 : 0;
+                    byte color[4];
+                    int c;
+                    for (c = 0; c < 3; c++)
+                    {
+                        const float v = (l[c] * (1.0f - fs) + l[c + right] * fs) * (1.0f - ft)
+                                      + (l[c + down] * (1.0f - fs) + l[c + down + right] * fs) * ft;
+                        color[c] = (byte)(v * 2.0f > 255.0f ? 255.0f : v * 2.0f);
+                    }
+                    color[3] = 255;
+                    hwk_vertex(out, hwk_set(cell[k].pos[0], cell[k].pos[1], cell[k].pos[2]),
+                               (cell[k].st[0] - s0) / w, (cell[k].st[1] - t0) / h, color);
+                }
+                for (k = 2; k < nc; k++)
+                {
+                    hw_frame.indices[hw_num_indices++] = hw_num_verts;
+                    hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k - 1;
+                    hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k;
+                }
+                hw_num_verts += (unsigned)nc;
+            }
+        }
+        if (hw_num_indices > first)
+            hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, tex, hw_tex_white, consts, first,
+                        hw_num_indices - first, HW_DRAW_SCISSOR);
+    }
+}
+
+/* Constants to draw over what is there already with others, a hair before it */
+static unsigned hw_decal_consts(unsigned consts)
+{
+    unsigned ci;
+    hw_consts_t *c = hw_new_consts(&ci);
+    int i;
+    memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
+    for (i = 0; i < 4; i++)
+        c->mvp[i * 4 + 2] -= c->mvp[i * 4 + 3] * 2.0e-5f;
+    c->params[0] = 1.0f;
+    return ci;
+}
+
+static void hw_draw_model_decals(const model_t *m, const vec3_t org, unsigned consts)
+{
+    unsigned mine = ~0u;
+    int i;
+    for (i = 0; i < m->nummodelsurfaces; i++)
+    {
+        msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
+        const hl_decal_t *d = HL_SurfDecals(s);
+        if (!d)
+            continue;
+        if (mine == ~0u)
+            mine = hw_decal_consts(consts);
+        hw_draw_decals(m, s, d, org, mine);
+    }
+}
+
+/* Model to world: x forward, y left, z up; and the eye in the model's space */
+static void hw_brush_place(const entity_t *e, float *model, vec3_t org)
+{
+    vec3_t fwd, right, up, rel;
+    int i;
+
+    AngleVectors(e->angles, fwd, right, up);
+    VectorSubtract(r_origin, e->origin, rel);
+    org[0] = DotProduct(rel, fwd);
+    org[1] = -DotProduct(rel, right);
+    org[2] = DotProduct(rel, up);
+    for (i = 0; i < 3; i++)
+    {
+        model[0 * 4 + i] = fwd[i];
+        model[1 * 4 + i] = -right[i];
+        model[2 * 4 + i] = up[i];
+        model[3 * 4 + i] = e->origin[i];
+    }
+    model[3] = model[7] = model[11] = 0.0f;
+    model[15] = 1.0f;
+}
+
 static void hw_draw_glass(const entity_t *e)
 {
     const model_t *m = e->model;
@@ -1703,6 +1996,17 @@ static void hw_draw_glass(const entity_t *e)
         hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
                     hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
     }
+    for (i = 0; i < m->nummodelsurfaces; i++)
+        if (HL_SurfDecals(&m->surfaces[m->firstmodelsurface + i]))
+        {
+            float model[16];
+            unsigned ci;
+            hw_consts_t *c = hw_new_consts(&ci);
+            hw_brush_place(e, model, org);
+            hw_mat_mul(c->mvp, hw_viewproj, model);
+            hw_draw_model_decals(m, org, ci);
+            break;
+        }
 }
 
 static void hw_draw_brush_entity(entity_t *e)
@@ -1711,7 +2015,7 @@ static void hw_draw_brush_entity(entity_t *e)
     hw_model_t *hm = hw_find_model(m);
     hw_consts_t *c;
     unsigned ci;
-    vec3_t fwd, right, up, rel, org;
+    vec3_t org;
     float model[16], mvp[16];
     int i;
 
@@ -1724,22 +2028,7 @@ static void hw_draw_brush_entity(entity_t *e)
         return;
     }
 
-    AngleVectors(e->angles, fwd, right, up);
-    VectorSubtract(r_origin, e->origin, rel);
-    org[0] = DotProduct(rel, fwd);
-    org[1] = -DotProduct(rel, right);
-    org[2] = DotProduct(rel, up);
-
-    /* model to world: x forward, y left, z up */
-    for (i = 0; i < 3; i++)
-    {
-        model[0 * 4 + i] = fwd[i];
-        model[1 * 4 + i] = -right[i];
-        model[2 * 4 + i] = up[i];
-        model[3 * 4 + i] = e->origin[i];
-    }
-    model[3] = model[7] = model[11] = 0.0f;
-    model[15] = 1.0f;
+    hw_brush_place(e, model, org);
 
     if (m->firstmodelsurface != 0)
         R_PushDlights(m->nodes + m->hulls[0].firstclipnode);
@@ -1757,6 +2046,7 @@ static void hw_draw_brush_entity(entity_t *e)
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
     hw_light_set_consts(mvp);
     hw_flush_chains(ci);
+    hw_draw_model_decals(m, org, ci);
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -2044,6 +2334,65 @@ static void hw_draw_groups(unsigned consts)
     }
 }
 
+/* The world's have a list of their own: it has too many surfaces to ask. */
+static void hw_draw_world_decals(const model_t *m, const hw_model_t *hm, unsigned consts)
+{
+    unsigned mine = ~0u;
+    msurface_t *s;
+    const hl_decal_t *d;
+    int i;
+    for (i = 0; (d = HL_FirstDecal(i, &s)) != NULL; i++)
+    {
+        if (   d != HL_SurfDecals(s) || s >= m->surfaces + m->nummodelsurfaces
+            || hm->surfs[s - m->surfaces].visframe != hw_vis_stamp)
+            continue;
+        if (mine == ~0u)
+            mine = hw_decal_consts(consts);
+        hw_draw_decals(m, s, d, r_origin, mine);
+    }
+}
+
+/* The box, before all else and over nothing: what of it is not covered is
+ * where the level lets it be seen. */
+static void hw_draw_skybox(unsigned consts)
+{
+    static const byte white[4] = { 255, 255, 255, 255 };
+    const float far_off = 512.0f;
+    int i, j, k;
+
+    for (i = 0; i < hw_num_groups; i++)
+        if ((hw_groups[i].flags & SURF_DRAWSKY) && hw_groups[i].num_indices)
+            break;
+    if (i == hw_num_groups || !hw_has_skybox())
+        return;
+    for (i = 0; i < HL_SKY_SIDES; i++)
+    {
+        const hl_skyside_t *at = &hl_skysides[i];
+        const int tex = hw_skyside_make(i);
+        const unsigned first = hw_num_indices, base = hw_num_verts;
+        if (tex < 0 || !hw_room(4, 6))
+            return;
+        for (j = 0; j < 4; j++)
+        {
+            const float s = (j == 1 || j == 2) ? 1.0f : 0.0f, t = j >= 2 ? 1.0f : 0.0f;
+            vec3_t p;
+            p[at->right] = r_origin[at->right] + (s * 2.0f - 1.0f) * at->rightsign * far_off;
+            p[at->up]    = r_origin[at->up] + (1.0f - t * 2.0f) * at->upsign * far_off;
+            p[at->in]    = r_origin[at->in] + at->insign * far_off;
+            hwk_vertex(&hw_frame.verts[base + (unsigned)j], hwk_set(p[0], p[1], p[2]), s, t,
+                       white);
+        }
+        for (k = 0; k < 6; k++)
+        {
+            static const unsigned char corner[6] = { 0, 1, 2, 0, 2, 3 };
+            hw_frame.indices[hw_num_indices++] = base + corner[k];
+        }
+        hw_num_verts += 4;
+        hw_add_draw(HW_PIPE_PICTURE, HW_VB_STREAM, tex, hw_tex_white, consts, first, 6,
+                    HW_DRAW_SCISSOR);
+    }
+}
+
 static void hw_draw_world(void)
 {
     const model_t *wm = cl.worldmodel;
@@ -2074,8 +2423,10 @@ static void hw_draw_world(void)
     c->eye_time[2] = r_origin[2];
     hw_consts_world = ci;
     hw_light_set_consts(hw_viewproj);
+    hw_draw_skybox(ci);
     hw_draw_groups(ci);
     hw_flush_chains(ci);
+    hw_draw_world_decals(wm, hm, ci);
 
     if (r_drawentities.value)
         for (i = 0; i < cl_numvisedicts; i++)
@@ -2556,13 +2907,16 @@ static hw_texref_t *hw_glow_texture(const byte *data, int w, int h)
 {
     static const byte glow = 0;
     hw_texref_t *r = hw_texref_find(data, &glow, true);
+    const byte *rgba, *own;
     unsigned pal[256];
     int i;
     if (!r || (r->tex >= 0 && r->w == w && r->h == h))
         return r;
+    own = HL_Own(data, &rgba);
     for (i = 0; i < 256; i++)
     {
-        const unsigned char *c = (const unsigned char *)&hw_rgba_pal[i];
+        const unsigned char *c = own ? rgba + i * 4
+                                     : (const unsigned char *)&hw_rgba_pal[i];
         unsigned char *o = (unsigned char *)&pal[i];
         int most = c[0] > c[1] ? c[0] : c[1];
         if (c[2] > most)
@@ -2572,11 +2926,11 @@ static hw_texref_t *hw_glow_texture(const byte *data, int w, int h)
         o[0] = (unsigned char)(c[0] * 255 / most);
         o[1] = (unsigned char)(c[1] * 255 / most);
         o[2] = (unsigned char)(c[2] * 255 / most);
-        o[3] = (unsigned char)most;
+        o[3] = (unsigned char)(own && !c[3] ? 0 : most);
     }
     if (r->tex >= 0)
         hw_dev->tex_destroy(r->tex);
-    r->tex   = hw_tex_from_indexed(data, w, h, pal, 255, false);
+    r->tex   = hw_tex_from_indexed(own ? own : data, w, h, pal, own ? -1 : 255, false);
     r->w     = w;
     r->h     = h;
     r->level = 1;
@@ -3011,6 +3365,32 @@ static void hw_queue_tile_clear(int x, int y, int w, int h, const qpic_t *tile)
             (float)(y + h) / (float)tile->height, 0xffffffffu);
 }
 
+/* Light is laid over what is there: the brighter, the less of that is left */
+static void hw_queue_part(int x, int y, const qpic_t *pic, int s, int t,
+                          int w, int h, int scale, const byte *tint)
+{
+    const float dx = pic ? 1.0f / (float)pic->width : 1.0f;
+    const float dy = pic ? 1.0f / (float)pic->height : 1.0f;
+    unsigned rgba = 0xffffffffu;
+
+    if (!hw_in_frame)
+        return;
+    if (tint)
+    {
+        unsigned char *c = (unsigned char *)&rgba;
+        int i, most = 1;
+        for (i = 0; i < 3; i++)
+            if (tint[i] > most)
+                most = tint[i];
+        for (i = 0; i < 3; i++)
+            c[i] = (unsigned char)(tint[i] * 255 / most);
+        c[3] = (unsigned char)most;
+    }
+    hw_quad(pic ? hw_part_make(pic, tint != NULL) : hw_tex_white, (float)x, (float)y,
+            (float)(w * scale), (float)(h * scale), (float)s * dx, (float)t * dy,
+            (float)(s + w) * dx, (float)(t + h) * dy, rgba);
+}
+
 /* The palette shifts (damage, pickups, liquids, powerups) as blends
  * over the finished frame, in the order V_UpdatePalette applies them. */
 static void hw_queue_cshifts(void)
@@ -3174,7 +3554,7 @@ static void hw_end_frame(void)
         hw_queue_fill, hw_queue_fade_screen,                                \
         hw_dispatch_particles, hw_dispatch_warp, NULL,                      \
         NULL, hw_notify_invalidate, NULL,                                   \
-        NULL, NULL, hw_queue_tile_clear                     \
+        NULL, NULL, hw_queue_tile_clear, hw_queue_part                      \
     }
 
 HW_BACKEND(g_rhi_backend_hw_vk,    "vulkan rasteriser", RHI_BACKEND_VULKAN, hw_device_vulkan);

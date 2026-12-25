@@ -112,6 +112,74 @@ HL_UnlinkEdict(hl_edict_t *e)
     l->prev = l->next = NULL;
 }
 
+/* Who follows whom in the lists, by number: who is touched first goes by it.
+ * Behind the entities come the lists' own two ends. */
+#define LINK_ENDS (2 * AREA_NODES)
+
+static hl_link_t *
+Link_Of(int n)
+{
+    return n < 0 ? NULL : n < HL_EDICTS ? &hl_links[n]
+	: ((n - HL_EDICTS) & 1) ? &hl_areas[(n - HL_EDICTS) >> 1].solids
+	: &hl_areas[(n - HL_EDICTS) >> 1].triggers;
+}
+
+static int
+Link_Number(const hl_link_t *l)
+{
+    int i;
+
+    if (!l)
+	return -1;
+    if (l >= hl_links && l < hl_links + HL_EDICTS)
+	return (int)(l - hl_links);
+    for (i = 0; i < hl_numareas; i++) {
+	if (l == &hl_areas[i].triggers)
+	    return HL_EDICTS + 2 * i;
+	if (l == &hl_areas[i].solids)
+	    return HL_EDICTS + 2 * i + 1;
+    }
+    return -1;
+}
+
+void
+HL_WorldState(state_t *st)
+{
+    static short to[HL_EDICTS + LINK_ENDS], from[HL_EDICTS + LINK_ENDS];
+    const int count = HL_EDICTS + 2 * hl_numareas;
+    int i;
+
+    memset(to, 0, sizeof(to));
+    if (!st->loading)
+	for (i = 0; i < count; i++)
+	    to[i] = (short)Link_Number(Link_Of(i)->next);
+    State_Shorts(st, to, HL_EDICTS + LINK_ENDS);
+    if (!st->loading || st->failed)
+	return;
+    /* each is followed by one and follows one, or stands alone */
+    for (i = 0; i < count; i++)
+	from[i] = -1;
+    for (i = 0; i < count; i++) {
+	if (to[i] < -1 || to[i] >= count || (to[i] >= 0 && from[to[i]] >= 0)
+	    || (to[i] < 0 && i >= HL_EDICTS)) {
+	    st->failed = true;
+	    HL_ClearLinks();
+	    return;
+	}
+	if (to[i] >= 0)
+	    from[to[i]] = (short)i;
+    }
+    for (i = 0; i < count; i++) {
+	hl_link_t *l = Link_Of(i);
+	l->next = Link_Of(to[i]);
+	l->prev = l->next ? Link_Of(from[i]) : NULL;
+	if (l->next && !l->prev)
+	    st->failed = true;
+    }
+    if (st->failed)
+	HL_ClearLinks();
+}
+
 static void
 HL_FindLeafsIn(hl_edict_t *e, mnode_t *node)
 {

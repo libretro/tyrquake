@@ -139,6 +139,8 @@ qboolean HL_GuestLayout(void);
 qboolean HL_MeetGuest(void);
 qboolean HL_GuestBusy(void);	/* it is being run, or was stopped in it */
 hl_ref_t HL_GuestAlloc(uint32_t size);
+void HL_GuestState(state_t *st, const hl_ref_t *models, const uint32_t *sizes, int count);
+int HL_GuestSum(void);		/* which library it is */
 void HL_GuestFree(hl_ref_t at);
 void *HL_At(hl_ref_t ref, size_t size);
 const char *HL_StringAt(hl_ref_t ref);
@@ -177,6 +179,7 @@ int HL_RandomLong(int low, int high);
 float HL_RandomFloat(float low, float high);
 int HL_FileSize(const char *name);
 char HL_TextureType(const char *name);
+byte *HL_LoadFile(const char *name, int *length);	/* to be freed */
 byte *HL_LoadFilePm(const char *name, int usehunk, int *length);
 void HL_FreeFile(void *buffer);
 char *HL_MemGets(byte *file, int size, int *pos, char *buf, int bufsize);
@@ -200,6 +203,7 @@ typedef struct {
 #define HL_TRACE_BOXES      0x200	/* a model's box, not its parts */
 
 void HL_ClearLinks(void);
+void HL_WorldState(state_t *st);
 void HL_LinkEdict(hl_edict_t *e, qboolean touch);
 void HL_UnlinkEdict(hl_edict_t *e);
 void HL_FindLeafs(hl_edict_t *e);
@@ -226,6 +230,7 @@ qboolean HL_EdictBones(const hl_edict_t *e, bonemat_t *bones);
 void HL_Physics(void);
 void HL_PhysicsInit(void);
 void HL_PhysicsShutdown(void);
+void HL_PhysicsState(state_t *st);
 void HL_RunPlayer(const hl_usercmd_t *cmd);
 qboolean HL_CheckBottom(hl_edict_t *e);
 int HL_WalkMove(hl_edict_t *e, float yaw, float dist, int mode);
@@ -234,13 +239,14 @@ void HL_ChangeAngle(hl_edict_t *e, int axis, float ideal, float speed);
 
 /* hl_save.c */
 qboolean HL_OpenForLoad(const char *map);
+void HL_LevelsState(state_t *st);
 void HL_ForgetLevels(void);
 qboolean HL_LastSave(char *name, size_t size);
 qboolean HL_ChangeLevel(const char *map, const char *spot, qboolean landmark);
 
 /* hl_client.c */
-/* hl_client.c */
 void HL_ClientInit(void);
+void HL_ClientState(state_t *st);
 void HL_ClientNewMap(void);
 void HL_ClientBegin(void);
 void HL_ClientMove(hl_usercmd_t *cmd, int msec);
@@ -254,7 +260,9 @@ void HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 		    const float *angles, float f1, float f2, int i1, int i2,
 		    int b1, int b2);
 void HL_ClientLightStyle(int style, const char *val);
-int HL_ClientDecalIndex(const char *name);
-void HL_ClientDecal(const float *org, int decal, int ent);
+
+/* hl_decal.c */
+int HL_ClientDecalIndex(const char *name);	/* -1: there is none */
+void HL_ClientDecal(const float *org, int decal, int ent, qboolean lasting);
 
 #endif /* HL_LOCAL_H */

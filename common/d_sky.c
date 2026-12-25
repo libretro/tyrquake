@@ -20,6 +20,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* d_sky.c */
 
 #include "quakedef.h"
+#include "client.h"
+#include "halflife.h"
 #include "r_local.h"
 #include "d_local.h"
 
@@ -63,6 +65,75 @@ static unsigned char D_DrawSkyPixelOpaque (unsigned char pixel1, unsigned char p
    return pixel2 ? pixel2 : pixel1;
 }
 
+/* Half-Life's: which of the box's pictures is in a direction, and where in
+ * it, in 16.16 */
+static int D_SkySide (const float *dir, fixed16_t *s, fixed16_t *t)
+{
+   const float x = fabsf(dir[0]), y = fabsf(dir[1]), z = fabsf(dir[2]);
+   const int side = z >= x && z >= y ? (dir[2] > 0 ? 4 : 5)
+      : x >= y ? (dir[0] > 0 ? 0 : 1) : (dir[1] > 0 ? 2 : 3);
+   const hl_skyside_t *at = &hl_skysides[side];
+   const float in = 0.5f / (fabsf(dir[at->in]) + 1e-20f);
+   const float across = 0.5f + dir[at->right] * at->rightsign * in;
+   const float down   = 0.5f - dir[at->up] * at->upsign * in;
+
+   *s = (int)(across * hl_sky.width[side] * 65536.0f);
+   *t = (int)(down * hl_sky.height[side] * 65536.0f);
+   return side;
+}
+
+static void D_DrawSkyBox (espan_t *pspan)
+{
+   do
+   {
+      uint8_t *pdest = (uint8_t *)d_viewbuffer + screenwidth * pspan->v + pspan->u;
+      const float wv = (ycenter - pspan->v) / yscale;
+      int u = pspan->u, count = pspan->count, i;
+      float dir[3], step[3];
+
+      for (i = 0; i < 3; i++)
+      {
+         step[i] = vright[i] / xscale;
+         dir[i]  = vpn[i] + (u - xcenter) * step[i] + wv * vup[i];
+      }
+      while (count > 0)
+      {
+         int n = count > 16 ? 16 : count;
+         fixed16_t s, t, s2, t2;
+         float ahead[3];
+         const int side = D_SkySide(dir, &s, &t);
+         const int w = hl_sky.width[side], h = hl_sky.height[side];
+         const byte *data = hl_sky.data[side];
+
+         for (i = 0; i < 3; i++)
+            ahead[i] = dir[i] + n * step[i];
+         if (D_SkySide(ahead, &s2, &t2) != side)
+         {
+            /* an edge of the box is in it: one at a time */
+            n = 1;
+            for (i = 0; i < 3; i++)
+               ahead[i] = dir[i] + step[i];
+            s2 = s;
+            t2 = t;
+         }
+         s2 = (s2 - s) / n;
+         t2 = (t2 - t) / n;
+         count -= n;
+         do
+         {
+            int x = s >> 16, y = t >> 16;
+            x = x < 0 ? 0 : x >= w ? w - 1 : x;
+            y = y < 0 ? 0 : y >= h ? h - 1 : y;
+            *pdest++ = data[y * w + x];
+            s += s2;
+            t += t2;
+         } while (--n);
+         for (i = 0; i < 3; i++)
+            dir[i] = ahead[i];
+      }
+   } while ((pspan = pspan->pnext) != NULL);
+}
+
 /*
 =================
 D_DrawSkyScans8
@@ -74,6 +145,11 @@ void D_DrawSkyScans8 (espan_t *pspan)
    fixed16_t sstep = 0;   /* keep compiler happy */
    fixed16_t tstep = 0;   /* ditto */
 
+   if (cl.worldmodel && cl.worldmodel->halflife && hl_sky.sides)
+   {
+      D_DrawSkyBox(pspan);
+      return;
+   }
    timespeed1=skytime*skyspeed;
    timespeed2=timespeed1*2.0;
 

@@ -186,11 +186,16 @@ def main():
         name = e[:56].split(b"\0")[0].decode()
         if name == "test.wad":
             inside.append((name, src[at:at + n]))
-    for name in ("hltest1", "hltest2"):
+    for name in ("hltest1", "hltest2", "hltest3"):
         inside.append(("maps/%s.bsp" % name, open("%s/game/maps/%s.bsp" % (levels, name), "rb").read()))
+    for where in ("sprites/", "gfx/env/"):
+        for name in sorted(os.listdir(levels + "/game/" + where)):
+            inside.append((where + name, open(levels + "/game/" + where + name, "rb").read()))
     game = {
         "valve/liblist.gam": b'game "Half-Life"\r\nstartmap "hltest1"\r\ngamedll "dlls\\hl.dll"\r\n',
         "valve/skill.cfg": b"test_health 5\r\n",
+        "valve/decals.wad": open(levels + "/game/decals.wad", "rb").read(),
+        "valve/titles.txt": open(levels + "/game/titles.txt", "rb").read(),
         "valve/dlls/hl.dll": open(dll, "rb").read(),
         "valve/pak0.pak": pack(inside),
     }

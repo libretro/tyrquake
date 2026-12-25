@@ -60,4 +60,11 @@ void Draw_TransPicTranslateScaled(int x, int y, const qpic_t *pic,
 void Draw_CharacterScaled(int x, int y, int num, int scale);
 void Draw_StringScaled(int x, int y, char *str, int scale);
 
+/* A part of a pic whose bytes are not colours but how much of one, tint, is
+ * added to what is there; or, with no tint, are colours and 255 is nothing.
+ * No pic: all of it is light.  What is not on the screen is left out. */
+typedef struct { int s, t, w, h; } drawpart_t;
+void Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part,
+	       int scale, const byte *tint);
+
 #endif /* DRAW_H */

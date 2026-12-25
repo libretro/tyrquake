@@ -44,6 +44,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "compat/strl.h"
 
 #include "quakedef.h"
+#include "client.h"
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
@@ -88,6 +89,11 @@ typedef struct {
 static hl_wad_t hl_wads[HL_MAX_WADS];
 static int hl_numwads;
 static char hl_skyname[64];
+
+#define HL_OWNS 16384		/* a power of two */
+typedef struct { const byte *data, *raw, *rgba; } hl_own_t;
+static hl_own_t *hl_owns;	/* the level's, by where data is */
+static int hl_numowns;
 
 extern byte *host_basepal;
 
@@ -177,6 +183,9 @@ HL_OpenWads(const char *entities)
     HL_CloseWads();
     wads[0] = 0;
     strlcpy(hl_skyname, "desert", sizeof(hl_skyname));
+    memset(&hl_sky, 0, sizeof(hl_sky));
+    hl_owns = (hl_own_t *)Hunk_Alloc(HL_OWNS * (int)sizeof(*hl_owns));
+    hl_numowns = 0;
 
     /* the first entity is the level itself.  (COM_Parse cuts a value at
      * the size of its token, and a list of archives can be longer) */
@@ -286,39 +295,107 @@ HL_PaletteMap(byte *map, const byte *rgb, int colours)
 	map[i] = HL_NearestColour(rgb[0], rgb[1], rgb[2]);
 }
 
+static hl_own_t *
+HL_FindOwn(const byte *data)
+{
+    unsigned at = (unsigned)(((size_t)data >> 4) * 2654435761u) & (HL_OWNS - 1);
+
+    while (hl_owns[at].data && hl_owns[at].data != data)
+	at = (at + 1) & (HL_OWNS - 1);
+    return &hl_owns[at];
+}
+
+void
+HL_KeepOwn(const byte *data, const byte *raw, const byte *rgba)
+{
+    hl_own_t *o;
+
+    if (!hl_owns || hl_numowns >= HL_OWNS / 2)
+	return;
+    o = HL_FindOwn(data);
+    if (!o->data)
+	hl_numowns++;
+    o->data = data;
+    o->raw = raw;
+    o->rgba = rgba;
+}
+
+const byte *
+HL_Own(const byte *data, const byte **rgba)
+{
+    const hl_own_t *o;
+
+    if (!hl_owns || !cl.worldmodel || !cl.worldmodel->halflife)
+	return NULL;
+    o = HL_FindOwn(data);
+    *rgba = o->rgba;
+    return o->raw;
+}
+
+byte *
+HL_OwnPalette(const byte *rgb, int hole)
+{
+    byte *rgba = (byte *)Hunk_Alloc(256 * 4);
+    int i;
+
+    for (i = 0; i < 256; i++) {
+	memcpy(rgba + i * 4, rgb + i * 3, 3);
+	rgba[i * 4 + 3] = i == hole ? 0 : 255;
+    }
+    return rgba;
+}
+
 /* A picture of the sky box as red, green and blue from the top row down,
- * or NULL; the caller frees it. */
+ * or NULL; the caller frees it.  They are there in true colours, some only
+ * with a palette of their own. */
 static byte *
 HL_ReadSkyPicture(const char *side, int *width, int *height)
 {
     char name[128];
     RFILE *f;
     byte *in, *out = NULL;
-    int len, w, h, x, y;
+    const byte *pal = NULL;
+    int len, w = 0, h = 0, x, y, start = 0, bytes = 0, pitch = 0, down = 0;
 
     snprintf(name, sizeof(name), "gfx/env/%s%s.tga", hl_skyname, side);
     len = COM_FOpenFile(name, &f);
+    if (!f) {
+	snprintf(name, sizeof(name), "gfx/env/%s%s.bmp", hl_skyname, side);
+	len = COM_FOpenFile(name, &f);
+    }
     if (!f)
 	return NULL;
-    in = len > 18 ? (byte *)malloc(len) : NULL;
+    in = len > 54 ? (byte *)malloc(len) : NULL;
     if (in && rfread(in, 1, len, f) == len) {
-	int start = 18 + in[0];
-	int bytes = in[16] >> 3;
-	w = in[12] | (in[13] << 8);
-	h = in[14] | (in[15] << 8);
-	if (in[2] == 2 && !in[1] && (bytes == 3 || bytes == 4)
-	    && w >= HL_TURB_SIZE && h >= HL_TURB_SIZE && w <= 2048 && h <= 2048
-	    && start + w * h * bytes <= len)
+	if (in[0] == 'B' && in[1] == 'M') {
+	    /* (its size at 18 and 22, bits and no packing from 28 on) */
+	    w = in[18] | (in[19] << 8);
+	    h = in[22] | (in[23] << 8);
+	    start = in[10] | (in[11] << 8);
+	    pal = in + 14 + in[14];
+	    pitch = (w + 3) & ~3;
+	    if (in[28] == 8 && !in[30] && pal + 256 * 4 <= in + len)
+		bytes = 1;
+	} else if (in[2] == 2 && !in[1]) {
+	    w = in[12] | (in[13] << 8);
+	    h = in[14] | (in[15] << 8);
+	    start = 18 + in[0];
+	    bytes = in[16] == 24 ? 3 : in[16] == 32 ? 4 : 0;
+	    pitch = w * bytes;
+	    down = in[17] & 0x20;
+	}
+	if (bytes && w >= HL_TURB_SIZE && h >= HL_TURB_SIZE && w <= 2048 && h <= 2048
+	    && start + pitch * h <= len)
 	    out = (byte *)malloc((size_t)w * h * 3);
 	if (out) {
 	    for (y = 0; y < h; y++) {
-		int row = (in[17] & 0x20) ? y : h - 1 - y;
-		const byte *s = in + start + (size_t)row * w * bytes;
+		const byte *s = in + start + (size_t)(down ? y : h - 1 - y) * pitch;
 		byte *d = out + (size_t)y * w * 3;
 		for (x = 0; x < w; x++, s += bytes, d += 3) {
-		    d[0] = s[2];
-		    d[1] = s[1];
-		    d[2] = s[0];
+		    const byte *c = bytes == 1 ? pal + *s * 4 : s;
+		    d[0] = c[2];
+		    d[1] = c[1];
+		    d[2] = c[0];
 		}
 	    }
 	    *width = w;
@@ -330,8 +407,72 @@ HL_ReadSkyPicture(const char *side, int *width, int *height)
     return out;
 }
 
-/* Quake's sky is two layers of cloud on a dome, not a box.  The picture
- * straight up becomes the far one, mirrored so that it has no seams, and
+hl_sky_t hl_sky;
+const hl_skyside_t hl_skysides[HL_SKY_SIDES] = {
+    { 1, 2, 0, -1, 1, 1 }, { 1, 2, 0, 1, 1, -1 }, { 0, 2, 1, 1, 1, 1 },
+    { 0, 2, 1, -1, 1, -1 }, { 1, 0, 2, -1, -1, 1 }, { 1, 0, 2, -1, 1, -1 }
+};
+
+/* In Quake's colours, what one is off by handed to those beside it and
+ * below: a sky is little else than one colour going over into another. */
+static void
+HL_DitherSky(byte *out, const byte *rgb, int w, int h)
+{
+    int *off = (int *)calloc((size_t)(w + 2) * 3 * 2, sizeof(int));
+    int x, y, i;
+
+    for (y = 0; y < h; y++) {
+	int *here = off ? off + (y & 1) * (w + 2) * 3 : NULL;
+	int *below = off ? off + (~y & 1) * (w + 2) * 3 : NULL;
+	if (off)
+	    memset(below, 0, (size_t)(w + 2) * 3 * sizeof(int));
+	for (x = 0; x < w; x++, rgb += 3) {
+	    int c[3];
+	    const byte *got;
+	    for (i = 0; i < 3; i++) {
+		c[i] = rgb[i] + (off ? here[(x + 1) * 3 + i] / 16 : 0);
+		c[i] = c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i];
+	    }
+	    *out = palmap2[c[0] >> 2][c[1] >> 2][c[2] >> 2];
+	    got = host_basepal + *out++ * 3;
+	    for (i = 0; off && i < 3; i++) {
+		const int d = c[i] - got[i];
+		here[(x + 2) * 3 + i] += d * 7;
+		below[x * 3 + i] += d * 3;
+		below[(x + 1) * 3 + i] += d * 5;
+		below[(x + 2) * 3 + i] += d;
+	    }
+	}
+    }
+    free(off);
+}
+
+static void
+HL_LoadSkyBox(void)
+{
+    static const char *const names[HL_SKY_SIDES] = { "rt", "lf", "bk", "ft", "up", "dn" };
+    int i;
+
+    if (hl_sky.sides)
+	return;			/* (a level can have the texture twice) */
+    for (i = 0; i < HL_SKY_SIDES; i++) {
+	int w, h;
+	byte *rgb = HL_ReadSkyPicture(names[i], &w, &h);
+	if (!rgb)
+	    return;
+	hl_sky.width[i] = w;
+	hl_sky.height[i] = h;
+	hl_sky.rgb[i] = (byte *)Hunk_Alloc(w * h * 3);
+	hl_sky.data[i] = (byte *)Hunk_Alloc(w * h);
+	memcpy(hl_sky.rgb[i], rgb, (size_t)w * h * 3);
+	HL_DitherSky(hl_sky.data[i], rgb, w, h);
+	free(rgb);
+    }
+    hl_sky.sides = HL_SKY_SIDES;
+}
+
+/* Where there is no box, Quake's sky, two layers of cloud on a dome, stands
+ * in for it.  The picture straight up becomes the far one, mirrored so that it has no seams, and
  * nothing the near one; without the picture, the texture's mean colour. */
 static texture_t *
 HL_MakeSky(const miptex_t *mt, int mr, int mg, int mb)
@@ -392,7 +533,7 @@ HL_BuildTexture(const miptex_t *mt, int avail)
 {
     const byte *base = (const byte *)mt;
     const byte *pal;
-    byte map[256];
+    byte map[256], colour[256 * 3], *own, *raw;
     texture_t *tx;
     unsigned ofs[MIPLEVELS];
     unsigned width, height, w, h, x, y, end;
@@ -439,6 +580,7 @@ HL_BuildTexture(const miptex_t *mt, int avail)
 	    g += colours ? c[1] : 0;
 	    b += colours ? c[2] : 0;
 	}
+	HL_LoadSkyBox();
 	return HL_MakeSky(mt, r / n, g / n, b / n);
     }
 
@@ -446,6 +588,11 @@ HL_BuildTexture(const miptex_t *mt, int avail)
     h = liquid ? HL_TURB_SIZE : height;
     pixels = (int)(w * h / 64 * 85);
     tx = (texture_t *)Hunk_Alloc(sizeof(*tx) + pixels);
+    own = raw = (byte *)Hunk_Alloc(pixels);
+    memset(colour, 0, sizeof(colour));
+    memcpy(colour, pal, (size_t)colours * 3);
+    HL_KeepOwn((const byte *)tx + sizeof(*tx), own,
+	       HL_OwnPalette(colour, fence ? HL_HOLE : -1));
     memcpy(tx->name, mt->name, sizeof(tx->name) - 1);
     if (liquid)
 	tx->name[0] = '*';
@@ -459,11 +606,15 @@ HL_BuildTexture(const miptex_t *mt, int avail)
 	tx->offsets[i] = end;
 	if (liquid) {
 	    for (y = 0; y < (h >> i); y++)
-		for (x = 0; x < (w >> i); x++)
-		    *d++ = map[s[y * sh / (h >> i) * sw + x * sw / (w >> i)]];
+		for (x = 0; x < (w >> i); x++) {
+		    *raw = s[y * sh / (h >> i) * sw + x * sw / (w >> i)];
+		    *d++ = map[*raw++];
+		}
 	} else {
-	    for (x = 0; x < sw * sh; x++)
+	    for (x = 0; x < sw * sh; x++) {
+		*raw++ = s[x];
 		*d++ = map[s[x]];
+	    }
 	}
 	end += (w >> i) * (h >> i);
     }

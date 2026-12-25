@@ -537,6 +537,75 @@ hl_near "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 hl_near "opengl, core"      --glcore --opt tyrquake_renderer=opengl
 hl_near "opengl, arb2"      --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 hl_near "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+# The hardware renderers are not bound to Quake's colours; and the sky is a
+# box of pictures.
+hl_colours() {      # <renderer> <arguments...>
+    what="$1"; shift
+    hl_run "${CORE}" open.iso own "${SCENE}" --frames 151 --near 2 --dump 150 "$@" \
+        && python3 tools/own_check.py "${OUT}/play/own_00150.ppm" > "${OUT}/log" 2>&1
+    hl_ok $? "its own colours, ${what}"
+}
+hl_sky() {          # <renderer> <word for sky_check> <arguments...>
+    what="$1"; word="$2"; shift 2
+    hl_run "${CORE}" open.iso sky "r_drawviewmodel 0\nmap hltest3\n+lookup\n" --frames 141 \
+        --near 2 --dump 140 "$@" \
+        && python3 tools/sky_check.py "${OUT}/play/sky_00140.ppm" ${word} > "${OUT}/log" 2>&1
+    hl_ok $? "its sky, ${what}"
+}
+hl_sky "software"             ""  --opt tyrquake_renderer=software
+hl_sky "vulkan compute"       ""  ${VK} --opt tyrquake_compute_rendering=enabled
+for how in "vulkan rasteriser:${VK}" \
+           "opengl, core:--glcore --opt tyrquake_renderer=opengl" \
+           "opengl, arb2:--gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2" \
+           "opengl, fixed:--gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed"; do
+    hl_colours "${how%%:*}" ${how#*:}
+    hl_sky "${how%%:*}" own ${how#*:}
+done
+on_deko3d hl_colours "deko3d"
+on_deko3d hl_sky "deko3d" own
+# What he has and is told, in the game's own pictures and in both their
+# sizes; and in letters where those are missing.
+W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
+hl_hud() {          # <renderer> <size> <content> <word for hud_check> <arguments...>
+    what="$1"; size="$2"; from="$3"; word="$4"; shift 4
+    hl_run "${CORE}" "${from}" hud0 "${SCENE}${W100}" --frames 121 --near 2 --dump 120 \
+        --opt tyrquake_resolution="${size}" --expect "${what%%,*}" "$@" \
+        && hl_run "${CORE}" "${from}" hud1 "${SCENE}${W100}test_show\n" --frames 121 --near 2 \
+            --dump 120 --opt tyrquake_resolution="${size}" "$@" \
+        && python3 tools/hud_check.py "${OUT}/play/hud0_00120.ppm" "${OUT}/play/hud1_00120.ppm" \
+            ${word} > "${OUT}/log" 2>&1
+    hl_ok $? "its numbers, ${size} ${what}${word:+, without pictures}"
+}
+for size in 320x240 640x480; do
+    hl_hud "software" ${size} open.iso "" --opt tyrquake_renderer=software
+    hl_hud "vulkan rasteriser" ${size} open.iso "" ${VK}
+    hl_hud "vulkan compute" ${size} open.iso "" ${VK} --opt tyrquake_compute_rendering=enabled
+    hl_hud "opengl, core" ${size} open.iso "" --glcore --opt tyrquake_renderer=opengl
+    on_deko3d hl_hud "deko3d" ${size} open.iso ""
+done
+# What is left on a wall, as it is made, and after a saved game brought it back
+hl_mark() {         # <what> <what is told after it> <arguments...>
+    what="$1"; told="$2"; shift 2
+    hl_run "${CORE}" open.iso mark0 "${SCENE}wait\n${told}" --frames 121 --near 2 --dump 120 "$@" \
+        && hl_run "${CORE}" open.iso mark1 "${SCENE}test_mark\nwait\n${told}" --frames 121 --near 2 --dump 120 "$@" \
+        && python3 tools/mark_check.py "${OUT}/play/mark0_00120.ppm" "${OUT}/play/mark1_00120.ppm" \
+            > "${OUT}/log" 2>&1
+    hl_ok $? "a mark on a wall, ${what}"
+}
+hl_mark "software"          "" --opt tyrquake_renderer=software
+hl_mark "vulkan rasteriser" "" ${VK}
+hl_mark "vulkan compute"    "" ${VK} --opt tyrquake_compute_rendering=enabled
+hl_mark "opengl, core"      "" --glcore --opt tyrquake_renderer=opengl
+hl_mark "opengl, arb2"      "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+hl_mark "opengl, fixed"     "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_deko3d hl_mark "deko3d" ""
+hl_mark "in a saved game"   "wait\nwait\nwait\nsave t2\nwait\nmap hltest1\nwait\nload t2\n" \
+    --opt tyrquake_renderer=software
+mkdir -p "${OUT}/play/beside/valve/sprites"
+cp "${OUT}/play/open.iso" "${OUT}/play/beside/open.iso"
+echo 0 > "${OUT}/play/beside/valve/sprites/hud.txt"
+hl_hud "software" 320x240 beside/open.iso plain --opt tyrquake_renderer=software
+rm -rf "${OUT}/play/beside"
 # Damaged: the disc's own lists, its setup program's, the library's head
 # and its code, the model and a saved game.  None of it ends the core.
 hl_damaged() {      # <name> <count> <file> <as> <commands> [first last]
@@ -571,7 +640,7 @@ hl_damaged "setup program" 40 "${OUT}/play/disc.iso" disc.iso 'map hltest1\n' "$
 hl_damaged "library"       60 "${OUT}/play/hl.dll" valve/dlls/hl.dll 'map hltest1\n'
 [ -f "${OUT}/play/t1.sav" ] \
     && hl_damaged "saved game" 40 "${OUT}/play/t1.sav" save/valve/t1.sav 'load t1\n'
-rm -rf "${OUT}/damaged" "${OUT}/play"
+rm -rf "${OUT}/damaged"
 
 # Sound.  A battle's worth of effects must come out audible and under
 # full scale, through both callbacks; and the mixer's vector loops must
@@ -890,6 +959,31 @@ if [ -n "${CORE_BIGENDIAN:-}" ]; then
         > "${OUT}/log" 2>&1
     state_ok $? "big-endian into little-endian"
 fi
+# Half-Life's game: its library's memory is in the state, the levels left
+# behind are, and the way from one to the next is gone twice.
+HLSCENE="map hltest1\n+left\n${W100}${W100}test_show\ntest_mark\n"
+{ hl_run "${CORE}" open.iso st "${HLSCENE}" --frames 262 --hashes "${OUT}/plain.hash" \
+      --save-state "220:${OUT}/state_hl" \
+  && hl_run "${CORE}" open.iso st "${HLSCENE}" --frames 260 --hashes "${OUT}/ahead.hash" \
+      --run-ahead 2 --state-check 7 \
+  && same_hashes "${OUT}/plain.hash" "${OUT}/ahead.hash"; } > "${OUT}/log2" 2>&1
+status=$?; mv "${OUT}/log2" "${OUT}/log"
+state_ok ${status} "half-life, run-ahead"
+for into in 'disconnect' 'map hltest1'; do
+    { hl_run "${CORE}" open.iso st "${into}\n" --frames 90 --hashes "${OUT}/other.hash" \
+          --load-state "50:${OUT}/state_hl" \
+      && same_hashes "${OUT}/plain.hash" "${OUT}/other.hash" 221; } > "${OUT}/log2" 2>&1
+    status=$?; mv "${OUT}/log2" "${OUT}/log"
+    state_ok ${status} "half-life, loaded over: ${into}"
+done
+rm -f "${OUT}/dmg_"*
+{ python3 tools/damaged_states.py "${OUT}/state_hl" 100 "${OUT}/dmg_" \
+  && hl_run "${CORE}" open.iso st "map hltest1\n" --frames 650 \
+      --load-each "30:${OUT}/dmg_:100:6"; } > "${OUT}/log2" 2>&1
+status=$?; mv "${OUT}/log2" "${OUT}/log"
+state_ok ${status} "half-life, damaged"
+rm -f "${OUT}/dmg_"*
+rm -rf "${OUT}/play"
 # A saved game of a level with a space in its name ("the Slipgate
 # Complex") loads: the state says what is being played after it.
 CFG="map e1m1\n${W50}save st1\n${W50}map e1m2\n${W50}load st1\n"

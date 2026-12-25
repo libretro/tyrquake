@@ -42,7 +42,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common.h"
 #include "console.h"
 #include "draw.h"
-#include "hl_local.h"
+#include "hl_decal.h"
+#include "hl_hud.h"
 #include "host.h"
 #include "keys.h"
 #include "screen.h"
@@ -53,7 +54,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define HL_SPRITES  96		/* flashes and smoke, that come and go */
 #define HL_SPEAKERS 16
 #define HL_WORDS    24
-#define HL_WEAPONS  32
 
 extern qboolean scr_drawloading;
 
@@ -74,22 +74,9 @@ static hl_sprite_t hl_sprites[HL_SPRITES];
 static entity_t hl_spriteents[HL_SPRITES];
 static hl_look_t hl_spritelooks[HL_SPRITES];
 
-/* What the player has, as the game's messages tell */
-typedef struct { char name[32]; int slot, pos, ammo1, ammo2, max1; } hl_weapon_t;
-static hl_weapon_t hl_weapons[HL_WEAPONS];
-static int hl_ammo[32];
-static struct {
-    int health, battery, weapon, clip, flashlight, flashbat, hidden, fov;
-    float weaponshown;
-    char pick[32];
-    float damage;
-    float shake, shaketime, shakeamp;
-    struct { float start, end, hold; int flags; byte color[4]; } fade;
-} hl_hud;
-
 static int hl_duck, hl_attack2, hl_reload;
 static char hl_msgnames[256][32];
-static char *hl_titles, *hl_sentences;
+static char *hl_sentences;
 
 /*
 ===============================================================================
@@ -105,58 +92,8 @@ static void HL_Attack2Up_f(void) { hl_attack2 &= 2; }
 static void HL_ReloadDown_f(void) { hl_reload = 3; }
 static void HL_ReloadUp_f(void) { hl_reload &= 2; }
 
-static qboolean
-HL_HasWeapon(int id)
-{
-    return hl_weapons[id].name[0] && (EV2(HL_PLAYER)->weapons & (1u << id));
-}
-
-static void
-HL_Tell(const char *command)
-{
-    char line[64];
-
-    strlcpy(line, command, sizeof(line));
-    Cmd_ExecuteString(line, src_command);
-}
-
-static void
-HL_Select(int id)
-{
-    if (id < 0)
-	return;
-    strlcpy(hl_hud.pick, hl_weapons[id].name, sizeof(hl_hud.pick));
-    hl_hud.weaponshown = 1.5f;
-    HL_Tell(hl_weapons[id].name);
-}
-
-/* The next weapon of a slot, or of all, before or after the one there is */
-static int
-HL_NextWeapon(int slot, int dir)
-{
-    int i, best = -1, first = -1;
-    const hl_weapon_t *now = &hl_weapons[hl_hud.weapon & 31];
-    const int at = now->name[0] ? now->slot * 16 + now->pos : -1;
-    int bestplace = 0, firstplace = 0;
-
-    for (i = 0; i < HL_WEAPONS; i++) {
-	const int place = (hl_weapons[i].slot * 16 + hl_weapons[i].pos) * dir;
-	if (!HL_HasWeapon(i) || (slot >= 0 && hl_weapons[i].slot != slot))
-	    continue;
-	if (first < 0 || place < firstplace) {
-	    first = i;
-	    firstplace = place;
-	}
-	if (place > at * dir && (best < 0 || place < bestplace)) {
-	    best = i;
-	    bestplace = place;
-	}
-    }
-    return best >= 0 ? best : first;
-}
-
-static void HL_InvNext_f(void) { if (hls.active) HL_Select(HL_NextWeapon(-1, 1)); }
-static void HL_InvPrev_f(void) { if (hls.active) HL_Select(HL_NextWeapon(-1, -1)); }
+static void HL_InvNext_f(void) { if (hls.active) HL_HudChoose(-1, 1); }
+static void HL_InvPrev_f(void) { if (hls.active) HL_HudChoose(-1, -1); }
 
 void
 HL_ClientInit(void)
@@ -169,6 +106,7 @@ HL_ClientInit(void)
     Cmd_AddCommand("-reload", HL_ReloadUp_f);
     Cmd_AddCommand("invnext", HL_InvNext_f);
     Cmd_AddCommand("invprev", HL_InvPrev_f);
+    HL_HudInit();
 }
 
 void
@@ -190,7 +128,7 @@ HL_ClientMove(hl_usercmd_t *cmd, int msec)
     cmd->upmove = q.upmove;
     cmd->lightlevel = (byte)qclamp(R_LightPoint(cl_entities[1].origin), 0, 255);
 
-    if (in_attack.state & 3)
+    if (!HL_HudFire((in_attack.state & 3) != 0) && (in_attack.state & 3))
 	cmd->buttons |= HL_IN_ATTACK;
     if (in_jump.state & 3)
 	cmd->buttons |= HL_IN_JUMP;
@@ -222,11 +160,11 @@ HL_ClientMove(hl_usercmd_t *cmd, int msec)
     impulse = in_impulse;
     in_impulse = 0;
     if (impulse >= 1 && impulse <= 8)
-	HL_Select(HL_NextWeapon(impulse - 1 > 4 ? 4 : impulse - 1, 1));
+	HL_HudChoose(impulse - 1 > 4 ? 4 : impulse - 1, 1);
     else if (impulse == 10)
-	HL_Select(HL_NextWeapon(-1, 1));
+	HL_HudChoose(-1, 1);
     else if (impulse == 12)
-	HL_Select(HL_NextWeapon(-1, -1));
+	HL_HudChoose(-1, -1);
     else
 	cmd->impulse = (byte)impulse;
 }
@@ -536,15 +474,13 @@ HL_Light(const vec3_t org, float radius, float life, int key)
     dl->color = dl_colors[DLIGHT_FLASH];
 }
 
-typedef struct { const byte *p, *end; } hl_read_t;
-
-static int
+int
 HL_ReadByte(hl_read_t *r)
 {
     return r->p < r->end ? *r->p++ : 0;
 }
 
-static int
+int
 HL_ReadShort(hl_read_t *r)
 {
     int v = HL_ReadByte(r);
@@ -553,7 +489,7 @@ HL_ReadShort(hl_read_t *r)
     return (short)v;
 }
 
-static void
+void
 HL_ReadCoords(hl_read_t *r, vec3_t v)
 {
     v[0] = HL_ReadShort(r) * 0.125f;
@@ -561,7 +497,7 @@ HL_ReadCoords(hl_read_t *r, vec3_t v)
     v[2] = HL_ReadShort(r) * 0.125f;
 }
 
-static const char *
+const char *
 HL_ReadString(hl_read_t *r)
 {
     static char s[4][512];
@@ -824,25 +760,9 @@ HL_TempEntity(hl_read_t *r)
 	HL_ReadCoords(r, a);
 	HL_Light(a, HL_ReadShort(r) * 0.125f, 0.1f, 0);
 	break;
-    case 29: {			/* text, at a place, in a colour */
-	const char *s;
-	int effect;
-	HL_ReadByte(r);
-	HL_ReadShort(r);
-	HL_ReadShort(r);
-	effect = HL_ReadByte(r);
-	for (i = 0; i < 8; i++)
-	    HL_ReadByte(r);
-	HL_ReadShort(r);
-	HL_ReadShort(r);
-	HL_ReadShort(r);
-	if (effect == 2)
-	    HL_ReadShort(r);
-	s = HL_ReadString(r);
-	if (*s)
-	    SCR_CenterPrint(s);
+    case 29:			/* text, at a place, in a colour */
+	HL_HudText(r);
 	break;
-    }
     case 100:			/* the way out of Xen and in */
 	HL_ReadCoords(r, a);
 	R_TeleportSplash(a);
@@ -856,10 +776,34 @@ HL_TempEntity(hl_read_t *r)
 	R_RunParticleEffect(a, b, i == 247 || i == 70 ? 73 : 73 + (i == 195 ? 120 : 0),
 			    j > 60 ? 60 : j);
 	break;
-    case 104:			/* marks on walls: the specks they come with */
-    case 109:
+    case 13:			/* what is left on walls: a sign */
 	HL_ReadCoords(r, a);
+	i = HL_ReadShort(r);
+	HL_ClientDecal(a, i, HL_ReadShort(r), true);
+	break;
+    case 104:			/* blood and soot */
+    case 118:
+	HL_ReadCoords(r, a);
+	i = HL_ReadByte(r);
+	HL_ClientDecal(a, type == 118 ? i + 256 : i, HL_ReadShort(r), false);
+	break;
+    case 116:
+    case 117:
+	HL_ReadCoords(r, a);
+	i = HL_ReadByte(r);
+	HL_ClientDecal(a, type == 117 ? i + 256 : i, 0, false);
+	break;
+    case 109:			/* a hole, with specks */
+	HL_ReadCoords(r, a);
+	i = HL_ReadShort(r);
+	HL_ClientDecal(a, HL_ReadByte(r), i, false);
 	HL_Sparks(a, vec3_origin, 4);
+	break;
+    case 112:			/* a player's own paint */
+	HL_ReadByte(r);
+	HL_ReadCoords(r, a);
+	i = HL_ReadShort(r);
+	HL_ClientDecal(a, HL_ClientDecalIndex("{lambda06"), i, false);
 	break;
     case 108: {			/* what is broken, in pieces */
 	int m, count;
@@ -963,6 +907,24 @@ HL_ViewAnim(int sequence)
     hl_viewevent = -1;
 }
 
+/* What a shot of his leaves: his guns' are not the server's to tell */
+static void
+HL_BulletHole(const hl_move_t *tr, const char *gun)
+{
+    char name[16];
+
+    if (!strcmp(gun, "gauss"))
+	strlcpy(name, "{gaussshot1", sizeof(name));
+    else if (EV2(tr->ent)->rendermode != HL_RENDER_NORMAL) {
+	if (!strcmp(HL_STRING(EV1(tr->ent)->classname), "func_breakable"))
+	    snprintf(name, sizeof(name), "{break%d", HL_RandomLong(1, 3));
+	else
+	    strlcpy(name, "{bproof1", sizeof(name));
+    } else
+	snprintf(name, sizeof(name), "{shot%d", HL_RandomLong(1, 5));
+    HL_ClientDecal(tr->endpos, HL_ClientDecalIndex(name), HL_NUM(tr->ent), false);
+}
+
 void
 HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 	       const float *angles, float f1, float f2, int i1, int i2, int b1, int b2)
@@ -1006,8 +968,10 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 		end[k] = eye[k] + 4096 * (f[k] + r[k] * HL_RandomFloat(-spread, spread)
 					  + u[k] * HL_RandomFloat(-spread, spread));
 	    tr = HL_Move(eye, vec3_origin, vec3_origin, end, HL_TRACE_NORMAL, HL_PLAYER);
-	    if (tr.fraction < 1 && tr.ent && EV2(tr.ent)->solid == SOLID_BSP)
+	    if (tr.fraction < 1 && tr.ent && EV2(tr.ent)->solid == SOLID_BSP) {
 		HL_Sparks(tr.endpos, tr.normal, 5);
+		HL_BulletHole(&tr, ev->name);
+	    }
 	    if (!strcmp(ev->name, "gauss")) {
 		VectorMA(eye, 6, r, eye);
 		VectorMA(eye, -6, u, eye);
@@ -1027,19 +991,6 @@ HL_ClientLightStyle(int style, const char *val)
     cl_lightstyle[style].length = (int)strlen(cl_lightstyle[style].map);
 }
 
-int
-HL_ClientDecalIndex(const char *name)
-{
-    (void)name;
-    return 0;
-}
-
-void
-HL_ClientDecal(const float *org, int decal, int ent)
-{
-    (void)org; (void)decal; (void)ent;
-}
-
 /*
 ===============================================================================
 
@@ -1047,41 +998,6 @@ MESSAGES
 
 ===============================================================================
 */
-/* What titles.txt has under a name, or the name */
-static const char *
-HL_Title(const char *name)
-{
-    static char text[1024];
-    const char *p = hl_titles;
-    const size_t len = strlen(name);
-
-    /* (some messages have no name: nothing is found again and again) */
-    while (p && len && (p = strstr(p, name)) != NULL) {
-	const char *q = p + len;
-	if (p == hl_titles || p[-1] == '\n') {
-	    while (*q && isspace((unsigned char)*q))
-		q++;
-	    if (*q == '{') {
-		size_t n = 0;
-		q++;
-		while (*q == '\r' || *q == '\n')
-		    q++;
-		while (*q && *q != '}' && n < sizeof(text) - 1) {
-		    if (*q != '\r')
-			text[n++] = *q;
-		    q++;
-		}
-		while (n && isspace((unsigned char)text[n - 1]))
-		    n--;
-		text[n] = 0;
-		return text;
-	    }
-	}
-	p += len;
-    }
-    return name;
-}
-
 void
 HL_ClientUserMessage(int type, const char *name, int size)
 {
@@ -1095,48 +1011,9 @@ HL_GameMessage(const char *name, hl_read_t *r)
 {
     int i;
 
-    if (!strcmp(name, "Health"))
-	hl_hud.health = HL_ReadByte(r);
-    else if (!strcmp(name, "Battery"))
-	hl_hud.battery = HL_ReadShort(r);
-    else if (!strcmp(name, "CurWeapon")) {
-	const int state = HL_ReadByte(r), id = (signed char)HL_ReadByte(r);
-	const int clip = (signed char)HL_ReadByte(r);
-	if (id < 1) {
-	    hl_hud.weapon = 0;
-	    hl_hud.clip = -1;
-	} else if (state) {
-	    hl_hud.weapon = id & 31;
-	    hl_hud.clip = clip;
-	}
-    } else if (!strcmp(name, "AmmoX")) {
-	i = HL_ReadByte(r) & 31;
-	hl_ammo[i] = HL_ReadByte(r);
-    } else if (!strcmp(name, "WeaponList")) {
-	hl_weapon_t w;
-	int id;
-	memset(&w, 0, sizeof(w));
-	strlcpy(w.name, HL_ReadString(r), sizeof(w.name));
-	w.ammo1 = (signed char)HL_ReadByte(r);
-	w.max1 = HL_ReadByte(r);
-	w.ammo2 = (signed char)HL_ReadByte(r);
-	HL_ReadByte(r);
-	w.slot = HL_ReadByte(r);
-	w.pos = HL_ReadByte(r);
-	id = HL_ReadByte(r) & 31;
-	hl_weapons[id] = w;
-    } else if (!strcmp(name, "Flashlight")) {
-	hl_hud.flashlight = HL_ReadByte(r);
-	hl_hud.flashbat = HL_ReadByte(r);
-    } else if (!strcmp(name, "FlashBat"))
-	hl_hud.flashbat = HL_ReadByte(r);
-    else if (!strcmp(name, "HideWeapon"))
-	hl_hud.hidden = HL_ReadByte(r);
-    else if (!strcmp(name, "SetFOV"))
-	hl_hud.fov = HL_ReadByte(r);
-    else if (!strcmp(name, "HudText") || !strcmp(name, "HudTextPro"))
-	SCR_CenterPrint(HL_Title(HL_ReadString(r)));
-    else if (!strcmp(name, "TextMsg")) {
+    if (HL_HudMessage(name, r))
+	return;
+    if (!strcmp(name, "TextMsg")) {
 	const int dest = HL_ReadByte(r);
 	const char *s = HL_ReadString(r);
 	if (*s == '#')
@@ -1145,20 +1022,6 @@ HL_GameMessage(const char *name, hl_read_t *r)
 	    SCR_CenterPrint(s);
 	else
 	    Con_Printf("%s\n", s);
-    } else if (!strcmp(name, "GameTitle")) {
-	if (HL_ReadByte(r))
-	    SCR_CenterPrint("H A L F - L I F E");
-    } else if (!strcmp(name, "Damage")) {
-	const int armor = HL_ReadByte(r), blood = HL_ReadByte(r);
-	const int count = blood + armor;
-	if (count > 0) {
-	    cshift_t *c = &cl.cshifts[CSHIFT_DAMAGE];
-	    c->percent = c->percent + 3 * (count < 10 ? 10 : count);
-	    if (c->percent > 150)
-		c->percent = 150;
-	    c->destcolor[0] = 255;
-	    c->destcolor[1] = c->destcolor[2] = blood ? 0 : 100;
-	}
     } else if (!strcmp(name, "ScreenShake")) {
 	const float amp = (unsigned short)HL_ReadShort(r) / 4096.0f;
 	const float life = (unsigned short)HL_ReadShort(r) / 4096.0f;
@@ -1173,17 +1036,6 @@ HL_GameMessage(const char *name, hl_read_t *r)
 	hl_hud.fade.hold = hold;
 	for (i = 0; i < 4; i++)
 	    hl_hud.fade.color[i] = (byte)HL_ReadByte(r);
-    } else if (!strcmp(name, "ResetHUD")) {
-	hl_hud.hidden = 0;
-	hl_hud.fov = 0;
-	memset(&hl_hud.fade, 0, sizeof(hl_hud.fade));
-    } else if (!strcmp(name, "WeapPickup")) {
-	i = HL_ReadByte(r) & 31;
-	strlcpy(hl_hud.pick, hl_weapons[i].name, sizeof(hl_hud.pick));
-	hl_hud.weaponshown = 2;
-    } else if (!strcmp(name, "ItemPickup")) {
-	strlcpy(hl_hud.pick, HL_ReadString(r), sizeof(hl_hud.pick));
-	hl_hud.weaponshown = 2;
     } else if (!strcmp(name, "SayText")) {
 	HL_ReadByte(r);
 	Con_Printf("%s", HL_ReadString(r));
@@ -1262,9 +1114,6 @@ HL_ClientNewMap(void)
     memset(hl_seen, 0, sizeof(hl_seen));
     memset(hl_sprites, 0, sizeof(hl_sprites));
     memset(hl_speakers, 0, sizeof(hl_speakers));
-    memset(hl_ammo, 0, sizeof(hl_ammo));
-    memset(&hl_hud, 0, sizeof(hl_hud));
-    hl_hud.clip = -1;
     S_StopAllSounds(true);
 
     cl.maxclients = 1;
@@ -1277,10 +1126,71 @@ HL_ClientNewMap(void)
     strlcpy(cl.levelname, hls.name, sizeof(cl.levelname));
     for (i = 0; i < 64; i++)
 	cl_entities[i].colormap = vid.colormap;
-    if (!hl_titles)
-	hl_titles = (char *)HL_LoadFilePm("titles.txt", 0, &len);
+    HL_HudNewMap();
+    HL_DecalsNewMap();
     if (!hl_sentences)
 	hl_sentences = (char *)HL_LoadFilePm("sound/sentences.txt", 0, &len);
+}
+
+static void
+HL_DecalsState(state_t *st)
+{
+    static hl_place_t kept[HL_DECALS];
+    int count = st->loading ? 0 : HL_KeepDecals(kept);
+
+    State_Range(st, &count, 0, HL_DECALS);
+    State_Words(st, kept, count * (int)(sizeof(kept[0]) / 4));
+    if (st->loading && !st->failed)
+	HL_PutDecals(kept, count);
+}
+
+/* A save state: what is seen and heard that the server does not know of.
+ * (Written as it lies: this is only built where that is the same.) */
+void
+HL_ClientState(state_t *st)
+{
+    int i;
+
+#define STATE_ALL(x) State_Block(st, &(x), (int)(sizeof(x) / 4))
+    STATE_ALL(hl_looks);
+    STATE_ALL(hl_seen);
+    STATE_ALL(hl_viewlook);
+    STATE_ALL(hl_viewseq);
+    STATE_ALL(hl_viewstart);
+    STATE_ALL(hl_viewevent);
+    STATE_ALL(hl_speakers);
+    STATE_ALL(hl_msgnames);
+    STATE_ALL(hl_duck);
+    STATE_ALL(hl_attack2);
+    STATE_ALL(hl_reload);
+#undef STATE_ALL
+    HL_HudState(st);
+    for (i = 0; i < HL_SPRITES && !st->failed; i++) {
+	hl_sprite_t *s = &hl_sprites[i];
+	State_Model(st, &s->model);
+	State_Words(st, s->org, 3);
+	State_Words(st, s->vel, 3);
+	State_Word(st, &s->start);
+	State_Word(st, &s->die);
+	State_Word(st, &s->rate);
+	State_Word(st, &s->scale);
+	State_Word(st, &s->frame);
+	State_Word(st, &s->alpha);
+	State_Word(st, &s->mode);
+	State_Bytes(st, s->color, 3);
+    }
+    HL_DecalsState(st);
+    if (!st->loading)
+	return;
+    for (i = 0; i < 256; i++)
+	hl_msgnames[i][31] = 0;
+    for (i = 0; i < HL_SPEAKERS; i++) {
+	int j;
+	hl_speakers[i].count = qclamp(hl_speakers[i].count, 0, HL_WORDS);
+	hl_speakers[i].next = qclamp(hl_speakers[i].next, 0, HL_WORDS);
+	for (j = 0; j < HL_WORDS; j++)
+	    hl_speakers[i].words[j][39] = 0;
+    }
 }
 
 /* Everything is loaded: the player opens his eyes. */
@@ -1631,13 +1541,12 @@ HL_ReadFromServer(void)
     cl.mtime[1] = cl.mtime[0];
     cl.mtime[0] = hls.time;
     scr_centertime_start += (float)host_frametime;
-    if (hl_hud.weaponshown > 0)
-	hl_hud.weaponshown -= (float)host_frametime;
     cls.signon = SIGNONS;
     cls.state = ca_active;
     if (!hls.active)
 	return;
 
+    HL_HudFrame();
     HL_PlayerState();
     cl_numvisedicts = 0;
     if (hls.view && !hls.view->isfree) {
@@ -1689,57 +1598,4 @@ HL_ReadFromServer(void)
     HL_ShowSprites();
     HL_Speak();
     CL_UpdateTEnts();
-}
-
-/*
-===============================================================================
-
-NUMBERS
-
-===============================================================================
-*/
-void
-HL_DrawHud(void)
-{
-    const int scale = SCR_GetUIScale();
-    const int line = vid.height - 14 * scale;
-    char s[64];
-
-    if (!hls.active || cl.intermission || key_dest == key_menu || scr_drawloading)
-	return;
-    if (hl_hud.weaponshown > 0) {
-	const char *n = hl_hud.pick;
-	if (!strncmp(n, "weapon_", 7))
-	    n += 7;
-	strlcpy(s, n, sizeof(s));
-	Draw_StringScaled((vid.width - (int)strlen(s) * 8 * scale) / 2,
-			  vid.height - 40 * scale, s, scale);
-    }
-    if (hl_hud.hidden & 4)
-	return;
-    snprintf(s, sizeof(s), "+%d", cl.stats[STAT_HEALTH]);
-    Draw_StringScaled(8 * scale, line, s, scale);
-    if (hl_hud.battery > 0) {
-	snprintf(s, sizeof(s), "[%d]", hl_hud.battery);
-	Draw_StringScaled(56 * scale, line, s, scale);
-    }
-    if (hl_hud.flashlight) {
-	snprintf(s, sizeof(s), "lamp %d", hl_hud.flashbat);
-	Draw_StringScaled(8 * scale, line - 10 * scale, s, scale);
-    }
-    if (hl_hud.weapon && hl_weapons[hl_hud.weapon].name[0]) {
-	const hl_weapon_t *w = &hl_weapons[hl_hud.weapon];
-	int n = 0;
-	s[0] = 0;
-	if (w->ammo1 >= 0 && hl_hud.clip >= 0)
-	    n = snprintf(s, sizeof(s), "%d|%d", hl_hud.clip, hl_ammo[w->ammo1 & 31]);
-	else if (w->ammo1 >= 0)
-	    n = snprintf(s, sizeof(s), "%d", hl_ammo[w->ammo1 & 31]);
-	if (w->ammo2 >= 0)
-	    snprintf(s + n, sizeof(s) - n, " %d", hl_ammo[w->ammo2 & 31]);
-	Draw_StringScaled(vid.width - ((int)strlen(s) + 1) * 8 * scale, line, s, scale);
-	if (!(hl_hud.hidden & 1))
-	    Draw_StringScaled(vid.width / 2 - 4 * scale, vid.height / 2 - 4 * scale, "+",
-			      scale);
-    }
 }

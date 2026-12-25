@@ -43,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
+#include "hl_decal.h"
 #include "hl_local.h"
 #include "host.h"
 #include "screen.h"
@@ -59,7 +60,7 @@ RFILE* rfopen(const char *path, const char *mode);
 #define SAVE_BUFFER (4 * 1024 * 1024)
 #define SAVE_TOKENS 0xfff
 #define SAVE_ID     (('V' << 24) | ('S' << 16) | ('L' << 8) | 'H')
-#define SAVE_VERSION 1
+#define SAVE_VERSION 2	/* 1: without what is on the walls */
 
 typedef struct {
     int id, location, size, flags;
@@ -80,9 +81,13 @@ typedef struct hl_level_s {
     int connections;
     hl_connection_t levels[HL_CONNECTIONS];
     char styles[HL_STYLES][64];
+    int marks;
+    hl_place_t *places;		/* what is on its walls */
+    int sum;			/* of all of it, for save states */
 } hl_level_t;
 
 static hl_level_t *hl_levels;
+static char hl_lastsave[64];
 
 static void
 HL_FreeLevel(hl_level_t *l)
@@ -92,6 +97,7 @@ HL_FreeLevel(hl_level_t *l)
     free(l->table);
     free(l->data);
     free(l->tokens);
+    free(l->places);
     free(l);
 }
 
@@ -103,6 +109,115 @@ HL_ForgetLevels(void)
 	hl_levels = l->next;
 	HL_FreeLevel(l);
     }
+}
+
+static int
+HL_LevelSum(const hl_level_t *l)
+{
+    unsigned a = 5381;
+    int i;
+
+#define SUM(p, n) for (i = 0; i < (n); i++) a = a * 33 + (byte)(p)[i]
+    SUM(l->name, 32);
+    SUM((const char *)l->table, l->count * (int)sizeof(*l->table));
+    SUM(l->data, l->size);
+    SUM(l->tokens, l->tokensize);
+    SUM((const char *)l->levels, (int)sizeof(l->levels));
+    SUM((const char *)l->styles, (int)sizeof(l->styles));
+    SUM((const char *)l->places, l->marks * (int)sizeof(*l->places));
+#undef SUM
+    a = (a & 0xffffffffu) ^ (unsigned)(l->count + l->size);
+    return a ? (int)a : 1;
+}
+
+/* The levels that have been left, in a save state.  They only change with
+ * the level: one that is the same stays as it is. */
+void
+HL_LevelsState(state_t *st)
+{
+    hl_level_t *l = hl_levels, **at = &hl_levels;
+    int count = 0, i, head[6];
+
+    for (; !st->loading && l; l = l->next)
+	count++;
+    State_Range(st, &count, 0, 256);
+    for (i = 0, l = hl_levels; i < count && !st->failed; i++) {
+	if (!st->loading) {
+	    if (!l->sum)
+		l->sum = HL_LevelSum(l);
+	    head[0] = l->sum;
+	    head[1] = l->count;
+	    head[2] = l->size;
+	    head[3] = l->tokensize;
+	    head[4] = l->connections;
+	    head[5] = l->marks;
+	}
+	State_Words(st, head, 6);
+	if (st->failed || head[1] < 0 || head[1] > HL_EDICTS || head[2] < 0
+	    || head[2] > SAVE_BUFFER || head[3] < 0 || head[3] > 1024 * 1024
+	    || head[4] < 0 || head[4] > HL_CONNECTIONS || head[5] < 0
+	    || head[5] > HL_DECALS) {
+	    st->failed = true;
+	    break;
+	}
+	if (st->loading) {
+	    l = *at;
+	    if (l && l->sum == head[0] && l->count == head[1] && l->size == head[2]
+		&& l->tokensize == head[3] && l->marks == head[5]) {
+		/* (the bytes are over what they are already) */
+	    } else {
+		while (*at) {
+		    hl_level_t *old = *at;
+		    *at = old->next;
+		    HL_FreeLevel(old);
+		}
+		l = (hl_level_t *)calloc(1, sizeof(*l));
+		if (l) {
+		    l->table = (hl_kept_t *)calloc((size_t)head[1] + 1, sizeof(*l->table));
+		    l->data = (char *)calloc(1, (size_t)head[2] + 4);
+		    l->tokens = (char *)calloc(1, (size_t)head[3] + 4);
+		    l->places = (hl_place_t *)calloc((size_t)head[5] + 1, sizeof(*l->places));
+		}
+		if (!l || !l->table || !l->data || !l->tokens || !l->places) {
+		    HL_FreeLevel(l);
+		    st->failed = true;
+		    break;
+		}
+		*at = l;
+	    }
+	    l->sum = head[0];
+	    l->count = head[1];
+	    l->size = head[2];
+	    l->tokensize = head[3];
+	    l->connections = head[4];
+	    l->marks = head[5];
+	}
+	State_String(st, l->name, sizeof(l->name));
+	State_Word(st, &l->time);
+	State_Words(st, l->table, l->count * (int)(sizeof(*l->table) / 4));
+	State_Bytes(st, l->data, l->size);
+	State_Bytes(st, l->tokens, l->tokensize);
+	State_Words(st, l->levels, (int)(sizeof(l->levels) / 4));
+	State_Bytes(st, l->styles, (int)sizeof(l->styles));
+	State_Words(st, l->places, l->marks * (int)(sizeof(*l->places) / 4));
+	if (st->loading) {
+	    int j;
+	    for (j = 0; j < l->count; j++)
+		l->table[j].classname[63] = 0;
+	    for (j = 0; j < HL_STYLES; j++)
+		l->styles[j][63] = 0;
+	    for (j = 0; j < HL_CONNECTIONS; j++)
+		l->levels[j].mapname[31] = l->levels[j].landmark[31] = 0;
+	}
+	at = &l->next;
+	l = l->next;
+    }
+    while (st->loading && *at) {
+	hl_level_t *old = *at;
+	*at = old->next;
+	HL_FreeLevel(old);
+    }
+    State_String(st, hl_lastsave, sizeof(hl_lastsave));
 }
 
 static hl_level_t *
@@ -230,6 +345,9 @@ HL_TakeLevel(const hl_savedata_t *sd)
 	l->connections = 0;
     memcpy(l->levels, sd->levels, sizeof(l->levels));
     memcpy(l->styles, hls.styles, sizeof(l->styles));
+    l->places = (hl_place_t *)calloc(HL_DECALS, sizeof(*l->places));
+    if (l->places)
+	l->marks = HL_KeepDecals(l->places);
     return l;
 }
 
@@ -394,6 +512,7 @@ HL_RestoreLevel(const hl_level_t *l, qboolean player)
     }
     HL_EndSave(sd);
     HL_SweepKilled();
+    HL_PutDecals(l->places, l->marks);
     for (i = 1; i < hls.num_edicts; i++)
 	if (!HL_Edict(i)->isfree)
 	    HL_LinkEdict((HL_Edict(i)), false);
@@ -481,8 +600,10 @@ HL_BringFrom(hl_level_t *l, const hl_savedata_t *here, const char *landmark,
 	    HL_LinkEdict(e, false);
 	    if (t->id > 1 && HL_InSolid(e))
 		EV2(e)->flags |= HL_FL_KILLME;	/* that is not here */
-	    else
+	    else {
 		l->table[i].flags = HL_ENTRY_REMOVED;
+		l->sum = 0;
+	    }
 	}
 	HL_SweepKilled();
     }
@@ -559,8 +680,6 @@ HL_ChangeLevel(const char *map, const char *spot, qboolean landmark)
 Files
 ================
 */
-static char hl_lastsave[64];
-
 static qboolean
 HL_SavePath(const char *name, char *path, size_t size)
 {
@@ -604,10 +723,12 @@ HL_WriteLevel(RFILE *f, const hl_level_t *l)
 	rfwrite(l->levels[i].origin, 1, sizeof(vec3_t), f);
     }
     rfwrite(l->styles, 1, sizeof(l->styles), f);
+    HL_WriteInt(f, l->marks);
+    rfwrite(l->places, sizeof(*l->places), (size_t)l->marks, f);
 }
 
 static hl_level_t *
-HL_ReadLevel(RFILE *f)
+HL_ReadLevel(RFILE *f, int version)
 {
     hl_level_t *l = (hl_level_t *)calloc(1, sizeof(*l));
     qboolean ok;
@@ -650,6 +771,14 @@ HL_ReadLevel(RFILE *f)
     ok = ok && rfread(l->styles, 1, sizeof(l->styles), f) == (int64_t)sizeof(l->styles);
     for (i = 0; i < HL_STYLES; i++)
 	l->styles[i][63] = 0;
+    if (version > 1) {
+	l->marks = HL_ReadInt(f);
+	if (l->marks < 0 || l->marks > HL_DECALS)
+	    l->marks = 0, ok = false;
+    }
+    l->places = (hl_place_t *)calloc((size_t)l->marks + 1, sizeof(*l->places));
+    ok = ok && l->places
+	&& rfread(l->places, sizeof(*l->places), (size_t)l->marks, f) == l->marks;
     if (!ok) {
 	HL_FreeLevel(l);
 	return NULL;
@@ -745,7 +874,7 @@ HL_LoadGame(const char *name)
     hl_level_t *notes, *l;
     hl_savedata_t *sd;
     RFILE *f;
-    int count, i, skill_now;
+    int count, i, skill_now, version;
 
     if (!HL_SavePath(name, path, sizeof(path)) || !(f = rfopen(path, "rb")))
 	return false;
@@ -754,7 +883,8 @@ HL_LoadGame(const char *name)
 	rfclose(f);
 	return false;		/* (one of Quake's) */
     }
-    if (HL_ReadInt(f) != SAVE_VERSION || rfread(map, 1, sizeof(map), f) != 64) {
+    version = HL_ReadInt(f);
+    if (version < 1 || version > SAVE_VERSION || rfread(map, 1, sizeof(map), f) != 64) {
 	rfclose(f);
 	Con_Printf("%s is of another version\n", name);
 	return true;
@@ -762,7 +892,7 @@ HL_LoadGame(const char *name)
     map[63] = 0;
     skill_now = HL_ReadInt(f);
     count = HL_ReadInt(f);
-    notes = HL_ReadLevel(f);
+    notes = HL_ReadLevel(f, version);
     if (!notes || count < 1 || count > 256 || !HL_OpenForLoad(map)) {
 	rfclose(f);
 	HL_FreeLevel(notes);
@@ -772,7 +902,7 @@ HL_LoadGame(const char *name)
     SCR_BeginLoadingPlaque();
     HL_ForgetLevels();
     for (i = 0; i < count; i++) {
-	l = HL_ReadLevel(f);
+	l = HL_ReadLevel(f, version);
 	if (!l)
 	    break;
 	HL_KeepLevel(l);

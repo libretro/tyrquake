@@ -300,6 +300,8 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
 
    if (format >= 0)
    {
+      byte own[256 * 3], *rgba;
+      int n;
       HL_PaletteMap(map, palette, 256);
       if (format == 2)	/* so much of the last colour */
          for (i = 0; i < 256; i++)
@@ -314,16 +316,28 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
          if (format == 3 ? i == 255 : format && palette[i * 3] < 8
                && palette[i * 3 + 1] < 8 && palette[i * 3 + 2] < 8 && format == 1)
             map[i] = 255;	/* nothing there */
+      for (i = 0; i < 256; i++)
+         for (n = 0; n < 3; n++)
+            own[i * 3 + n] = format == 2 ? (byte)(palette[765 + n] * i / 255)
+               : palette[i * 3 + n];
+      rgba = HL_OwnPalette(own, -1);
+      for (i = 0; i < 256; i++)
+         if (map[i] == 255)
+            rgba[i * 4 + 3] = 0;
       for (i = 0; i < numframes; i++)
       {
          mspriteframedesc_t *d = &psprite->frames[i];
          mspritegroup_t *g = d->type == SPR_SINGLE ? NULL
             : (mspritegroup_t *)d->frameptr;
-         int j, k, n = g ? g->numframes : 1;
+         int j, k;
+         n = g ? g->numframes : 1;
          for (j = 0; j < n; j++)
          {
             mspriteframe_t *f = g ? g->frames[j] : d->frameptr;
             byte *px = (byte *)&f->rdata[0];
+            byte *raw = (byte *)Hunk_Alloc(f->width * f->height);
+            memcpy(raw, px, (size_t)f->width * f->height);
+            HL_KeepOwn(px, raw, rgba);
             for (k = 0; k < f->width * f->height; k++)
                px[k] = map[px[k]];
          }

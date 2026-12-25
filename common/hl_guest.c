@@ -51,6 +51,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define G_STACKEND 0x1fff00u
 #define G_IMAGE    0x200000u
 
+/* A save state has it in pieces of this size */
+#define G_CHUNK    512u
+
 /* The numbers of what can be called from there (address / 4) */
 #define G_ENGINE  0x100
 #define G_MOVE    0x200
@@ -72,6 +75,7 @@ static uint32_t g_free[128];		/* freed blocks, by size */
 static uint32_t g_scratch;
 static uint32_t g_image, g_imagesize;
 static uint32_t g_exports, g_numexports;
+static uint8_t *g_first;		/* the image as it was before it was run */
 static int g_depth;
 static hl_pmfuncs_t hl_pmfuncs;
 
@@ -1408,6 +1412,11 @@ G_Load(const byte *file, uint32_t size)
     if (!L32(pe + 120) || g_numexports > 65536)
 	return false;
 
+    g_first = (uint8_t *)malloc(g_imagesize + G_CHUNK);
+    if (!g_first)
+	return false;
+    memcpy(g_first, x86_mem + g_image, g_imagesize + G_CHUNK);
+
     /* the thread's own variables: there is one thread */
     tls = L32(pe + 192);
     g_heap = g_heapstart = (g_image + g_imagesize + 0xffff) & ~0xffffu;
@@ -1467,7 +1476,9 @@ void
 HL_CloseGuest(void)
 {
     free(x86_mem);
+    free(g_first);
     x86_mem = NULL;
+    g_first = NULL;
     x86_size = 0;
     g_depth = 0;
     memset(&x86, 0, sizeof(x86));
@@ -1573,4 +1584,114 @@ HL_GivePmFuncs(hl_playermove_t *pm, const hl_pmfuncs_t *f)
     pm->runfuncs = true;
     for (i = 0; i < HL_PMFUNCS2; i++)
 	pm->morefuncs[i] = (G_MOVE + HL_PMFUNCS + i) * 4;
+}
+
+/*
+===============================================================================
+
+SAVE STATES
+
+Of the block only what is neither zero nor as the library's file has it is
+written, a chunk at a time, with a bit for each that says so.  What lies in
+a "held" range is left out: copies of the level's models, which are made
+again from those, and what has been given back, which nobody may read.
+===============================================================================
+*/
+#define G_CHUNKS (G_MEMORY / G_CHUNK)
+static uint32_t g_written[G_CHUNKS / 32], g_held[G_CHUNKS / 32];
+
+static void
+G_Hold(uint32_t from, uint32_t bytes)
+{
+    uint32_t c = (from + G_CHUNK - 1) / G_CHUNK;
+    const uint32_t end = (from + bytes) / G_CHUNK;
+
+    for (; c < end && c < G_CHUNKS; c++)
+	g_held[c / 32] |= 1u << (c & 31);
+}
+
+/* What a chunk is when nothing has been written to it */
+static const uint8_t *
+G_Untouched(uint32_t chunk)
+{
+    static const uint8_t zeros[G_CHUNK];
+    const uint32_t at = chunk * G_CHUNK;
+
+    return at >= g_image && at < g_image + g_imagesize ? g_first + (at - g_image) : zeros;
+}
+
+/* models: where the copies are and how long, 0 for none */
+void
+HL_GuestState(state_t *st, const hl_ref_t *models, const uint32_t *sizes, int count)
+{
+    uint32_t classes[128];
+    uint32_t c, at, n, was = g_heap;
+    int i;
+
+    State_Words(st, &g_heap, 1);
+    State_Words(st, &g_scratch, 1);
+    State_Words(st, g_free, 128);
+    State_Words(st, g_tls, 64);
+    State_Words(st, &g_numtls, 1);
+    State_Words(st, &g_error, 1);
+    if (g_heap < g_heapstart || g_heap > x86_size)
+	st->failed = true;
+    if (st->failed) {
+	g_heap = was;
+	return;
+    }
+
+    memset(g_held, 0, sizeof(g_held));
+    for (i = 0; i < count; i++)
+	if (models[i])
+	    G_Hold(models[i], sizes[i]);
+    if (!st->loading) {
+	/* what has been given back and is large (saved games were in it) */
+	for (at = 16, n = 0, i = 0, c = 16; n < 128; n++) {
+	    classes[n] = at;
+	    at += c;
+	    if (((n + 1) & 3) == 3 && n + 1 > 3)
+		c *= 2;
+	    if (at > G_MEMORY)
+		at = G_MEMORY;
+	}
+	for (at = g_heapstart + 16; at < g_heap; at += classes[n] + 16) {
+	    n = G32(at - 16);
+	    if (n > 127)
+		break;
+	    if (!G32(at - 8) && classes[n] > 4 * G_CHUNK)
+		G_Hold(at + 4, classes[n] - 4);
+	}
+	memset(g_written, 0, sizeof(g_written));
+	for (c = G_THREAD / G_CHUNK; c * G_CHUNK < g_heap; c++)
+	    if (!(g_held[c / 32] >> (c & 31) & 1)
+		&& memcmp(x86_mem + c * G_CHUNK, G_Untouched(c), G_CHUNK))
+		g_written[c / 32] |= 1u << (c & 31);
+    }
+    State_Words(st, g_written, G_CHUNKS / 32);
+    if (st->loading && st->failed)
+	return;
+    for (c = G_THREAD / G_CHUNK; c < G_CHUNKS - 1 && !st->failed; c++) {
+	uint8_t *p = x86_mem + c * G_CHUNK;
+	if (g_written[c / 32] >> (c & 31) & 1)
+	    State_Words(st, p, G_CHUNK / 4);
+	else if (st->loading && c * G_CHUNK < g_heap
+		 && !(g_held[c / 32] >> (c & 31) & 1)
+		 && memcmp(p, G_Untouched(c), G_CHUNK))
+	    memcpy(p, G_Untouched(c), G_CHUNK);
+    }
+    g_depth = 0;
+}
+
+int
+HL_GuestSum(void)
+{
+    uint32_t i, a = 1;
+
+    for (i = 0; g_first && i < g_imagesize; i += 4) {
+	uint32_t v;
+	memcpy(&v, g_first + i, 4);
+	a = a * 33 + v;
+    }
+    return (int)a;
 }

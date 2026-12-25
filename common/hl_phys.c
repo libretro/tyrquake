@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #define HL_API_FUNCS
 #include "hl_local.h"
+#include "hl_x86.h"
 #include "sys.h"
 #include "world.h"
 
@@ -1487,6 +1488,21 @@ PM_PlaybackEvent(int flags, int client, unsigned short event, float delay,
 }
 
 /* The library is gone, and what lay in its memory */
+void
+HL_PhysicsState(state_t *st)
+{
+    hl_ref_t at = hl_pm_at ? HL_Ref(hl_pm_at) : 0;
+
+    State_Words(st, &at, 1);
+    if (st->loading) {
+	hl_pm_at = NULL;
+	if (at >= 0x10100 && at < x86_size - sizeof(hl_playermove_t))
+	    hl_pm_at = (hl_playermove_t *)HL_At(at, sizeof(hl_playermove_t));
+	else
+	    st->failed = true;
+    }
+}
+
 void
 HL_PhysicsShutdown(void)
 {

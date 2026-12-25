@@ -20,7 +20,7 @@ typedef struct {
     unsigned kind;
 } own_t;
 
-enum { OTHER, WORLD, PLAYER, CLOCK, GATE, BOX, GLASS };
+enum { OTHER, WORLD, PLAYER, CLOCK, GATE, BOX, GLASS, CAMERA };
 
 void KernelOld(unsigned out[2]);
 void KernelNew(unsigned out[2]);
@@ -240,10 +240,11 @@ static int Spawn(hl_edict_t *e)
     const char *name = (const char *)globals->string_base + E1(e)->classname;
     own_t *o = Make(e, Same(name, "worldspawn") ? WORLD : Same(name, "test_clock") ? CLOCK
 		    : Same(name, "test_gate") ? GATE : Same(name, "test_box") ? BOX
-		    : Same(name, "test_glass") ? GLASS : OTHER);
+		    : Same(name, "test_glass") ? GLASS
+		    : Same(name, "trigger_camera") ? CAMERA : OTHER);
     static const float mins[3] = { -4096, -4096, -4096 }, maxs[3] = { 4096, 4096, 4096 };
 
-    if (o->kind == CLOCK)
+    if (o->kind == CLOCK || o->kind == CAMERA)
 	E2(e)->nextthink = E2(e)->ltime + globals->time + 0.1f;
     if (o->kind == GATE) {
 	E2(e)->solid = 1;	/* a trigger as big as the level */
@@ -273,6 +274,10 @@ static int Spawn(hl_edict_t *e)
 static void Think(hl_edict_t *e)
 {
     own_t *o = OWN(e);
+    if (o && o->kind == CAMERA) {	/* takes hold of the player, unasked */
+	((volatile own_t *)OWN(eng.ent_of_index_all(1)))->touched++;
+	return;
+    }
     if (!o || o->kind != CLOCK)
 	return;
     o->thoughts++;
@@ -432,6 +437,73 @@ static void PutInServer(hl_edict_t *e)
     E2(e)->fixangle = 1;
     eng.alert_message(1, "TEST player at %.0f %.0f\n", E1(e)->origin[0], E1(e)->origin[1]);
 }
+/* "test_show": what a player has and is told, in messages.  (The pictures
+ * for it are those of halflife_level.py, tools/hud_check.py knows where.) */
+static void Tell(const char *name, const char *text, int bytes, const int *b)
+{
+    static struct { const char *name; int number; } told[16];
+    int i;
+    for (i = 0; told[i].name && !Same(told[i].name, name); i++)
+	;
+    if (!told[i].name) {
+	told[i].name = name;
+	told[i].number = eng.reg_user_msg(name, -1);
+    }
+    eng.message_begin(1, told[i].number, 0, eng.ent_of_index_all(1));
+    if (text)
+	eng.write_string(text);
+    for (i = 0; i < bytes; i++)
+	eng.write_byte(b[i]);
+    eng.message_end();
+}
+/* "test_mark": something is left on the wall before him, above the way on */
+static void Mark(hl_edict_t *e)
+{
+    hl_trace_t tr;
+    float a[3], b[3];
+    int i;
+    VectorCopy(E1(e)->origin, a);
+    a[2] += 28;
+    VectorCopy(a, b);
+    b[1] += 4000;
+    b[2] += 1880;
+    eng.trace_line(a, b, 1, e, &tr);
+    eng.message_begin(0, 23, 0, 0);
+    eng.write_byte(116);
+    for (i = 0; i < 3; i++)
+	eng.write_coord(tr.endpos[i]);
+    eng.write_byte(eng.decal_index("{mark"));
+    eng.message_end();
+}
+static void Command(hl_edict_t *e)
+{
+    static const int weapon[] = { 2, 90, 255, 255, 1, 1, 2, 0 }, current[] = { 1, 2, 30 };
+    static const int ammo[] = { 2, 45 }, armor[] = { 50, 0 }, health[] = { 73 };
+    static const int two[] = { 2 };
+    /* ten of harm by fire, from far in front */
+    int harm[] = { 0, 10, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0 }, lamp[] = { 1, 100 };
+    int far_y = (int)(E1(e)->origin[1] + 400) * 8, x = (int)E1(e)->origin[0] * 8;
+    if (Same(eng.cmd_argv(0), "test_mark")) {
+	Mark(e);
+	return;
+    }
+    if (!Same(eng.cmd_argv(0), "test_show"))
+	return;
+    harm[6] = x & 255, harm[7] = x >> 8 & 255;
+    harm[8] = far_y & 255, harm[9] = far_y >> 8 & 255;
+    E2(e)->weapons = (int)0x80000004;
+    E2(e)->health = 73;
+    Tell("WeaponList", "weapon_test", 8, weapon);
+    Tell("Health", 0, 1, health);
+    Tell("Battery", 0, 2, armor);
+    Tell("AmmoX", 0, 2, ammo);
+    Tell("CurWeapon", 0, 3, current);
+    Tell("WeapPickup", 0, 1, two);
+    Tell("Flashlight", 0, 2, lamp);
+    Tell("Damage", 0, 12, harm);
+    Tell("Train", 0, 1, two);
+    Tell("HudText", "TESTTITLE", 0, 0);
+}
 /* Work for each frame: over a game it comes to more than one call may do
  * (the suite's core is built for that with X86_JUMPS=2000000) */
 static void Busy(void)
@@ -509,6 +581,7 @@ EXPORT int GetEntityAPI2(hl_gamefuncs_t *t, int *version)
     game.parms_change_level = Leads;
     game.client_connect = Connect;
     game.client_put_in_server = PutInServer;
+    game.client_command = Command;
     game.start_frame = Busy;
     game.description = Description;
     game.pm_move = Move;
@@ -528,6 +601,7 @@ CLASS(test_gate)
 CLASS(test_box)
 CLASS(test_glass)
 CLASS(info_landmark)
+CLASS(trigger_camera)
 CLASS(func_door)
 CLASS(func_wall)
 CLASS(func_button)
