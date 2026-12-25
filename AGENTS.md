@@ -97,6 +97,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   `hw_phong.frag` with the constants and the vertex shader of any model;
   coloured light is the tint in `hw_alias_t`. Fixed function OpenGL, which
   has no fragment shader, lights the vertices.
+- **A run draws what it looks at.** `tools/headless.c --near N` has the
+  core draw the frames of `--dump` and the N before each, and only play the
+  others: a tenth of the time. A new check in `ci_render.sh` uses it unless
+  every frame matters (validation of a whole demo, hashes, the upscaler's
+  jitter).
 - **An effect on the finished view is a draw with `HW_DRAW_GRAB`.** The
   device copies the picture into a texture and the shared file draws it
   back, as `hw_dispatch_warp` does under water; no device knows why. Not

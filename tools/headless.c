@@ -22,6 +22,10 @@
  *      --vulkan --validate --opt tyrquake_renderer=vulkan \
  *      --opt tyrquake_compute_rendering=disabled
  *
+ * --near N has the core draw only the frames written with --dump and the
+ * N before each; the others it runs without video, as for run-ahead, and
+ * most of a run's time is saved.
+ *
  * A camera can be placed from autoexec.cfg with the setpos command.
  *
  * HL_STUCK_SYNC=1 in the environment makes the frontend behave as one
@@ -107,6 +111,7 @@ static int   want_vulkan;
 static int   frame_no;
 /* Which frame of the game this is: ahead of frame_no in run-ahead. */
 static int   tick;
+static int   dump_near = -1;	/* --near */
 static int   av_enable = 3;	/* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE */
 static FILE *hash_file;
 #define MAX_HOLDS 16
@@ -498,6 +503,18 @@ static int should_dump(void)
       return 1;
    for (i = 0; i < dump_count; i++)
       if (dump_list[i] == tick)
+         return 1;
+   return 0;
+}
+
+/* --near: is a frame to be written that this one leads up to? */
+static int leads_to_dump(void)
+{
+   int i;
+   if (dump_near < 0 || should_dump())
+      return 1;
+   for (i = 0; i < dump_count; i++)
+      if (dump_list[i] >= tick && dump_list[i] - tick <= dump_near)
          return 1;
    return 0;
 }
@@ -1031,6 +1048,7 @@ int main(int argc, char **argv)
       if (!strcmp(argv[i], "--frames") && i + 1 < argc) frames = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--out") && i + 1 < argc) out_prefix = argv[++i];
       else if (!strcmp(argv[i], "--every") && i + 1 < argc) dump_every = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--near") && i + 1 < argc) dump_near = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--sys") && i + 1 < argc) sys_dir = argv[++i];
       else if (!strcmp(argv[i], "--save") && i + 1 < argc) save_dir = argv[++i];
       else if (!strcmp(argv[i], "--vulkan")) want_vulkan = 1;
@@ -1163,7 +1181,7 @@ int main(int argc, char **argv)
          free(p);
       }
       tick      = frame_no + tick_ahead;
-      av_enable = run_ahead ? 2 : 3;
+      av_enable = run_ahead || !leads_to_dump() ? 2 : 3;
       in_run    = 1;
       core.run();
       in_run    = 0;

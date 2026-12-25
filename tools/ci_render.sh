@@ -87,7 +87,7 @@ run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
 if python3 tools/particle_demo.py "${DATA}/id1/pak0.pak" "${DATA}/id1/piles.dem"; then
     CFG='r_drawentities 0\nr_drawviewmodel 0\nplaydemo piles\n'
     PILES=$(i=296; while [ $i -le 551 ]; do printf '%d,' $i; i=$((i+1)); done)
-    PILES="--opt tyrquake_resolution=320x240 --frames 552 --dump ${PILES%,}"
+    PILES="--opt tyrquake_resolution=320x240 --frames 552 --near 4 --dump ${PILES%,}"
     run "particles, software"           "" ${PILES} --out "${OUT}/piles_sw" \
         --expect software
     for n in 1 8; do
@@ -131,7 +131,7 @@ model_light() {
     if [ "${id}" != fixed ]; then
         for n in 0 2; do
             CFG="r_phongshading $n\\nplaydemo demo1\\n"
-            run "Phong $n, ${name}" "" "$@" ${SEEN} --frames 440 --dump 438 --out "${OUT}/ph$n${id}"
+            run "Phong $n, ${name}" "" "$@" ${SEEN} --frames 440 --near 4 --dump 438 --out "${OUT}/ph$n${id}"
         done
         what="Phong shading, ${name}"
         light_check phong "${OUT}/ph0${id}_00438.ppm" "${OUT}/ph2${id}_00438.ppm" \
@@ -139,7 +139,7 @@ model_light() {
     fi
     for n in 0 1; do
         CFG="r_coloredlight $n\\nmap e1m1\\n"
-        run "coloured light $n, ${name}" "" "$@" ${SEEN} --frames 141 --dump 140 --out "${OUT}/co$n${id}"
+        run "coloured light $n, ${name}" "" "$@" ${SEEN} --frames 141 --near 4 --dump 140 --out "${OUT}/co$n${id}"
     done
     what="coloured light on models, ${name}"
     light_check tint "${OUT}/co0${id}_00140.ppm" "${OUT}/co1${id}_00140.ppm"
@@ -156,7 +156,7 @@ CFG='playdemo demo1\n'
 # OpenGL has no contrast and lights models by the vertex.)
 options() {
     name="$1"; skip="$2"; shift 2
-    SEEN="--opt tyrquake_resolution=320x240 --frames 439 --dump 438"
+    SEEN="--opt tyrquake_resolution=320x240 --frames 439 --near 4 --dump 438"
     CFG='playdemo demo1\n'
     run "options, ${name}" "" "$@" ${SEEN} --out "${OUT}/opt"
     while read -r least option; do
@@ -205,7 +205,7 @@ ripple() {
     for n in 0 1; do
         CFG="r_waterwarp $n\\nmap e1m4\\n${WAIT}god\\nnoclip\\nnotarget\\nsetpos 580 1332 700 5 90 0\\n"
         run "under water, r_waterwarp $n, ${name}" "${envs}" "$@" \
-            --opt tyrquake_resolution=320x240 --frames 141 --dump 140 --out "${OUT}/water$n"
+            --opt tyrquake_resolution=320x240 --frames 141 --near 4 --dump 140 --out "${OUT}/water$n"
     done
     if python3 tools/ripple_check.py "${OUT}/water0_00140.ppm" "${OUT}/water1_00140.ppm" > "${OUT}/log" 2>&1; then
         echo "ok    the view ripples, ${name}"
@@ -229,7 +229,7 @@ ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_m
 # way are a few pixels.
 same() {
     CFG="$2"
-    SEEN="--opt tyrquake_resolution=320x240 --frames $3 --dump $4"
+    SEEN="--opt tyrquake_resolution=320x240 --frames $3 --near 4 --dump $4"
     run "$1, software"       "" ${SEEN} --out "${OUT}/same_sw" --expect software
     run "$1, vulkan compute" "" --vulkan --validate \
         --opt tyrquake_compute_rendering=enabled ${SEEN} \
@@ -272,7 +272,7 @@ poses() {
         out="${OUT}/poses_gpu"
         [ "${c}" = "${CORE}" ] || out="${OUT}/poses_cpu"
         "${HL}" "${c}" "${DATA}/id1/pak0.pak" --quiet --save "${OUT}/save" \
-            --opt tyrquake_resolution=640x480 --frames 301 --dump 220,300 \
+            --opt tyrquake_resolution=640x480 --frames 301 --near 4 --dump 220,300 \
             --out "${out}" "$@" > "${OUT}/log" 2>&1
     done
     for f in 00220 00300; do
@@ -297,7 +297,7 @@ fi
 
 # The motion vectors must say where a thing was: zombies knocked about and
 # the sparks of a grenade, seen by a player who stands still.
-MOVING="${UP} ${VK} --opt tyrquake_resolution=640x480 --frames 311"
+MOVING="${UP} ${VK} --opt tyrquake_resolution=640x480 --frames 311 --near 12"
 run "motion, the picture"               "" ${MOVING} --dump 304,305,309,310 --out "${OUT}/seen"
 # (the test frontend copies the vectors out of an image that is not made
 # for it, which the validation layer remarks on)
@@ -324,9 +324,9 @@ CFG="map e1m1\n${W10}${W10}${W10}${W10}${W10}${W10}god\nnoclip\nnotarget\nsetpos
 LIT=$(i=90; while [ $i -le 150 ]; do printf '%s,' $i; i=$((i+2)); done)
 rm -f "${OUT}"/lit_sw_*.ppm "${OUT}"/lit_vk_*.ppm
 run "flickering light, software"        "" --out "${OUT}/lit_sw" \
-    --dump "${LIT%,}" --frames 152 --expect software
+    --dump "${LIT%,}" --near 1 --frames 152 --expect software
 run "flickering light, vulkan rasteriser" "" ${VK} --out "${OUT}/lit_vk" \
-    --dump "${LIT%,}" --frames 152 --expect "vulkan rasteriser"
+    --dump "${LIT%,}" --near 1 --frames 152 --expect "vulkan rasteriser"
 if python3 tools/lit_compare.py "${OUT}/lit_sw" "${OUT}/lit_vk" > "${OUT}/log" 2>&1; then
     echo "ok    flickering light, the same frames lit in both"
 else
@@ -516,18 +516,14 @@ for name in maps/e1m1.bsp progs/player.mdl progs/s_explod.spr progs.dat gfx.wad 
     [ "${name}" = demo1.dem ] && count=160
     python3 tools/damaged_files.py "${DATA}/id1/pak0.pak" "${name}" "${count}" \
         "${OUT}/damaged" > "${OUT}/log" 2>&1 || bad="(none made)"
-    for d in "${OUT}"/damaged/*; do
-        [ -d "${d}" ] || continue
-        if [ "${name}" = demo1.dem ]; then
-            printf '%b' 'playdemo demo1\n' > "${d}/id1/autoexec.cfg"
-        else
-            printf '%b' 'map e1m1\n' > "${d}/id1/autoexec.cfg"
-        fi
-        rm -rf "${OUT}/save"
-        timeout 60 "${HL}" "${CORE}" "${d}/id1/pak0.pak" --quiet \
-            --save "${OUT}/save" --frames 60 > "${OUT}/log" 2>&1
-        [ $? -le 1 ] || bad="${bad} ${d##*/}"
-    done
+    if [ "${name}" = demo1.dem ]; then play='playdemo demo1'; else play='map e1m1'; fi
+    # (as many at once as there are processors)
+    bad="${bad}$(find "${OUT}/damaged" -mindepth 1 -maxdepth 1 -type d | sort \
+        | PLAY="${play}" HL="${HL}" CORE="${CORE}" xargs -P "$(nproc)" -I '{}' sh -c '
+            printf "%s\n" "${PLAY}" > "$1/id1/autoexec.cfg"
+            timeout 60 "${HL}" "${CORE}" "$1/id1/pak0.pak" --quiet \
+                --save "$1/save" --frames 60 > "$1/log" 2>&1
+            [ $? -le 1 ] || printf " %s" "${1##*/}"' sh '{}')"
     if [ -z "${bad}" ]; then
         echo "ok    damaged ${name} is survived"
     else
