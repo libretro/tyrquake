@@ -1136,6 +1136,7 @@ h2_near "vulkan rasteriser" 8 ${VK}
 h2_near "vulkan compute"    1 ${VK} --opt tyrquake_compute_rendering=enabled
 h2_near "opengl"            8 --glcore --opt tyrquake_renderer=opengl
 h2_near "opengl, fixed"     8 --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_metal h2_near "metal" 8
 # What the program leaves to the level is seen through as it says there, and
 # one that goes round the eyes shows its outside alone
 H2STILL="scr_conspeed 9999\nr_drawviewmodel 0\nmap test3\n"
@@ -1164,6 +1165,7 @@ h2_still "vulkan rasteriser" ${VK}
 h2_still "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_still "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_still "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_metal h2_still "metal"
 # Water of its own that is seen through: the floor is there under a third of
 # it (once: a level has both sides of it), and the rest stays as it was
 H2WATER="scr_conspeed 9999\nr_drawviewmodel 0\nmap test4\nwait\nwait\nnoclip\n+lookdown\n${W10}wait\nwait\n-lookdown\n"
@@ -1189,6 +1191,7 @@ h2_water "vulkan rasteriser" ${VK}
 h2_water "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_water "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_water "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_metal h2_water "metal"
 H2TRIP="map test1\n${W10}invright\ninvright\ninvuse\n${W10}save a\n${W10}changelevel2 test2 there\n${W10}${W10}save b\n${W10}changelevel2 test1 here\n${W10}${W10}save c\n${W10}load b\n${W10}${W10}save d\n"
 { h2_run "${H2}" trip "${H2TRIP}" --frames 220 \
   && python3 - "${OUT}/save/data1" <<'EOF'
