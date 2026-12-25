@@ -21,6 +21,9 @@
 # CORE_DEKO3D=<core> HEADLESS_DEKO3D=<headless_dk>, both from
 # tools/deko3d/build.sh, run the Switch's renderer on a deko3d in software,
 # which fails a run over what a console would not forgive.
+# CORE_METAL=<core> HEADLESS_METAL=<headless_mtl>, both from
+# tools/metal/build.sh, run the Metal renderer on a stand-in for Metal that
+# holds it to Metal's rules and draws by running the shaders' AIR.
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
 # and a software OpenGL driver (llvmpipe).  The sound checks and the link
@@ -156,7 +159,16 @@ on_deko3d() {
     "$@" --deko3d --opt tyrquake_renderer=deko3d --expect deko3d
     CORE="${CORE_IS}"; HL="${HL_IS}"
 }
+# And for Metal.
+on_metal() {
+    [ -n "${CORE_METAL:-}" ] || return 0
+    CORE_IS="${CORE}"; HL_IS="${HL}"
+    CORE="${CORE_METAL}"; HL="${HEADLESS_METAL}"
+    "$@" --metal --opt tyrquake_renderer=metal --expect metal
+    CORE="${CORE_IS}"; HL="${HL_IS}"
+}
 on_deko3d model_light "deko3d"  dk
+on_metal model_light "metal"    mtl
 model_light "opengl core"       core  --glcore --opt tyrquake_renderer=opengl
 model_light "opengl arb2"       arb2  --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -208,6 +220,7 @@ options "software"          ""
 options "vulkan compute"    "" --vulkan --opt tyrquake_compute_rendering=enabled
 options "vulkan rasteriser" "" --vulkan --opt tyrquake_renderer=vulkan
 on_deko3d options "deko3d"  ""
+on_metal options "metal"    ""
 options "opengl core"       "" --glcore --opt tyrquake_renderer=opengl
 options "opengl arb2"       "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 options "opengl fixed"      "brightness contrast r_phongshading" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -233,6 +246,7 @@ ripple() {
 WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
 ripple "vulkan rasteriser" "${SYNCVAL}" ${VK}
 on_deko3d ripple "deko3d" ""
+on_metal ripple "metal" ""
 ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -274,26 +288,32 @@ run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
 on_deko3d run "deko3d"                 "" --opt tyrquake_resolution=320x240
 on_deko3d run "deko3d, GPU behind"     "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
 on_deko3d run "deko3d, sync index held" "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
+on_metal run "metal"                   "" --opt tyrquake_resolution=320x240
+on_metal run "metal, GPU behind"       "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
+on_metal run "metal, sync index held"  "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
 as_vulkan() {
     CFG="$2"
     SEEN="--opt tyrquake_resolution=320x240 --frames $3 --near 4 --dump $4"
     run "$1, vulkan rasteriser" "" ${VK} ${SEEN} --out "${OUT}/dk_vk" --expect "vulkan rasteriser"
     on_deko3d run "$1, deko3d"  "" ${SEEN} --out "${OUT}/dk_dk"
+    on_metal run "$1, metal"    "" ${SEEN} --out "${OUT}/dk_mtl"
     rm -f "${OUT}"/dk_*_00000.ppm
-    for f in "${OUT}"/dk_vk_*.ppm; do
-        n="${f#"${OUT}"/dk_vk_}"
-        if python3 tools/frames_near.py "$f" "${OUT}/dk_dk_$n" 0.2 > "${OUT}/log" 2>&1; then
-            echo "ok    $1, deko3d's picture is Vulkan's, frame ${n%.ppm}"
-        else
-            echo "FAIL  $1, deko3d's picture is Vulkan's, frame ${n%.ppm}"
-            tail -5 "${OUT}/log"
-            fail=1
-        fi
+    for other in ${CORE_DEKO3D:+dk:deko3d} ${CORE_METAL:+mtl:Metal}; do
+        for f in "${OUT}"/dk_vk_*.ppm; do
+            n="${f#"${OUT}"/dk_vk_}"
+            if python3 tools/frames_near.py "$f" "${OUT}/dk_${other%%:*}_$n" 0.2 > "${OUT}/log" 2>&1; then
+                echo "ok    $1, ${other#*:}'s picture is Vulkan's, frame ${n%.ppm}"
+            else
+                echo "FAIL  $1, ${other#*:}'s picture is Vulkan's, frame ${n%.ppm}"
+                tail -5 "${OUT}/log"
+                fail=1
+            fi
+        done
     done
     rm -f "${OUT}"/dk_*
     CFG='playdemo demo1\n'
 }
-if [ -n "${CORE_DEKO3D:-}" ]; then
+if [ -n "${CORE_DEKO3D:-}${CORE_METAL:-}" ]; then
     as_vulkan "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
     as_vulkan "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
     as_vulkan "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
@@ -563,6 +583,8 @@ for how in "vulkan rasteriser:${VK}" \
 done
 on_deko3d hl_colours "deko3d"
 on_deko3d hl_sky "deko3d" own
+on_metal hl_colours "metal"
+on_metal hl_sky "metal" own
 # What he has and is told, in the game's own pictures and in both their
 # sizes; and in letters where those are missing.
 W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
@@ -582,6 +604,7 @@ for size in 320x240 640x480; do
     hl_hud "vulkan compute" ${size} open.iso "" ${VK} --opt tyrquake_compute_rendering=enabled
     hl_hud "opengl, core" ${size} open.iso "" --glcore --opt tyrquake_renderer=opengl
     on_deko3d hl_hud "deko3d" ${size} open.iso ""
+    on_metal hl_hud "metal" ${size} open.iso ""
 done
 # A beam, and somebody who speaks: the upper half of him rises (his mouth)
 hl_told() {         # <command> <what of it> <arguments...>
@@ -601,6 +624,7 @@ for told in test_beam test_say; do
     hl_told ${told} "${told}, vulkan compute" ${VK} --opt tyrquake_compute_rendering=enabled
     hl_told ${told} "${told}, opengl" --glcore --opt tyrquake_renderer=opengl
     on_deko3d hl_told ${told} "${told}, deko3d"
+    on_metal hl_told ${told} "${told}, metal"
 done
 # What is left on a wall, as it is made, and after a saved game brought it back
 hl_mark() {         # <what> <what is told after it> <arguments...>
@@ -618,6 +642,7 @@ hl_mark "opengl, core"      "" --glcore --opt tyrquake_renderer=opengl
 hl_mark "opengl, arb2"      "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 hl_mark "opengl, fixed"     "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_deko3d hl_mark "deko3d" ""
+on_metal hl_mark "metal" ""
 hl_mark "in a saved game"   "wait\nwait\nwait\nsave t2\nwait\nmap hltest1\nwait\nload t2\n" \
     --opt tyrquake_renderer=software
 mkdir -p "${OUT}/play/beside/valve/sprites"

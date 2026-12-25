@@ -1,0 +1,80 @@
+name: Metal
+
+# Whether Apple's Metal takes the AIR in common/shaders/generated/air, and
+# draws with it what the software renderer draws.  The Metal renderer's own
+# rules are held on Linux, on a stand-in (renderers.yml): this is the real
+# thing.
+
+on:
+  push:
+    paths:
+      - 'common/hw_metal.c'
+      - 'common/hw_render.*'
+      - 'common/rhi.*'
+      - 'common/shaders/**'
+      - 'tools/metal/**'
+      - 'tools/gen_air.py'
+      - 'Makefile*'
+      - '.github/workflows/metal.yml'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  metal:
+    name: A demo on a Mac's GPU
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build core
+        run: make -j"$(sysctl -n hw.ncpu)" platform=osx
+
+      - name: The core links the Objective-C runtime, and not Metal
+        run: |
+          otool -L tyrquake_libretro.dylib | tee imports.txt
+          grep -q libobjc imports.txt
+          ! grep -i 'Metal' imports.txt
+
+      # The shareware episode, as RetroArch's content downloader serves it.
+      - name: Test data
+        run: |
+          mkdir -p testdata/id1 /tmp/mac_check
+          curl -fsSL --retry 3 -o quake.zip \
+            'https://buildbot.libretro.com/assets/cores/Quake/Quake%20%28Shareware%29.zip'
+          unzip -p quake.zip Quake/PAK0.PAK > testdata/id1/pak0.pak
+          test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
+          printf 'playdemo demo1\n' > testdata/id1/autoexec.cfg
+
+      - name: Draw, under Metal's API validation
+        run: |
+          cc -O1 -o mac_check tools/metal/mac_check.c -Ilibretro-common/include \
+            -framework Metal -framework Foundation -lobjc
+          rc=0
+          MTL_DEBUG_LAYER=1 ./mac_check ./tyrquake_libretro.dylib testdata/id1/pak0.pak \
+            metal frames_metal 440 100,249,330,438 || rc=$?
+          if [ "$rc" = 77 ]; then
+            echo "::warning::no Metal device on this runner; nothing was drawn"
+            exit 0
+          fi
+          exit "$rc"
+
+      - name: The software renderer's picture of the same frames
+        run: |
+          ./mac_check ./tyrquake_libretro.dylib testdata/id1/pak0.pak \
+            software frames_software 440 100,249,330,438
+          for f in frames_metal_*.ppm; do
+            python3 tools/frames_near.py "$f" "frames_software_${f#frames_metal_}" 2
+          done
+
+      - name: Keep the frames
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: metal-frames
+          path: frames_*.ppm
+          if-no-files-found: ignore

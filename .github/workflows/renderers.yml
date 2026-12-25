@@ -2,7 +2,8 @@ name: Renderers
 
 # Builds the core and runs every renderer that works without a GPU
 # (software, Vulkan on lavapipe under the validation layer, OpenGL on
-# llvmpipe) and the sound checks through tools/ci_render.sh.  The Direct3D devices are
+# llvmpipe; Metal on the stand-in of tools/metal) and the sound checks
+# through tools/ci_render.sh.  The Direct3D devices are
 # compiled by the Windows job.
 
 on:
@@ -24,7 +25,7 @@ jobs:
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
             gcc-powerpc-linux-gnu libc6-dev-powerpc-cross \
-            gcc-mingw-w64-i686
+            gcc-mingw-w64-i686 clang llvm
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
@@ -51,6 +52,23 @@ jobs:
           make clean
           find . -name '*.o' -delete
 
+      # Metal on a stand-in for it (tools/metal): the core with that
+      # renderer alone, as Apple's systems get it, which must link.
+      - name: The Metal renderer is C89
+        run: |
+          cc -std=c89 -ansi -pedantic -Werror=pedantic -Werror=declaration-after-statement \
+            -Wno-long-long -Wno-variadic-macros -Wall -W -Werror -DRHI_HAVE_METAL \
+            -I. -Icommon -Iinclude -Ilibretro-common/include -isystem tools/metal \
+            -DHAVE_STRINGS_H -DHAVE_STDINT_H -DHAVE_INTTYPES_H -D__LIBRETRO__ -DNQ_HACK \
+            -DQBASEDIR=. -DTYR_VERSION=0.62 -DINLINE=__inline__ \
+            -c common/hw_metal.c -o /dev/null
+
+      - name: Build for Metal, on its stand-in
+        run: |
+          sh tools/metal/build.sh "$RUNNER_TEMP/metal"
+          ! nm -D --undefined-only "$RUNNER_TEMP/metal/tyrquake_metal.so" \
+            | grep -E ' (vk|gl[A-Z]|egl|dk)'
+
       - name: Build
         run: make -j"$(nproc)"
 
@@ -72,7 +90,7 @@ jobs:
           test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
 
       - name: Renderers
-        run: CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" CORE_BIGENDIAN="$RUNNER_TEMP/tyrquake_bigendian.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+        run: CORE_METAL="$RUNNER_TEMP/metal/tyrquake_metal.so" HEADLESS_METAL="$RUNNER_TEMP/metal/headless_mtl" CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" CORE_BIGENDIAN="$RUNNER_TEMP/tyrquake_bigendian.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
 
   windows-mingw:
     runs-on: ubuntu-24.04

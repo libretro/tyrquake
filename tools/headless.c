@@ -73,6 +73,13 @@
  * submits runs until a fence of it is waited for.  HL_BUSY_FENCE and
  * HL_STUCK_SYNC work with it as they do with --vulkan.  Built with
  * tools/deko3d/build.sh.
+ *
+ * --metal, in a build with -DHAVE_METAL, is a frontend like RetroArch's
+ * Metal driver on the stand-in for Metal of tools/metal: it holds the core
+ * to Metal's rules and draws by running the shaders' AIR, and fails a run
+ * over a rule broken, an object never let go of or a wait for the GPU.
+ * HL_BUSY_FENCE and HL_STUCK_SYNC work with it as they do with --vulkan.
+ * Built with tools/metal/build.sh.
  */
 #include <math.h>
 #include <stdio.h>
@@ -92,6 +99,12 @@
 #ifdef HAVE_DEKO3D
 #include "libretro_deko3d.h"
 #include "deko3d/mock.h"
+#endif
+#ifdef HAVE_METAL
+#include <objc/message.h>
+#include <objc/runtime.h>
+#include "libretro_metal.h"
+#include "metal/mtlsim.h"
 #endif
 
 static struct {
@@ -130,6 +143,7 @@ static FILE *hash_file;
 static int   hold_id[MAX_HOLDS], hold_from[MAX_HOLDS], hold_to[MAX_HOLDS], hold_count;
 static int   want_gl;      /* 1 compat, 2 core */
 static int   want_dk;
+static int   want_mtl;
 static unsigned up_w, up_h, up_calls, up_bad;
 /* HL_UPSCALE_TOGGLE=N: the upscaler is off for N frames, on for N, and
  * so on, as when it is switched in the frontend's menu during play.  The
@@ -861,6 +875,127 @@ DkResult dkFenceWait(DkFence *fence, int64_t ns)
 }
 #endif
 
+#ifdef HAVE_METAL
+/* A Mac frontend: it keeps the texture it was handed and draws from it on
+ * the queue the core rendered on, three frames in flight. */
+#define MT_INDICES 3
+typedef unsigned long mt_uint;
+typedef struct { mt_uint width, height, depth; } mt_size_t;
+typedef struct { mt_uint x, y, z; } mt_origin_t;
+static struct retro_hw_render_interface_metal mt_if;
+static id       mt_dev, mt_queue, mt_texture, mt_readback;
+static mt_uint  mt_readback_size;
+static unsigned mt_index, mt_own_waits;
+static void   (*mt_msg)(void) = (void (*)(void))objc_msgSend;
+
+static id mt_send(id o, const char *name)
+{
+   return ((id (*)(id, SEL))mt_msg)(o, sel_registerName(name));
+}
+static void mt_release(id *o) { if (*o) mt_send(*o, "release"); *o = NULL; }
+
+static void mt_set_texture(void *h, void *tex)
+{
+   (void)h;
+   if (tex)
+      mt_send((id)tex, "retain");
+   mt_release(&mt_texture);
+   mt_texture = (id)tex;
+}
+static unsigned mt_get_sync_index(void *h) { (void)h; return mt_index; }
+static unsigned mt_get_sync_index_mask(void *h) { (void)h; return (1u << MT_INDICES) - 1; }
+static void mt_wait_sync_index(void *h) { (void)h; waits_in_run += in_run; }
+
+/* The core's looks at its command buffers come here first. */
+static int mt_busy(void)
+{
+   const char *e = getenv("HL_BUSY_FENCE");
+   if (in_run && e && atoi(e) > 0 && frame_no_for_fence % atoi(e) < 3)
+   {
+      busy_answers++;
+      return 1;
+   }
+   return 0;
+}
+
+static int mt_setup(void)
+{
+   mtlsim_busy = mt_busy;
+   if (!(mt_dev = MTLCreateSystemDefaultDevice()) || !(mt_queue = mt_send(mt_dev, "newCommandQueue")))
+      return 0;
+   mt_if.interface_type      = RETRO_HW_RENDER_INTERFACE_METAL;
+   mt_if.interface_version   = RETRO_HW_RENDER_INTERFACE_METAL_VERSION;
+   mt_if.handle              = &mt_if;
+   mt_if.device              = mt_dev;
+   mt_if.command_queue       = mt_queue;
+   mt_if.set_texture         = mt_set_texture;
+   mt_if.get_sync_index      = mt_get_sync_index;
+   mt_if.get_sync_index_mask = mt_get_sync_index_mask;
+   mt_if.wait_sync_index     = mt_wait_sync_index;
+   return 1;
+}
+
+/* The picture as the frontend draws it: a copy on the core's queue,
+ * waited for. */
+static void mt_readback_frame(unsigned w, unsigned h)
+{
+   mt_origin_t zero;
+   mt_size_t size;
+   id pool, cmd, blit;
+   const uint8_t *px;
+   uint8_t *rgb;
+   size_t n = (size_t)w * h, k;
+
+   if (getenv("HL_STUCK_SYNC"))
+   {
+      /* the GPU is a frame behind, and the index stands still */
+      mtlsim_advance(mt_queue, 1);
+      return;
+   }
+   if (!mt_texture)
+      return;
+   pool = mt_send((id)objc_getClass("NSAutoreleasePool"), "new");
+   if (   ((mt_uint (*)(id, SEL))mt_msg)(mt_texture, sel_registerName("width")) < w
+       || ((mt_uint (*)(id, SEL))mt_msg)(mt_texture, sel_registerName("height")) < h
+       || ((mt_uint (*)(id, SEL))mt_msg)(mt_texture, sel_registerName("pixelFormat")) != 70)
+   {
+      mtlsim_error("the core's texture is smaller than its frame, or not RGBA8");
+      mt_send(pool, "drain");
+      return;
+   }
+   if (mt_readback_size < n * 4)
+   {
+      mt_release(&mt_readback);
+      mt_readback_size = n * 4;
+      mt_readback = ((id (*)(id, SEL, mt_uint, mt_uint))mt_msg)(mt_dev,
+            sel_registerName("newBufferWithLength:options:"), mt_readback_size, 0);
+   }
+   memset(&zero, 0, sizeof(zero));
+   size.width = w; size.height = h; size.depth = 1;
+   cmd  = mt_send(mt_queue, "commandBuffer");
+   blit = mt_send(cmd, "blitCommandEncoder");
+   ((void (*)(id, SEL, id, mt_uint, mt_uint, mt_origin_t, mt_size_t, id, mt_uint, mt_uint, mt_uint))mt_msg)(
+         blit, sel_registerName("copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:"
+            "toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:"),
+         mt_texture, 0, 0, zero, size, mt_readback, 0, (mt_uint)w * 4, (mt_uint)n * 4);
+   mt_send(blit, "endEncoding");
+   mt_send(cmd, "commit");
+   mt_own_waits++;
+   mt_send(cmd, "waitUntilCompleted");
+   px  = (const uint8_t *)mt_send(mt_readback, "contents");
+   rgb = (uint8_t *)malloc(n * 3);
+   if (rgb)
+   {
+      for (k = 0; k < n; k++)
+         memcpy(rgb + k * 3, px + k * 4, 3);
+      write_ppm(rgb, w, h);
+      free(rgb);
+   }
+   mt_send(pool, "drain");
+   mt_index = (mt_index + 1) % MT_INDICES;
+}
+#endif
+
 static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
 {
    uint8_t *rgb;
@@ -873,6 +1008,13 @@ static void video_cb(const void *data, unsigned w, unsigned h, size_t pitch)
       gl_readback(w, h);
       return;
    }
+#ifdef HAVE_METAL
+   if (data == RETRO_HW_FRAME_BUFFER_VALID && want_mtl)
+   {
+      mt_readback_frame(w, h);
+      return;
+   }
+#endif
 #ifdef HAVE_DEKO3D
    if (data == RETRO_HW_FRAME_BUFFER_VALID && want_dk)
    {
@@ -1073,6 +1215,7 @@ static bool env_cb(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
          *(unsigned *)data = want_vulkan ? RETRO_HW_CONTEXT_VULKAN
             : want_dk ? RETRO_HW_CONTEXT_DEKO3D
+            : want_mtl ? RETRO_HW_CONTEXT_METAL
             : want_gl == 2 ? RETRO_HW_CONTEXT_OPENGL_CORE : want_gl ? RETRO_HW_CONTEXT_OPENGL : RETRO_HW_CONTEXT_NONE;
          return true;
       case RETRO_ENVIRONMENT_SET_HW_RENDER:
@@ -1088,8 +1231,9 @@ static bool env_cb(unsigned cmd, void *data)
             hw_active = 1;
             return true;
          }
-         if (cb->context_type != (want_dk ? RETRO_HW_CONTEXT_DEKO3D : RETRO_HW_CONTEXT_VULKAN)
-               || (!want_vulkan && !want_dk))
+         if (cb->context_type != (want_dk ? RETRO_HW_CONTEXT_DEKO3D
+                  : want_mtl ? RETRO_HW_CONTEXT_METAL : RETRO_HW_CONTEXT_VULKAN)
+               || (!want_vulkan && !want_dk && !want_mtl))
             return false;
          hw = *cb;
          hw_active = 1;
@@ -1103,6 +1247,14 @@ static bool env_cb(unsigned cmd, void *data)
          {
             *(const struct retro_hw_render_interface **)data =
                (const struct retro_hw_render_interface *)&dk_if;
+            return true;
+         }
+#endif
+#ifdef HAVE_METAL
+         if (want_mtl)
+         {
+            *(const struct retro_hw_render_interface **)data =
+               (const struct retro_hw_render_interface *)&mt_if;
             return true;
          }
 #endif
@@ -1181,6 +1333,9 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--gl")) want_gl = 1;
 #ifdef HAVE_DEKO3D
       else if (!strcmp(argv[i], "--deko3d")) want_dk = 1;
+#endif
+#ifdef HAVE_METAL
+      else if (!strcmp(argv[i], "--metal")) want_mtl = 1;
 #endif
       else if (!strcmp(argv[i], "--upscale") && i + 1 < argc) sscanf(argv[++i], "%ux%u", &up_w, &up_h);
       else if (!strcmp(argv[i], "--glcore")) want_gl = 2;
@@ -1261,6 +1416,10 @@ int main(int argc, char **argv)
    }
 #ifdef HAVE_DEKO3D
    if (want_dk && !dk_setup())
+      return 1;
+#endif
+#ifdef HAVE_METAL
+   if (want_mtl && !mt_setup())
       return 1;
 #endif
    if (want_gl && !gl_setup(want_gl == 2))
@@ -1391,7 +1550,7 @@ int main(int argc, char **argv)
          (unsigned long long)frame_hash_acc, frames, vk_validation_errors);
    if (up_w)
       printf("upscaler inputs %u bad %u\n", up_calls, up_bad);
-   if (hw_active && (want_gl || want_dk))
+   if (hw_active && (want_gl || want_dk || want_mtl))
    {
       if (hw.context_destroy)
          hw.context_destroy();
@@ -1404,6 +1563,26 @@ int main(int argc, char **argv)
    }
    core.unload_game();
    core.deinit();
+#ifdef HAVE_METAL
+   if (want_mtl)
+   {
+      /* the GPU gets to the end of what it was given */
+      mtlsim_advance(mt_queue, 0);
+      if (mt_texture)
+         mtlsim_error("the core's texture is still the frontend's after its context went");
+      mt_release(&mt_texture);
+      mt_release(&mt_readback);
+      if (mtlsim_waits != mt_own_waits)
+         waits_in_run += mtlsim_waits - mt_own_waits;
+      /* the device and the queue are ours */
+      if (mtlsim_alive() != 2)
+         mtlsim_error("%u objects were never let go of", mtlsim_alive() - 2);
+      printf("metal: %u triangles drawn, %u draws in a frame at most, %u errors\n",
+            mtlsim_triangles, mtlsim_most_draws, mtlsim_errors);
+      if (mtlsim_errors)
+         return 3;
+   }
+#endif
 #ifdef HAVE_DEKO3D
    if (want_dk)
    {
