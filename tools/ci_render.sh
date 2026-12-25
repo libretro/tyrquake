@@ -1041,6 +1041,60 @@ state_ok $? "after a saved game was loaded"
 rm -f "${OUT}"/state_* "${OUT}"/st_*.ppm "${OUT}"/*.hash
 CFG='playdemo demo1\n'
 
+# Quake from its own CD, where it is packed in a setup program for DOS
+# (tools/quake_disc.py): the same game as the packs in a directory, with the
+# disc's music; and one that is damaged does no more than not to be played
+q_ok() {            # <status> <what>
+    if [ "$1" -eq 0 ]; then
+        echo "ok    quake's disc, $2"
+    else
+        echo "FAIL  quake's disc, $2"
+        tail -n 8 "${OUT}/log"
+        fail=1
+    fi
+}
+q_run() {           # <content> <name> <arguments...>
+    content="$1"; name="$2"; shift 2
+    rm -rf "${OUT}/save"
+    mkdir -p "${OUT}/save/id1"
+    printf 'volume 0\nbgmvolume 1\n' > "${OUT}/save/id1/autoexec.cfg"
+    timeout 100 "${HL}" "${CORE}" "${content}" --quiet --save "${OUT}/save" \
+        --hashes "${OUT}/q/${name}.hash" "$@" > "${OUT}/log" 2>&1
+}
+rm -rf "${OUT}/q"
+AT=$(python3 tools/quake_disc.py "${DATA}/id1/pak0.pak" "${OUT}/q" 2> "${OUT}/log")
+q_ok $? "it is made"
+{ q_run "${OUT}/q/id1/pak0.pak" files --frames 100 \
+  && q_run "${OUT}/q/disc.cue" disc --frames 100 --wav "${OUT}/q/disc.wav" \
+  && same_hashes "${OUT}/q/files.hash" "${OUT}/q/disc.hash"; } >> "${OUT}/log" 2>&1
+q_ok $? "it plays as the files do"
+python3 -c "
+import sys, wave
+w = wave.open(sys.argv[1])
+d = w.readframes(w.getnframes())
+sys.exit('no music' if max(d) == 0 else 0)
+" "${OUT}/q/disc.wav" > "${OUT}/log" 2>&1
+q_ok $? "its music plays"
+bad=""
+for i in $(seq 40); do
+    python3 -c "
+import random, sys
+bin, at, n, out = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+r, d = random.Random(n), bytearray(open(bin, 'rb').read())
+for _ in range(1 + n % 4):
+    d[at + r.randrange((2000, len(d) - at)[n & 1])] = r.randrange(256)
+if n % 5 == 0:
+    d = d[:at + r.randrange(len(d) - at)]
+open(out + '/bad.bin', 'wb').write(d)
+open(out + '/bad.cue', 'w').write(open(bin[:-3] + 'cue').read().replace('disc.bin', 'bad.bin'))
+" "${OUT}/q/disc.bin" "${AT}" "${i}" "${OUT}/q" > "${OUT}/log" 2>&1
+    q_run "${OUT}/q/bad.cue" bad --frames 20
+    [ $? -le 1 ] || bad="${bad} ${i}"
+done
+[ -z "${bad}" ]
+q_ok $? "damaged ones are survived${bad:+:}${bad}"
+rm -rf "${OUT}/q"
+
 # A game of Hexen II's: a very small one, made here out of the test data
 # (tools/hexen2_game.py).  Its things are drawn alike by every renderer; it
 # goes to another level and back, is saved and loaded, starts from a disc,

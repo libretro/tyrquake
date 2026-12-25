@@ -122,6 +122,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/hl_studio.c \
 	$(CORE_DIR)/common/r_studio.c \
 	$(CORE_DIR)/common/disc.c \
+	$(CORE_DIR)/common/lha.c \
 	$(CORE_DIR)/common/standin.c \
 	$(CORE_DIR)/common/model.c \
 	$(CORE_DIR)/common/net_common.c \

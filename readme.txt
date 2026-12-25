@@ -18,6 +18,10 @@ Loading content
 - Load a .pak file (e.g. id1/pak0.pak) from a Quake data directory.
   The full directory layout around the pak is used, so custom content
   in the same game directory is picked up as usual.
+- The Quake CD can be loaded as it is: the .cue sheet of its .bin, or an
+  .iso of its data. The game is played out of the setup program that it is
+  packed in, nothing is installed, and the music is the disc's (.cue). A
+  directory "id1" beside the image goes before what is on the disc.
 - Mission packs are detected automatically from the content path:
     * "hipnotic" -> Scourge of Armagon  (-hipnotic)
     * "rogue"    -> Dissolution of Eternity (-rogue)

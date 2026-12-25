@@ -198,7 +198,7 @@ The draw path is everything `retro_run` reaches while a level plays.
   `X86_JUMPS`. A bad file is a console message.
 - **A disc is a directory.** `common/disc.c` stands between the frontend's
   files and the core: `disc:/valve/...` is the image, its setup program's
-  streams included. A large one is indexed at load and read from the
+  streams included (Wise's deflate, or LHA's for Quake's CD: `common/lha.c`). A large one is indexed at load and read from the
   nearest point of the index; a small one is unpacked when it is opened.
   The game on a disc and the same game installed must draw the same.
 - **The original decides, not what would be tidier.** The rules in

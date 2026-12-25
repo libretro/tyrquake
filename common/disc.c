@@ -22,8 +22,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  * An ISO 9660 file system, in an image of its 2048 bytes a sector or of all
  * that a sector has (2352), alone or named by a .cue sheet; the sheet's
  * audio tracks, as WAV files in the game's directory; and what is packed in
- * the setup program on it (Wise's): each file of the game a deflate stream
- * of its own.  The large ones are not unpacked anywhere: a stream is gone
+ * the setup program on it: each file of the game a stream of its own, of
+ * deflate (Wise's) or of LHA (Quake's own for DOS).  The large ones are not unpacked anywhere: a stream is gone
  * through once, and at every so many bytes it is noted how to go on from
  * there.  A read then unpacks from the last such place.
  *
@@ -47,6 +47,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "console.h"
 #include "disc.h"
+#include "lha.h"
 
 #define SECTOR      2048
 #define RAW_SECTOR  2352
@@ -64,7 +65,7 @@ typedef struct {
 
 typedef struct {
     point_t *points;
-    byte *windows;		/* what is before each: WINDOW bytes */
+    byte *windows;		/* what is before each */
     int count, room;
 } index_t;
 
@@ -73,6 +74,7 @@ typedef struct {
     unsigned hash;
     int image;
     qboolean packed;
+    qboolean lha;		/* with that; its crc has 16 bits then */
     qboolean track;		/* a WAV file: its head is made up */
     int64_t offset, stored, size;
     uint32_t crc;
@@ -323,13 +325,44 @@ typedef struct {
     byte *whole;		/* a small one that was packed */
 
     void *inflate;		/* a large one: how far it is unpacked */
+    lha_t *lha;
     int64_t out, in;		/* in: what is to be read next */
     byte *input;
     int64_t given;		/* bytes of input it was given last */
-    qboolean ended;
+    qboolean ended, blocks;	/* blocks: it is to stop at each */
 } disc_handle_t;
 
 #define INPUT 65536
+
+/* What is before a place in a file, for it to be gone on from there */
+static size_t
+Packed_Window(const disc_file_t *f)
+{
+    return f->lha ? LHA_WINDOW : WINDOW;
+}
+
+static uint32_t
+Packed_Sum(const disc_file_t *f, uint32_t sum, const byte *data, size_t size)
+{
+    return f->lha ? Lha_Sum((uint16_t)sum, data, size) : encoding_crc32(sum, data, size);
+}
+
+static size_t
+Packed_More(void *of, const uint8_t **data)
+{
+    disc_handle_t *h = (disc_handle_t *)of;
+    int64_t n = h->file->offset + h->file->stored - h->in;
+
+    if (n > INPUT)
+	n = INPUT;
+    if (n > 0)
+	n = Image_Read(h->file->image, h->input, h->in, n);
+    if (n <= 0)
+	return 0;
+    h->in += n;
+    *data = h->input;
+    return (size_t)n;
+}
 
 /* Unpacks up to size bytes from where it is */
 static int64_t
@@ -339,6 +372,15 @@ Packed_Next(disc_handle_t *h, byte *out, int64_t size, int *how)
     int64_t got = 0;
 
     *how = RDEFLATE_PROCESS_NEXT;
+    if (h->lha) {
+	size_t n;
+	const lha_result_t r = Lha_Read(h->lha, out, (size_t)size, h->blocks, &n);
+	if (r != LHA_OK)
+	    *how = r == LHA_BLOCK ? RDEFLATE_PROCESS_BLOCK : RDEFLATE_PROCESS_ERROR;
+	h->out += (int64_t)n;
+	h->ended = h->out == h->file->size;
+	return (int64_t)n;
+    }
     rinflate_set_out(h->inflate, out, (size_t)size);
     while (got < size && !h->ended) {
 	size_t used = 0, wrote = 0;
@@ -374,6 +416,17 @@ Packed_Begin(disc_handle_t *h, const point_t *p, const byte *window)
 
     if (!h->input)
 	h->input = (byte *)malloc(INPUT);
+    if (h->file->lha) {
+	if (!h->lha)
+	    h->lha = Lha_New();
+	if (!h->lha || !h->input)
+	    return false;
+	h->in = h->file->offset + (bits >> 3);
+	h->out = p ? p->out : 0;
+	h->ended = false;
+	Lha_Begin(h->lha, Packed_More, h, (int)(bits & 7), p ? window : NULL);
+	return true;
+    }
     if (!h->inflate)
 	h->inflate = rinflate_new(-15);
     else
@@ -400,6 +453,7 @@ Packed_Index(disc_handle_t *h)
     disc_file_t *f = h->file;
     index_t *ix = (index_t *)calloc(1, sizeof(*ix));
     const size_t room = WINDOW + 262144;
+    const size_t window = Packed_Window(f);
     byte *buf = (byte *)malloc(room);
     size_t have = 0;		/* in buf, the last of it being the newest */
     uint32_t crc = 0;
@@ -409,9 +463,11 @@ Packed_Index(disc_handle_t *h)
     if (ok) {
 	ix->room = (int)(f->size / POINT_EVERY) + 2;
 	ix->points = (point_t *)malloc((size_t)ix->room * sizeof(point_t));
-	ix->windows = (byte *)malloc((size_t)ix->room * WINDOW);
+	ix->windows = (byte *)malloc((size_t)ix->room * window);
 	ok = ix->points && ix->windows;
-	rinflate_set_stop_at_block(h->inflate, 1);
+	h->blocks = true;
+	if (!f->lha)
+	    rinflate_set_stop_at_block(h->inflate, 1);
     }
     while (ok && !h->ended) {
 	int64_t n;
@@ -419,21 +475,24 @@ Packed_Index(disc_handle_t *h)
 	    memmove(buf, buf + have - WINDOW, WINDOW);
 	    have = WINDOW;
 	}
-	n = Packed_Next(h, buf + have, (int64_t)(room - have), &how);
+	n = (int64_t)(room - have);
+	if (f->lha && n > f->size - h->out)
+	    n = f->size - h->out;	/* (it does not say where it ends) */
+	n = Packed_Next(h, buf + have, n, &how);
 	if (how == RDEFLATE_PROCESS_ERROR || h->out > f->size) {
 	    ok = false;
 	    break;
 	}
-	crc = encoding_crc32(crc, buf + have, (size_t)n);
+	crc = Packed_Sum(f, crc, buf + have, (size_t)n);
 	have += (size_t)n;
 	if (how == RDEFLATE_PROCESS_BLOCK && have >= WINDOW && ix->count < ix->room
 	    && h->out >= (int64_t)(ix->count + 1) * POINT_EVERY) {
 	    point_t *p = &ix->points[ix->count];
 	    p->out = h->out;
 	    /* (told from the start of the input it has) */
-	    p->bits = (h->in - f->offset - h->given) * 8
+	    p->bits = f->lha ? Lha_Tell(h->lha) : (h->in - f->offset - h->given) * 8
 		+ (int64_t)rinflate_tell_bits(h->inflate);
-	    memcpy(ix->windows + (size_t)ix->count * WINDOW, buf + have - WINDOW, WINDOW);
+	    memcpy(ix->windows + (size_t)ix->count * window, buf + have - window, window);
 	    ix->count++;
 	}
     }
@@ -449,7 +508,9 @@ Packed_Index(disc_handle_t *h)
 	free(ix);
 	return false;
     }
-    rinflate_set_stop_at_block(h->inflate, 0);
+    h->blocks = false;
+    if (!f->lha)
+	rinflate_set_stop_at_block(h->inflate, 0);
     f->index = ix;
     return true;
 }
@@ -469,9 +530,9 @@ Packed_Read(disc_handle_t *h, byte *out, int64_t at, int64_t size)
 	else
 	    high = mid - 1;
     }
-    if (!h->inflate || h->out > at || (low >= 0 && ix->points[low].out > h->out)) {
+    if ((!h->inflate && !h->lha) || h->out > at || (low >= 0 && ix->points[low].out > h->out)) {
 	if (!Packed_Begin(h, low >= 0 ? &ix->points[low] : NULL,
-			  low >= 0 ? ix->windows + (size_t)low * WINDOW : NULL))
+			  low >= 0 ? ix->windows + (size_t)low * Packed_Window(h->file) : NULL))
 	    return 0;
     }
     while (h->out < at) {
@@ -518,6 +579,7 @@ Disc_Close(struct retro_vfs_file_handle *stream)
 	r = inner.close(h->theirs);
     if (h->ours.inflate)
 	rinflate_free(h->ours.inflate);
+    Lha_Free(h->ours.lha);
     free(h->ours.input);
     free(h->ours.whole);
     free(h);
@@ -558,7 +620,7 @@ Disc_Open(const char *path, unsigned mode, unsigned hints)
 	h->ours.whole = (byte *)malloc((size_t)f->size + 1);
 	if (!h->ours.whole || !Packed_Begin(&h->ours, NULL, NULL)
 	    || Packed_Next(&h->ours, h->ours.whole, f->size, &how) != f->size
-	    || encoding_crc32(0, h->ours.whole, (size_t)f->size) != f->crc) {
+	    || Packed_Sum(f, 0, h->ours.whole, (size_t)f->size) != f->crc) {
 	    Con_Printf("%s: the disc is damaged there\n", f->name);
 	    Disc_Close(Disc_Wrap(h));
 	    return NULL;
@@ -1034,6 +1096,84 @@ done:
 
 /*
 ================
+Quake's own setup program, for DOS
+
+"deice" joins the parts of the game that are named resource.1 and so on (a
+CD has one) to a program that LHA made: what unpacks, and behind it a file
+after the other, each with a head of its own.  Heads of the levels 0 and 1.
+================
+*/
+#define LHA_FIRST 65536		/* the unpacking program is not longer */
+
+static qboolean
+Lha_Head(const byte *p, size_t size)
+{
+    size_t i;
+    byte sum = 0;
+
+    if (size < 24 || p[2] != '-' || p[3] != 'l' || p[4] != 'h' || p[6] != '-'
+	|| p[0] < 22 || (size_t)p[0] + 2 > size || p[20] > 1 || p[21] + 22 > p[0])
+	return false;
+    for (i = 2; i < (size_t)p[0] + 2; i++)
+	sum = (byte)(sum + p[i]);
+    return sum == p[1];
+}
+
+static void
+Lha_Mount(int64_t offset, int64_t size)
+{
+    byte head[258], *start = (byte *)malloc(LHA_FIRST);
+    int64_t at = 0, have = 0;
+
+    if (start)
+	have = Image_Read(num_images, start, offset, size < LHA_FIRST ? size : LHA_FIRST);
+    if (have > 2 && start[0] == 'M' && start[1] == 'Z')
+	while (at < have && !Lha_Head(start + at, (size_t)(have - at)))
+	    at++;
+    free(start);
+    if (at >= have)
+	return;
+    while (at < size) {
+	const int64_t n = size - at < (int64_t)sizeof(head) ? size - at : (int64_t)sizeof(head);
+	int64_t stored, data;
+	char name[256];
+	disc_file_t *f;
+	memset(head, 0, sizeof(head));
+	if (Image_Read(num_images, head, offset + at, n) != n || !Lha_Head(head, (size_t)n))
+	    break;
+	stored = Le32(head + 7);
+	data = at + 2 + head[0];
+	if (stored > size - data)
+	    break;
+	at = data + stored;
+	memcpy(name, head + 22, head[21]);
+	name[head[21]] = 0;
+	if (head[20]) {		/* heads that go on, and count as stored */
+	    byte more[2];
+	    int next = head[head[0]] | head[head[0] + 1] << 8;
+	    while (next > 2 && next <= stored
+		   && Image_Read(num_images, more, offset + data + next - 2, 2) == 2) {
+		data += next;
+		stored -= next;
+		next = more[0] | more[1] << 8;
+	    }
+	    if (next)
+		continue;
+	}
+	if ((head[5] != '5' && (head[5] != '0' || stored != Le32(head + 11)))
+	    || (!strchr(name, '\\') && !strchr(name, '/')))
+	    continue;		/* (what is for DOS is not in a directory) */
+	f = Disc_Add(name, offset + data, Le32(head + 11));
+	if (f && head[5] == '5') {
+	    f->packed = f->lha = true;
+	    f->stored = stored;
+	    f->crc = head[22 + head[21]] | (uint32_t)head[23 + head[21]] << 8;
+	}
+    }
+}
+
+/*
+================
 The disc
 ================
 */
@@ -1359,6 +1499,8 @@ Disc_Mount(const char *path)
 	if (len > 4 && !strcmp(n + len - 4, ".exe") && !strchr(n, '/')
 	    && (strstr(n, "setup") || strstr(n, "install")))
 	    Wise_Mount(files[i].offset, files[i].size);
+	if (!strcmp(n, "resource.1"))
+	    Lha_Mount(files[i].offset, files[i].size);
     }
     /* The music, for each game that is there now */
     last = num_files;
