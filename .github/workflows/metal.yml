@@ -56,10 +56,17 @@ jobs:
             -framework Metal -framework Foundation -lobjc
           rc=0
           MTL_DEBUG_LAYER=1 ./mac_check ./tyrquake_libretro.dylib testdata/id1/pak0.pak \
-            metal frames_metal 440 100,249,330,438 || rc=$?
+            metal frames_metal 440 100,249,330,438 > mac_check.txt 2>&1 || rc=$?
+          cat mac_check.txt
           if [ "$rc" = 77 ]; then
             echo "::warning::no Metal device on this runner; nothing was drawn"
             exit 0
+          fi
+          # What went wrong, where it is read without the log: the end of
+          # the output as an annotation on the run's page.
+          if [ "$rc" != 0 ]; then
+            echo "::error title=mac_check, exit $rc::$(tail -n 40 mac_check.txt | cut -c1-240 \
+              | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
           fi
           exit "$rc"
 
@@ -67,9 +74,13 @@ jobs:
         run: |
           ./mac_check ./tyrquake_libretro.dylib testdata/id1/pak0.pak \
             software frames_software 440 100,249,330,438
+          rc=0
           for f in frames_metal_*.ppm; do
-            python3 tools/frames_near.py "$f" "frames_software_${f#frames_metal_}" 2
+            python3 tools/frames_near.py "$f" "frames_software_${f#frames_metal_}" 2 \
+              > near.txt 2>&1 || { rc=1; echo "::error title=$f::$(tr '\n' ' ' < near.txt)"; }
+            cat near.txt
           done
+          exit "$rc"
 
       - name: Keep the frames
         if: always()
