@@ -97,6 +97,8 @@ else ifeq ($(platform), osx)
 	TARGET := $(TARGET_NAME)_libretro.$(EXT)
    fpic := -fPIC
    SHARED := -dynamiclib -framework CoreFoundation
+   # the hardware rasteriser on the frontend's Metal device (macOS 10.11)
+   RHI_HAVE_METAL ?= 1
 ifeq ($(arch),ppc)
    CFLAGS += -D__ppc__ -DMSB_FIRST
 endif
@@ -124,6 +126,8 @@ endif
 ifeq ($(platform), ios-arm64)
    CFLAGS += -DIOS_ARM64
    CC = clang -arch arm64 -isysroot $(IOSSDK) -march=armv8-a -mtune=cortex-a57
+   # Metal, which the 64-bit devices have (iOS 9)
+   RHI_HAVE_METAL ?= 1
 else
    CC = clang -arch armv7 -isysroot $(IOSSDK)
 endif
@@ -151,6 +155,7 @@ endif
    CFLAGS += -DIOS -DIOS_ARM64
    CC     += -mappletvos-version-min=11.0
    CFLAGS += -mappletvos-version-min=11.0
+   RHI_HAVE_METAL ?= 1
 
 # iOS Theos
 else ifeq ($(platform), theos_ios)

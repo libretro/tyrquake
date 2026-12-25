@@ -1,11 +1,11 @@
 /*
  * Hardware rasteriser shared by the Vulkan, OpenGL, Direct3D 9, 11
- * and 12 and deko3d backends.
+ * and 12, deko3d and Metal backends.
  *
  * hw_render.c holds everything that does not depend on the graphics
  * API: the level's vertex buffer, lightmap atlas and texture cache, the
  * per-frame draw list and the 2D queue.  A device (hw_vulkan.c,
- * hw_gl.c, hw_d3d9.c, hw_d3d11.c, hw_d3d12.c, hw_deko3d.c) owns the API objects and executes
+ * hw_gl.c, hw_d3d9.c, hw_d3d11.c, hw_d3d12.c, hw_deko3d.c, hw_metal.c) owns the API objects and executes
  * the list.  Every pipeline a draw can name is made when the device
  * comes up; nothing is compiled or created by a draw.
  */
@@ -208,6 +208,7 @@ extern const hw_device_t hw_device_d3d9;
 extern const hw_device_t hw_device_d3d11;
 extern const hw_device_t hw_device_d3d12;
 extern const hw_device_t hw_device_deko3d;
+extern const hw_device_t hw_device_metal;
 extern const hw_device_t hw_device_opengl;
 
 /* Called by a device when its context goes away, before it destroys

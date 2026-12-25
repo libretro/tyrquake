@@ -108,6 +108,12 @@ rhi_compiled_in(const render_backend_t *b)
 #else
         return false;
 #endif
+    if (b == &g_rhi_backend_hw_metal)
+#ifdef RHI_HAVE_METAL
+        return true;
+#else
+        return false;
+#endif
     return true;
 }
 
@@ -138,6 +144,8 @@ rhi_pick_backend(void)
         return &g_rhi_backend_hw_d3d12;
     if (value && strcmp(value, "deko3d") == 0)
         return &g_rhi_backend_hw_deko3d;
+    if (value && strcmp(value, "metal") == 0)
+        return &g_rhi_backend_hw_metal;
     if (value && strcmp(value, "opengl") == 0)
         return &g_rhi_backend_hw_gl;
 
@@ -158,6 +166,8 @@ rhi_pick_backend(void)
             return &g_rhi_backend_hw_d3d12;
         case RETRO_HW_CONTEXT_DEKO3D:
             return &g_rhi_backend_hw_deko3d;
+        case RETRO_HW_CONTEXT_METAL:
+            return &g_rhi_backend_hw_metal;
         case RETRO_HW_CONTEXT_OPENGL:
         case RETRO_HW_CONTEXT_OPENGL_CORE:
             return &g_rhi_backend_hw_gl;
@@ -210,6 +220,9 @@ rhi_init(void)
 #endif
 #ifdef RHI_HAVE_DEKO3D
                " deko3d"
+#endif
+#ifdef RHI_HAVE_METAL
+               " metal"
 #endif
                " software; compute rendering %s\n",
                g_rhi_compute_rendering ? "on" : "off");

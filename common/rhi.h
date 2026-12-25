@@ -97,6 +97,7 @@ typedef enum {
     RHI_BACKEND_D3D11,
     RHI_BACKEND_D3D12,
     RHI_BACKEND_DEKO3D,
+    RHI_BACKEND_METAL,
     RHI_BACKEND_COUNT
 } rhi_backend_kind;
 
@@ -643,6 +644,7 @@ extern const render_backend_t g_rhi_backend_hw_d3d9;
 extern const render_backend_t g_rhi_backend_hw_d3d11;
 extern const render_backend_t g_rhi_backend_hw_d3d12;
 extern const render_backend_t g_rhi_backend_hw_deko3d;
+extern const render_backend_t g_rhi_backend_hw_metal;
 extern const render_backend_t g_rhi_backend_hw_gl;
 
 /* True while a hardware rasteriser is the active backend: the software

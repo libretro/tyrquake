@@ -3651,4 +3651,5 @@ HW_BACKEND(g_rhi_backend_hw_d3d9,  "direct3d9",  RHI_BACKEND_D3D9,   hw_device_d
 HW_BACKEND(g_rhi_backend_hw_d3d11, "direct3d11", RHI_BACKEND_D3D11,  hw_device_d3d11);
 HW_BACKEND(g_rhi_backend_hw_d3d12, "direct3d12", RHI_BACKEND_D3D12,  hw_device_d3d12);
 HW_BACKEND(g_rhi_backend_hw_deko3d, "deko3d",    RHI_BACKEND_DEKO3D, hw_device_deko3d);
+HW_BACKEND(g_rhi_backend_hw_metal, "metal",      RHI_BACKEND_METAL,  hw_device_metal);
 HW_BACKEND(g_rhi_backend_hw_gl,    "opengl",     RHI_BACKEND_GL,     hw_device_opengl);

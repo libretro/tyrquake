@@ -20,6 +20,7 @@ endif
 #   unix    Vulkan, OpenGL
 #   win     Vulkan, OpenGL, Direct3D 9, 11 and 12
 #   libnx, libounce    deko3d, where devkitPro has it (see the Makefile)
+#   osx, ios-arm64, tvos-arm64    Metal
 ifneq (,$(filter $(platform),unix win))
 RHI_HAVE_VULKAN ?= 1
 RHI_HAVE_OPENGL ?= 1
@@ -35,6 +36,7 @@ RHI_HAVE_D3D9   ?= 0
 RHI_HAVE_D3D11  ?= 0
 RHI_HAVE_D3D12  ?= 0
 RHI_HAVE_DEKO3D ?= 0
+RHI_HAVE_METAL  ?= 0
 ifeq ($(RHI_HAVE_VULKAN), 1)
 CFLAGS  += -DRHI_HAVE_VULKAN
 INCFLAGS += -I$(VULKAN_DIR)/include
@@ -53,6 +55,17 @@ CFLAGS  += -DRHI_HAVE_D3D12
 endif
 ifeq ($(RHI_HAVE_DEKO3D), 1)
 CFLAGS  += -DRHI_HAVE_DEKO3D
+endif
+# Metal is reached through the Objective-C runtime, from C.  METAL_HEADERS
+# names a directory with a runtime's headers where the system has none:
+# tools/metal, for the stand-in the tests run on.
+ifeq ($(RHI_HAVE_METAL), 1)
+CFLAGS  += -DRHI_HAVE_METAL
+ifneq ($(METAL_HEADERS),)
+INCFLAGS += -isystem $(METAL_HEADERS)
+else
+LDFLAGS += -lobjc
+endif
 endif
 
 # Half-Life: its game library runs in an i386 of our own, in 96 MB, with its
@@ -143,6 +156,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/hw_d3d11.c \
 	$(CORE_DIR)/common/hw_d3d12.c \
 	$(CORE_DIR)/common/hw_deko3d.c \
+	$(CORE_DIR)/common/hw_metal.c \
 	$(CORE_DIR)/common/hw_gl.c \
 	$(CORE_DIR)/common/sbar.c \
 	$(CORE_DIR)/common/screen.c \
