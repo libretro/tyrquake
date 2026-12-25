@@ -6,6 +6,9 @@ of what plays Hexen II, out of the test data, which is for Quake.
                          of its models, pictures and tables that are made
                          here, and a game program that is put together here
   <out>/disc.iso         the same on a disc
+  <out>/one.cue, .bin    the disc with all that its sectors have, and two
+                         tones behind it, in one file
+  <out>/many.cue, ...    the same with a file for each track
 
 The program (its variables are placed as common/h2_local.h says that those
 of the game's version 1.11 are) has things that turn and come and go, walls
@@ -334,7 +337,7 @@ def level(bsp, second):
     x, y, z = (float(v) for v in re.search(r'"origin" "([^"]*)"', start)[1].split())
     angle = float((re.search(r'"angle" "([^"]*)"', start) or [0, "0"])[1])
     fx, fy = math.cos(math.radians(angle)), math.sin(math.radians(angle))
-    out = '{\n"classname" "worldspawn"\n"wad" ""\n}\n'
+    out = '{\n"classname" "worldspawn"\n"wad" ""\n"CD" "3"\n"MIDI" "tune"\n}\n'
     out += '{\n"classname" "info_player_start"\n"origin" "%d %d %d"\n"angle" "%d"\n}\n' % (x, y, z, angle)
     kinds = ["test_plain", "test_large", "test_over", "test_holes"]
     for i, kind in enumerate(kinds[::-1] if second else kinds):
@@ -380,6 +383,51 @@ def tables(pal):
 
 def with_flags(mdl, flags):
     return mdl[:76] + struct.pack("<i", flags) + mdl[80:]
+
+
+def sheets(out):
+    """The disc again, as .cue sheets name it"""
+    image = open(os.path.join(out, "disc.iso"), "rb").read()
+    data = bytearray()
+    for i in range(0, len(image), 2048):
+        n = i // 2048 + 150
+        data += b"\0" + b"\xff" * 10 + b"\0" + bytes(
+            int("%d" % v, 16) for v in (n // 4500, n // 75 % 60, n % 75)) + b"\1"
+        data += image[i:i + 2048].ljust(2048, b"\0") + b"\0" * 288
+
+    def tone(hz, frames):
+        return b"".join(struct.pack("<2h", v, v) for v in (
+            int(9000 * math.sin(2 * math.pi * hz * i / 44100)) for i in range(588 * frames)))
+    quiet, low, high = b"\0" * 2352 * 150, tone(441, 300), tone(1050, 300)
+
+    def at(size):
+        n = size // 2352
+        return "%02d:%02d:%02d" % (n // 4500, n // 75 % 60, n % 75)
+    one = open(os.path.join(out, "one.bin"), "wb")
+    one.write(data + quiet + low + high)
+    second = len(data) + len(quiet)
+    open(os.path.join(out, "one.cue"), "w").write(
+        'REM made for a test\nFILE "one.bin" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n'
+        '  TRACK 02 AUDIO\n    INDEX 00 %s\n    INDEX 01 %s\n  TRACK 03 AUDIO\n    INDEX 01 %s\n'
+        % (at(len(data)), at(second), at(second + len(low))))
+    # sectors of two sizes in a file, and a short track that is not the last
+    short = high[:2352 * 75]
+    open(os.path.join(out, "mixed.bin"), "wb").write(image + low + short + low)
+    first = len(image) // 2048
+    open(os.path.join(out, "mixed.cue"), "w").write(
+        'FILE "mixed.bin" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n' + "".join(
+            "  TRACK %02d AUDIO\n    INDEX 01 %s\n" % (i + 2, at((first + n) * 2352))
+            for i, n in enumerate((0, 300, 375))))
+    text = ""
+    for i, (body, kind, begin) in enumerate(((data, "MODE1/2352", 0), (quiet + low, "AUDIO", len(quiet)),
+                                             (high, "AUDIO", 0))):
+        name = "many (Track %d).bin" % (i + 1)
+        open(os.path.join(out, name), "wb").write(body)
+        text += 'FILE "C:\\images\\%s" BINARY\r\n  TRACK %02d %s\r\n' % (name, i + 1, kind)
+        if begin:
+            text += "    INDEX 00 00:00:00\r\n"
+        text += "    INDEX 01 %s\r\n" % at(begin)
+    open(os.path.join(out, "many.cue"), "w", newline="").write(text)
 
 
 def main():
@@ -432,6 +480,7 @@ def main():
     made = write_pack(files)
     open(os.path.join(out, "data1", "pak0.pak"), "wb").write(made)
     halflife_disc.iso(os.path.join(out, "disc.iso"), {"data1/pak0.pak": made})
+    sheets(out)
 
 
 if __name__ == "__main__":

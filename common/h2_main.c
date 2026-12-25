@@ -852,8 +852,15 @@ H2_ConsoleCommand(void)
 {
     const char *cmd = Cmd_Argv(0);
 
-    if (!h2_ready || !h2_sv.active)
+    if (!h2_ready)
 	return false;
+    if (!h2_sv.active) {
+	if (strcasecmp(cmd, "playerclass") || Cmd_Argc() < 2)
+	    return false;
+	/* the next game's */
+	Cvar_SetValue("_cl_playerclass", (float)qclamp(atoi(Cmd_Argv(1)), 1, H2_CLASSES));
+	return true;
+    }
     if (!strcasecmp(cmd, "changelevel2")) {
 	H2_ChangeLevel2();
 	return true;

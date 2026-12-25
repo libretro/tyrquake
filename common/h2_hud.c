@@ -739,8 +739,9 @@ H2_Intermission(void)
 
     if (COM_FileExists(h2_client.intermission_pic)) {
 	Draw_Fill(0, 0, vid.width, vid.height, 0);
-	Draw_TransPicScaled((vid.width - 320 * scale) / 2, (vid.height - 200 * scale) / 2,
-			    Draw_CachePic(h2_client.intermission_pic), scale);
+	/* (white is no hole here) */
+	Draw_PicScaled((vid.width - 320 * scale) / 2, (vid.height - 200 * scale) / 2,
+		       Draw_CachePic(h2_client.intermission_pic), scale);
     }
     h2_client.intermission_time += (float)host_frametime;
     letters = (int)(h2_client.intermission_time * 20);

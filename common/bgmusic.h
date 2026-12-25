@@ -43,6 +43,8 @@ void BGM_Pause (void);
 void BGM_Resume (void);
 
 void BGM_PlayCDtrack (byte track, qboolean looping);
+qboolean BGM_HasTrack (byte track);	/* music/track02.* */
+qboolean BGM_HasFile (const char *name);	/* music/name.* */
 
 #endif	/* _BGMUSIC_H_ */
 

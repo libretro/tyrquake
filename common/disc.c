@@ -19,11 +19,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* disc.c -- the image of a game's CD as a directory
  *
- * An ISO 9660 file system, and what is packed in the setup program on it
- * (Wise's): each file of the game a deflate stream of its own.  The large
- * ones are not unpacked anywhere: a stream is gone through once, and at
- * every so many bytes it is noted how to go on from there.  A read then
- * unpacks from the last such place.
+ * An ISO 9660 file system, in an image of its 2048 bytes a sector or of all
+ * that a sector has (2352), alone or named by a .cue sheet; the sheet's
+ * audio tracks, as WAV files in the game's directory; and what is packed in
+ * the setup program on it (Wise's): each file of the game a deflate stream
+ * of its own.  The large ones are not unpacked anywhere: a stream is gone
+ * through once, and at every so many bytes it is noted how to go on from
+ * there.  A read then unpacks from the last such place.
  *
  * The core sees it through its files: Disc_Init puts itself before the
  * frontend's.
@@ -47,7 +49,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "disc.h"
 
 #define SECTOR      2048
-#define DISC_IMAGES 8
+#define RAW_SECTOR  2352
+#define RAW_AT_ONCE 16
+#define DISC_IMAGES 112		/* (a disc may have a file for each of 99 tracks) */
+#define WAV_HEAD    44
 #define DISC_FILES  16384
 #define POINT_EVERY (512 * 1024)	/* bytes of a file from one to the next */
 #define WINDOW      32768
@@ -68,6 +73,7 @@ typedef struct {
     unsigned hash;
     int image;
     qboolean packed;
+    qboolean track;		/* a WAV file: its head is made up */
     int64_t offset, stored, size;
     uint32_t crc;
     index_t *index;		/* of a packed one, once it is read */
@@ -79,7 +85,14 @@ static qboolean disc_ready;
 
 static char over[1024];		/* the directory beside the disc, or "" */
 
-static struct retro_vfs_file_handle *images[DISC_IMAGES];
+typedef struct {
+    struct retro_vfs_file_handle *file;
+    int64_t begin;		/* where in the file its first sector is */
+    int sector, skip;		/* bytes of one, and what is before its data; */
+} image_t;			/* sector 0: the file as it is */
+
+static image_t images[DISC_IMAGES];
+static byte *raw;		/* RAW_AT_ONCE sectors */
 static int num_images;
 static disc_file_t *files;
 static int num_files;
@@ -225,9 +238,8 @@ Reading
 ================
 */
 static int64_t
-Image_Read(int image, void *out, int64_t at, int64_t size)
+File_Read(struct retro_vfs_file_handle *f, void *out, int64_t at, int64_t size)
 {
-    struct retro_vfs_file_handle *f = images[image];
     int64_t got = 0;
 
     if (at < 0 || inner.seek(f, at, RETRO_VFS_SEEK_POSITION_START) < 0)
@@ -239,6 +251,70 @@ Image_Read(int image, void *out, int64_t at, int64_t size)
 	got += n;
     }
     return got;
+}
+
+static int64_t
+Image_Read(int image, void *out, int64_t at, int64_t size)
+{
+    const image_t *m = &images[image];
+    int64_t got = 0;
+
+    if (at < 0)
+	return 0;
+    if (!m->sector)
+	return File_Read(m->file, out, at, size);
+    while (got < size) {
+	const int64_t first = (at + got) / SECTOR;
+	int skip = (int)((at + got) % SECTOR);
+	int64_t n = (skip + size - got + SECTOR - 1) / SECTOR;
+	int i;
+	if (n > RAW_AT_ONCE)
+	    n = RAW_AT_ONCE;
+	n = File_Read(m->file, raw, m->begin + first * m->sector, n * m->sector)
+	    / m->sector;
+	if (n <= 0)
+	    break;
+	for (i = 0; i < n && got < size; i++, skip = 0) {
+	    int64_t bytes = SECTOR - skip;
+	    if (bytes > size - got)
+		bytes = size - got;
+	    memcpy((byte *)out + got, raw + i * m->sector + m->skip + skip, (size_t)bytes);
+	    got += bytes;
+	}
+    }
+    return got;
+}
+
+static void
+Put32(byte *p, uint32_t v)
+{
+    p[0] = (byte)v;
+    p[1] = (byte)(v >> 8);
+    p[2] = (byte)(v >> 16);
+    p[3] = (byte)(v >> 24);
+}
+
+/* An audio track: what a WAV file begins with, and then the disc's bytes */
+static int64_t
+Track_Read(const disc_file_t *f, byte *out, int64_t at, int64_t size)
+{
+    byte head[WAV_HEAD];
+    int64_t n = 0;
+
+    if (at < WAV_HEAD) {
+	memcpy(head, "RIFF....WAVEfmt \20\0\0\0\1\0\2\0", 24);
+	Put32(head + 4, (uint32_t)(f->size - 8));
+	Put32(head + 24, 44100);
+	Put32(head + 28, 44100 * 4);
+	Put32(head + 32, 4 | 16 << 16);
+	memcpy(head + 36, "data", 4);
+	Put32(head + 40, (uint32_t)(f->size - WAV_HEAD));
+	n = WAV_HEAD - at < size ? WAV_HEAD - at : size;
+	memcpy(out, head + at, (size_t)n);
+    }
+    if (n < size)
+	n += Image_Read(f->image, out + n, f->offset + at + n - WAV_HEAD, size - n);
+    return n;
 }
 
 typedef struct {
@@ -549,6 +625,8 @@ Disc_Read(struct retro_vfs_file_handle *stream, void *out, uint64_t len)
 	memcpy(out, o->whole + o->pos, (size_t)n);
     else if (o->file->packed)
 	n = Packed_Read(o, (byte *)out, o->pos, n);
+    else if (o->file->track)
+	n = Track_Read(o->file, (byte *)out, o->pos, n);
     else
 	n = Image_Read(o->file->image, out, o->file->offset + o->pos, n);
     o->pos += n;
@@ -768,7 +846,9 @@ Disc_Shutdown(void)
     files = NULL;
     num_files = 0;
     while (num_images)
-	inner.close(images[--num_images]);
+	inner.close(images[--num_images].file);
+    free(raw);
+    raw = NULL;
     none.required_interface_version = 0;
     none.iface = NULL;
     filestream_vfs_init(&none);
@@ -997,25 +1077,257 @@ Iso_Directory(const char *path, uint32_t sector, uint32_t size, int depth)
     free(dir);
 }
 
+/* A track of a .cue sheet */
+typedef struct {
+    int number;
+    qboolean audio;
+    int sector;
+    int image;			/* the file it is in */
+    char ext[5];		/* that is a sound file by itself: which kind */
+    int64_t begin, end;		/* bytes in it */
+} track_t;
+
+#define MAX_TRACKS 99
+
+/* Where the data of a sector is: by what the sector says, or as told */
+static void
+Image_Sectors(image_t *m, int64_t begin, int sector)
+{
+    static const byte sync[12] = {
+	0, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 0
+    };
+    byte head[16];
+
+    m->begin = begin;
+    m->sector = sector;
+    m->skip = 0;
+    if (File_Read(m->file, head, begin, sizeof(head)) == sizeof(head)
+	&& !memcmp(head, sync, sizeof(sync))) {
+	m->sector = RAW_SECTOR;
+	m->skip = head[15] == 2 ? 24 : 16;
+    } else if (sector == 2336)
+	m->skip = 8;
+    if (m->sector == SECTOR && !begin)
+	m->sector = 0;
+}
+
+static qboolean
+Image_Open(const char *path)
+{
+    if (num_images == DISC_IMAGES)
+	return false;
+    if (!raw)
+	raw = (byte *)malloc(RAW_AT_ONCE * RAW_SECTOR);
+    if (!raw)
+	return false;
+    memset(&images[num_images], 0, sizeof(images[0]));
+    images[num_images].file = inner.open(path, RETRO_VFS_FILE_ACCESS_READ,
+					 RETRO_VFS_FILE_ACCESS_HINT_NONE);
+    return images[num_images].file != NULL;
+}
+
+/* A word of a line, or what is between its quotes */
+static const char *
+Cue_Word(const char *s, char *word, size_t size)
+{
+    size_t n = 0;
+    const char *end;
+
+    while (*s == ' ' || *s == '\t')
+	s++;
+    end = *s == '"' ? strchr(++s, '"') : NULL;
+    while (*s && (end ? s < end : *s != ' ' && *s != '\t')) {
+	if (n + 1 < size)
+	    word[n++] = *s;
+	s++;
+    }
+    word[n] = 0;
+    return end ? end + 1 : s;
+}
+
+/* Reads a sheet, and opens the files that it names: images, from
+ * num_images on, which they are not yet counted among.  How many tracks;
+ * *opened: how many files. */
+static int
+Cue_Read(const char *path, track_t *tracks, int *opened)
+{
+    struct retro_vfs_file_handle *f;
+    char *text, *line, *next, *slash;
+    char word[32], name[1024], file[2048];
+    const char *rest;
+    int count = 0, m, s, fr, index, i;
+    const int first = num_images;
+    qboolean usable = false;
+    char ext[5];
+    int64_t size, length = 0, at = 0, from = 0;
+    track_t *t = NULL;
+
+    *opened = 0;
+    f = inner.open(path, RETRO_VFS_FILE_ACCESS_READ, RETRO_VFS_FILE_ACCESS_HINT_NONE);
+    if (!f)
+	return 0;
+    size = inner.size(f);
+    text = size > 0 && size < 256 * 1024 ? (char *)malloc((size_t)size + 1) : NULL;
+    if (text)
+	text[File_Read(f, text, 0, size)] = 0;
+    inner.close(f);
+    ext[0] = 0;
+    for (line = text; line && *line; line = next) {
+	next = line + strcspn(line, "\r\n");
+	while (*next == '\r' || *next == '\n')
+	    *next++ = 0;
+	if (!strncmp(line, "\357\273\277", 3))	/* (a mark some editors make) */
+	    line += 3;
+	rest = Cue_Word(line, word, sizeof(word));
+	if (!strcasecmp(word, "FILE")) {
+	    t = NULL;
+	    rest = Cue_Word(rest, name, sizeof(name));
+	    Cue_Word(rest, word, sizeof(word));
+	    /* beside the sheet, whatever directory it was once in */
+	    for (slash = name; *slash; slash++)
+		if (*slash == '\\')
+		    *slash = '/';
+	    slash = strrchr(name, '/');
+	    fill_pathname_basedir(file, path, sizeof(file));
+	    strlcat(file, slash ? slash + 1 : name, sizeof(file));
+	    num_images = first + *opened;
+	    usable = Image_Open(file);
+	    num_images = first;
+	    if (!usable) {
+		Con_Printf("%s: not found\n", file);
+		continue;
+	    }
+	    length = inner.size(images[first + *opened].file);
+	    ++*opened;
+	    strlcpy(ext, path_get_extension(name), sizeof(ext));
+	    for (i = 0; ext[i]; i++)
+		if (ext[i] >= 'A' && ext[i] <= 'Z')
+		    ext[i] += 'a' - 'A';
+	    if (!strcasecmp(word, "BINARY"))
+		ext[0] = 0;
+	    else if (strcmp(ext, "wav") && strcmp(ext, "ogg") && strcmp(ext, "mp3")
+		     && strcmp(ext, "flac"))
+		usable = false;
+	    at = from = 0;
+	} else if (!strcasecmp(word, "TRACK") && usable && count < MAX_TRACKS) {
+	    t = &tracks[count++];
+	    memset(t, 0, sizeof(*t));
+	    rest = Cue_Word(rest, word, sizeof(word));
+	    t->number = atoi(word);
+	    Cue_Word(rest, word, sizeof(word));
+	    t->audio = !strcasecmp(word, "AUDIO");
+	    t->sector = RAW_SECTOR;
+	    if (!t->audio && strchr(word, '/'))
+		t->sector = atoi(strchr(word, '/') + 1);
+	    if (t->sector < SECTOR || t->sector > RAW_SECTOR)
+		t->sector = RAW_SECTOR;
+	    t->image = first + *opened - 1;
+	    t->begin = -1;
+	    strlcpy(t->ext, ext, sizeof(t->ext));
+	} else if (!strcasecmp(word, "INDEX") && t
+		   && sscanf(rest, "%d %d:%d:%d", &index, &m, &s, &fr) == 4
+		   && m >= 0 && m < 1000 && s >= 0 && s < 60 && fr >= 0 && fr < 75) {
+	    const int64_t frame = (m * 60 + s) * 75 + fr;
+	    const track_t *was = t > tracks && t[-1].image == t->image ? t - 1 : NULL;
+	    if (t->begin >= 0 || frame < from)
+		continue;
+	    /* (up to here the sectors are as long as the last track's) */
+	    at += (frame - from) * (was && !was->end ? was->sector : t->sector);
+	    from = frame;
+	    for (i = (int)(t - tracks) - 1; i >= 0 && tracks[i].image == t->image
+		 && !tracks[i].end; i--)
+		tracks[i].end = at < length ? at : length;
+	    if (index == 1)
+		t->begin = at;
+	}
+    }
+    free(text);
+    for (i = 0; i < count; i++) {
+	if (!tracks[i].end)
+	    tracks[i].end = inner.size(images[tracks[i].image].file);
+	if (tracks[i].begin < 0 || tracks[i].begin >= tracks[i].end)
+	    tracks[i].number = 0;
+    }
+    return count;
+}
+
+/* The sheet's music, where a game looks for it: track02.wav */
+static void
+Disc_AddTracks(const char *game, const track_t *tracks, int count)
+{
+    char name[128];
+    disc_file_t *f;
+    int i;
+
+    for (i = 0; i < count; i++) {
+	const track_t *t = &tracks[i];
+	if (!t->audio || t->number < 1 || t->number > 99
+	    || t->end - t->begin > 0x7fffff00 || images[t->image].sector)
+	    continue;
+	snprintf(name, sizeof(name), "%s/music/track%02d.%s", game, t->number,
+		 t->ext[0] ? t->ext : "wav");
+	if (t->ext[0])		/* (one with more than one track is not taken apart) */
+	    f = t->begin ? NULL : Disc_Add(name, 0, t->end);
+	else {
+	    f = Disc_Add(name, t->begin, ((t->end - t->begin) & ~(int64_t)3) + WAV_HEAD);
+	    if (f)
+		f->track = true;
+	}
+	if (f)
+	    f->image = t->image;
+    }
+}
+
 qboolean
 Disc_Mount(const char *path)
 {
+    static track_t tracks[MAX_TRACKS];
     byte volume[SECTOR];
-    char root[8];
-    int first, last, i;
+    char root[8], game[64];
+    int first, last, i, count = 0, opened = 0;
     size_t rootlen;
 
-    if (num_images == DISC_IMAGES)
-	return false;
-    images[num_images] = inner.open(path, RETRO_VFS_FILE_ACCESS_READ,
-				    RETRO_VFS_FILE_ACCESS_HINT_NONE);
-    if (!images[num_images])
-	return false;
-    if (Image_Read(num_images, volume, 16 * SECTOR, SECTOR) != SECTOR
-	|| volume[0] != 1 || memcmp(volume + 1, "CD001", 5)) {
-	inner.close(images[num_images]);
-	return false;
+    if (!strcasecmp(path_get_extension(path), "cue")) {
+	count = Cue_Read(path, tracks, &opened);
+	for (i = 0; i < count && (tracks[i].audio || !tracks[i].number); i++)
+	    ;
+	if (i < count) {	/* the data goes first, and by itself */
+	    const int data = tracks[i].image, own = num_images + opened;
+	    const image_t swap = images[num_images];
+	    int k;
+	    /* (a file with music in it too is looked at in two ways) */
+	    for (k = 0; k < count && !(tracks[k].audio && tracks[k].image == data); k++)
+		;
+	    if (k < count && own < DISC_IMAGES) {
+		images[own].file = NULL;
+		num_images = own;
+		k = Image_Open(inner.get_path(images[data].file));
+		num_images = own - opened;
+		if (k) {
+		    opened++;
+		    images[own].begin = 0;
+		    for (k = 0; k < count; k++)
+			if (tracks[k].audio && tracks[k].image == data)
+			    tracks[k].image = own;
+		}
+	    }
+	    images[num_images] = images[data];
+	    images[data] = swap;
+	    for (k = 0; k < count; k++)
+		tracks[k].image = tracks[k].image == data ? num_images
+				: tracks[k].image == num_images ? data : tracks[k].image;
+	    Image_Sectors(&images[num_images], tracks[i].begin, tracks[i].sector);
+	} else
+	    goto none;
+    } else {
+	if (!Image_Open(path))
+	    return false;
+	opened = 1;
+	Image_Sectors(&images[num_images], 0, SECTOR);
     }
+    if (Image_Read(num_images, volume, 16 * SECTOR, SECTOR) != SECTOR
+	|| volume[0] != 1 || memcmp(volume + 1, "CD001", 5))
+	goto none;
     /* As it is, under a name nobody asks for: each disc has its own */
     first = num_files;
     snprintf(root, sizeof(root), "/%d", num_images);
@@ -1048,6 +1360,24 @@ Disc_Mount(const char *path)
 	    && (strstr(n, "setup") || strstr(n, "install")))
 	    Wise_Mount(files[i].offset, files[i].size);
     }
-    num_images++;
+    /* The music, for each game that is there now */
+    last = num_files;
+    for (i = first; i < last && count; i++) {
+	const char *n = files[i].name, *slash = strchr(n, '/');
+	if (!slash || slash == n || slash - n >= 64 || strchr(slash + 1, '/')
+	    || (n[0] >= '0' && n[0] <= '9')
+	    || (strcmp(slash, "/liblist.gam") && strcmp(slash, "/pak0.pak")
+		&& strcmp(slash, "/pak3.pak")))
+	    continue;
+	memcpy(game, n, (size_t)(slash - n));
+	game[slash - n] = 0;
+	Disc_AddTracks(game, tracks, count);
+    }
+    num_images += opened;
     return num_files > first;
+
+none:
+    while (opened)
+	inner.close(images[num_images + --opened].file);
+    return false;
 }

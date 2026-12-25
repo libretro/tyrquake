@@ -320,6 +320,48 @@ static void BGM_OpenFile (const char *filename)
 	Con_Printf("Couldn't handle music file %s\n", filename);
 }
 
+/* Is there a file for it?  Its kind, and *ext what it ends in. */
+static unsigned int BGM_FindTrack (byte track, const char **ext)
+{
+	char tmp[MAX_OSPATH];
+	unsigned int type = 0;
+	music_handler_t *handler;
+
+	*ext = NULL;
+	if (no_extmusic || !bgm_extmusic.value)
+		return 0;
+	for (handler = music_handlers; handler; handler = handler->next)
+	{
+		if (!handler->is_available || !CDRIPTYPE(handler->type))
+			continue;
+		snprintf(tmp, sizeof(tmp), "%s/track%02d.%s",
+				MUSIC_DIRNAME, (int)track, handler->ext);
+		if (!COM_FileExists(tmp))
+			continue;
+		type = handler->type;
+		*ext = handler->ext;
+	}
+	return type;
+}
+
+qboolean BGM_HasTrack (byte track)
+{
+	const char *ext;
+
+	return BGM_FindTrack(track, &ext) != 0;
+}
+
+qboolean BGM_HasFile (const char *name)
+{
+	music_handler_t *handler;
+
+	for (handler = music_handlers; handler; handler = handler->next)
+		if (handler->is_available && COM_FileExists(va("%s/%s.%s",
+				MUSIC_DIRNAME, name, handler->ext)))
+			return true;
+	return false;
+}
+
 static void BGM_OpenTrack (byte track, qboolean looping)
 {
 /* instead of searching by the order of music_handlers, do so by
@@ -332,33 +374,10 @@ static void BGM_OpenTrack (byte track, qboolean looping)
 	char tmp[MAX_OSPATH];
 	const char *ext;
 	unsigned int type;
-	music_handler_t *handler;
 
 	if (CDAudio_Play(track, looping) == 0)
 		return;			/* success */
-	if (music_handlers == NULL)
-		return;
-	if (no_extmusic || !bgm_extmusic.value)
-		return;
-
-	type = 0;
-	ext  = NULL;
-	handler = music_handlers;
-	while (handler)
-	{
-		if (! handler->is_available)
-			goto _next;
-		if (! CDRIPTYPE(handler->type))
-			goto _next;
-		snprintf(tmp, sizeof(tmp), "%s/track%02d.%s",
-				MUSIC_DIRNAME, (int)track, handler->ext);
-		if (! COM_FileExists(tmp))
-			goto _next;
-		type = handler->type;
-		ext = handler->ext;
-	_next:
-		handler = handler->next;
-	}
+	type = BGM_FindTrack(track, &ext);
 	if (ext)
 	{
 		snprintf(tmp, sizeof(tmp), "%s/track%02d.%s",

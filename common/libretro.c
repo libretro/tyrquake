@@ -636,7 +636,7 @@ void retro_get_system_info(struct retro_system_info *info)
 #endif
    info->library_version  = "v" stringify(TYR_VERSION) GIT_VERSION;
    info->need_fullpath    = true;
-   info->valid_extensions = "pak|bsp|iso";
+   info->valid_extensions = "pak|bsp|iso|cue";
 }
 
 /* Aspect-ratio table indexed by the r_aspect cvar (0..R_ASPECT_MAX).
@@ -1393,7 +1393,8 @@ static bool open_disc(const char *path, char *rom_dir, size_t size)
          while (retro_readdir(entry) && !Disc_HasFile(need))
          {
             const char *name = retro_dirent_get_name(entry);
-            if (strcasecmp(path_get_extension(name), "iso")
+            if ((strcasecmp(path_get_extension(name), "iso")
+                     && strcasecmp(path_get_extension(name), "cue"))
                   || !strcasecmp(name, path_basename(path)))
                continue;
             fill_pathname_join(file, dir, name, sizeof(file));
@@ -1426,9 +1427,9 @@ static void extract_directory(char *out_dir, const char *in_dir, size_t size)
 bool retro_load_game(const struct retro_game_info *info)
 {
    unsigned i;
-   char g_rom_dir[PATH_MAX_LENGTH];
-   char g_save_dir[PATH_MAX_LENGTH];
-   char cfg_file[PATH_MAX_LENGTH];
+   static char g_rom_dir[PATH_MAX_LENGTH];
+   static char g_save_dir[PATH_MAX_LENGTH];
+   static char cfg_file[PATH_MAX_LENGTH];
    char map_name[64];
    char *path_lower = NULL;
    int h2_dir = 0;	/* Hexen II's directory, or its mission pack's */
@@ -1460,7 +1461,7 @@ bool retro_load_game(const struct retro_game_info *info)
    map_name[0] = '\0';
    if (!strcmp(path_get_extension(path_lower), "bsp"))
    {
-      char maps_dir[PATH_MAX_LENGTH];
+      static char maps_dir[PATH_MAX_LENGTH];
       strlcpy(maps_dir, g_rom_dir, sizeof(maps_dir));
       extract_directory(g_rom_dir, maps_dir, sizeof(g_rom_dir));
       strlcpy(map_name, path_basename(info->path), sizeof(map_name));
@@ -1471,7 +1472,8 @@ bool retro_load_game(const struct retro_game_info *info)
          path_lower[i] = tolower(path_lower[i]);
    }
 
-   if (!strcmp(path_get_extension(path_lower), "iso"))
+   if (!strcmp(path_get_extension(path_lower), "iso")
+         || !strcmp(path_get_extension(path_lower), "cue"))
    {
       if (!open_disc(info->path, g_rom_dir, sizeof(g_rom_dir)))
       {
@@ -1513,7 +1515,7 @@ bool retro_load_game(const struct retro_game_info *info)
     * to write over */
    if (!use_external_savedir)
    {
-      char hl_file[PATH_MAX_LENGTH];
+      static char hl_file[PATH_MAX_LENGTH];
       fill_pathname_join(hl_file, g_rom_dir, "liblist.gam", sizeof(hl_file));
       if (path_is_valid(hl_file))
       {
@@ -1544,7 +1546,7 @@ bool retro_load_game(const struct retro_game_info *info)
 #ifdef HAVE_HALFLIFE
    /* (its levels bring more models, and larger ones) */
    {
-      char list[PATH_MAX_LENGTH];
+      static char list[PATH_MAX_LENGTH];
       fill_pathname_join(list, g_rom_dir, "liblist.gam", sizeof(list));
       if (path_is_valid(list) && MEMSIZE_MB < 128)
          MEMSIZE_MB = 128;
@@ -1567,7 +1569,7 @@ bool retro_load_game(const struct retro_game_info *info)
         strstr(path_lower, "hipnotic") ||
         strstr(path_lower, "rogue") )
    {
-      char tmp_dir[PATH_MAX_LENGTH];
+      static char tmp_dir[PATH_MAX_LENGTH];
       tmp_dir[0] = '\0';
 
 #if (defined(HW_RVL) && !defined(WIIU)) || defined(_XBOX1)
@@ -1641,7 +1643,7 @@ bool retro_load_game(const struct retro_game_info *info)
    {
       /* (asked for again when the start scripts run) */
       static char game_name[MAX_OSPATH];
-      char tmp_dir[PATH_MAX_LENGTH];
+      static char tmp_dir[PATH_MAX_LENGTH];
       tmp_dir[0] = '\0';
 
       parms.argc++;
@@ -1734,6 +1736,8 @@ bool retro_load_game(const struct retro_game_info *info)
        for (i = 0; i < sizeof(binds) / sizeof(binds[0]); i++)
           Cmd_ExecuteString(va("bind %s \"%s\"", binds[i][0], binds[i][1]), src_command);
        gp_layout_set(&hexen2);
+       /* (its default.cfg has the music off) */
+       Cvar_Set("bgmvolume", "1");
    }
    else if (!path_is_valid(cfg_file))
    {

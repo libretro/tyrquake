@@ -1085,6 +1085,49 @@ done
 h2_run disc.iso disc "${H2LOOK}" --frames 61 --near 2 --dump 60 \
     && cmp -s "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/disc_00060.ppm"
 h2_ok $? "from a disc"
+h2_run "${H2}" class "playerclass 3\nmap test1\n" --frames 30 \
+    && grep -q '_cl_playerclass "3' "${OUT}/save/data1/config.cfg"
+h2_ok $? "a class is chosen before the game"
+# as a .cue sheet has it, in one file, in many, and with sectors of two sizes:
+# the picture, and the level's music, which is the third track
+for sheet in one many mixed; do
+    h2_run ${sheet}.cue ${sheet} "volume 0\nmap test1\nbgmvolume 1\n" --frames 200 \
+        --wav "${OUT}/h2/${sheet}.wav" \
+        && h2_run ${sheet}.cue ${sheet} "${H2LOOK}" --frames 61 --near 2 --dump 60 \
+        && cmp -s "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/${sheet}_00060.ppm" \
+        && python3 - "${OUT}/h2/${sheet}.wav" > "${OUT}/log" 2>&1 <<'EOF'
+import struct, sys
+data = open(sys.argv[1], "rb").read()[44 + 44100 * 4:44 + 44100 * 8]
+left = struct.unpack("<%dh" % (len(data) // 2), data)[::2]
+ups = sum(a < 0 <= b for a, b in zip(left, left[1:]))
+print("%d Hz, up to %d" % (ups, max(left)))
+sys.exit(not (1045 <= ups <= 1055 and max(left) > 2000))
+EOF
+    h2_ok $? "from a .cue sheet and its music, ${sheet}"
+done
+rm -rf "${OUT}/damaged"
+mkdir -p "${OUT}/damaged"
+python3 - "${OUT}" <<'EOF'
+import random, sys
+out = sys.argv[1]
+rnd = random.Random(3)
+for i in range(60):
+    d = bytearray(open(out + "/h2/%s.cue" % ("one", "many")[i & 1], "rb").read())
+    if i % 5 == 0:
+        d = d[:rnd.randrange(len(d))]
+    for _ in range(rnd.choice((1, 3, 12))):
+        if d:
+            d[rnd.randrange(len(d))] = rnd.choice(b"0123456789:\" /\n\0\xffA")
+    open(out + "/h2/bad%02d.cue" % i, "wb").write(d)
+EOF
+bad=""
+for i in $(seq -w 0 59); do
+    timeout 60 "${HL}" "${CORE}" "${OUT}/h2/bad${i}.cue" --quiet --save "${OUT}/save" \
+        --frames 20 > "${OUT}/log" 2>&1
+    [ $? -le 1 ] || bad="${bad} ${i}"
+done
+[ -z "${bad}" ]
+h2_ok $? "damaged .cue sheets are survived${bad:+:}${bad}"
 rm -f "${OUT}/dmg_"*
 { python3 tools/damaged_states.py "${OUT}/h2/state" 100 "${OUT}/dmg_" \
   && h2_run "${H2}" dmg "map test1\n" --frames 650 --load-each "30:${OUT}/dmg_:100:6"; } \

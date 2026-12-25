@@ -176,10 +176,10 @@ H2_PlayMusic(void)
 
     strlcpy(name, h2_client.midi_name, sizeof(name));
     COM_StripExtension(name);
-    if (cl.cdtrack)
-	return;
-    if (name[0])
+    if (name[0] && !BGM_HasTrack((byte)cl.cdtrack) && BGM_HasFile(name))
 	BGM_Play(name);
+    else
+	BGM_PlayCDtrack((byte)cl.cdtrack, true);
 }
 
 void
@@ -200,6 +200,9 @@ H2_CL_Begin(void)
     key_dest = key_game;
     vid.recalc_refdef = 1;
     R_NewMap();
+    cl.cdtrack = cl.looptrack = h2_sv.cd_track;
+    strlcpy(h2_client.midi_name, h2_sv.midi_name, sizeof(h2_client.midi_name));
+    H2_PlayMusic();
     H2_CL_Parse(&h2_sv.signon);
     H2_Buffer(&effects, room, sizeof(room));
     H2_SV_UpdateEffects(&effects);
@@ -432,7 +435,7 @@ H2_CL_Parse(sizebuf_t *from)
 	case H2_svc_cdtrack:
 	    cl.cdtrack = MSG_ReadByte();
 	    cl.looptrack = MSG_ReadByte();
-	    BGM_PlayCDtrack((byte)cl.cdtrack, true);
+	    H2_PlayMusic();
 	    break;
 	case svc_midi_name:
 	    strlcpy(h2_client.midi_name, MSG_ReadString(), sizeof(h2_client.midi_name));
