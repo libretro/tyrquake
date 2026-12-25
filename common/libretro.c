@@ -1701,11 +1701,17 @@ bool retro_load_game(const struct retro_game_info *info)
    {
       struct retro_message msg;
       char msg_local[256];
+      const bool alone = h2_dir == 2 && !COM_FileExists("gfx.wad");
 
       Host_Shutdown();
 
-      snprintf(msg_local, sizeof(msg_local),
-            "PAK archive loading failed...");
+      if (alone)
+         strlcpy(msg_local, "Portal of Praevus needs Hexen II's disc, or its"
+               " data1 directory, beside it.", sizeof(msg_local));
+      else
+         strlcpy(msg_local, "PAK archive loading failed...", sizeof(msg_local));
+      if (log_cb)
+         log_cb(RETRO_LOG_ERROR, "%s\n", msg_local);
       msg.msg    = msg_local;
       msg.frames = 360;
       if (environ_cb)

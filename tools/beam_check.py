@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """beam_check.py <without.ppm> <with.ppm>: the tests' game without and with
-its "test_beam" (halflife_game.c), 320 by 240: a band of green light right
+its "test_beam" or "test_laser" (halflife_game.c), 320 by 240: a band of green light right
 across the middle, whole, added to what is there.  (In Quake's palette its
 edges are ragged.)"""
 import sys

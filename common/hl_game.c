@@ -680,6 +680,7 @@ HL_OpenGame(void)
 	HL_CvarRegister(v);
     }
     if (!HL_MeetGuest()) {
+	Con_Printf("That is no game library\n");
 	HL_DropGame();
 	return false;
     }

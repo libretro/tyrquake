@@ -1650,10 +1650,9 @@ done:
 }
 
 /* So many jumps in one call and it goes round in circles.  (The most a call
- * takes in Half-Life's own levels is 700000; but a level that comes without
- * its paths has them made.) */
+ * takes in Half-Life's own levels is 700000.) */
 #ifndef X86_JUMPS
-#define X86_JUMPS 500000000
+#define X86_JUMPS 50000000
 #endif
 
 static uint32_t stack_end;

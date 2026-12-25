@@ -496,6 +496,23 @@ static void Beam(hl_edict_t *e)
 	eng.write_byte(rest[i]);
     eng.message_end();
 }
+/* "test_laser": the same as an entity, which counts its pictures past the last */
+static void Laser(hl_edict_t *e)
+{
+    static const float none[3];
+    hl_edict_t *b = Thing(E1(e)->origin, 0, 0, none, none);
+    int i;
+    eng.set_model(b, "sprites/beam.spr");
+    for (i = 0; i < 3; i++) {
+	E1(b)->origin[i] = E1(e)->origin[i] + (i == 2 ? 28 : i ? 100 : -60);
+	E1(b)->angles[i] = E1(e)->origin[i] + (i == 2 ? 28 : i ? 100 : 60);
+    }
+    E2(b)->flags |= HL_FL_CUSTOMENTITY;
+    E2(b)->rendercolor[1] = 255;
+    E2(b)->renderamt = 200;
+    E2(b)->scale = 60;
+    E2(b)->frame = 3;
+}
 static void Command(hl_edict_t *e)
 {
     static const int weapon[] = { 2, 90, 255, 255, 1, 1, 2, 0 }, current[] = { 1, 2, 30 };
@@ -510,6 +527,10 @@ static void Command(hl_edict_t *e)
     }
     if (Same(eng.cmd_argv(0), "test_beam")) {
 	Beam(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_laser")) {
+	Laser(e);
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_say")) {
@@ -616,6 +637,9 @@ EXPORT int GetEntityAPI2(hl_gamefuncs_t *t, int *version)
     game.description = Description;
     game.pm_move = Move;
     game.hull_bounds = HullBounds;
+#ifdef HOLE
+    f[HOLE] = 0;
+#endif
     *t = game;
     return 1;
 }

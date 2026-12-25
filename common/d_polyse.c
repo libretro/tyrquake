@@ -957,7 +957,7 @@ void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             lnx += r_nxstepx;
             lny += r_nystepx;
@@ -1114,7 +1114,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             lnx += r_nxstepx;
             lny += r_nystepx;
@@ -1199,7 +1199,7 @@ void D_PolysetDrawSpans8(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             llight += r_lstepx;
             lptex += a_ststepxwhole;
@@ -1261,7 +1261,7 @@ static void D_PolysetDrawSpansOver(spanpackage_t *pspanpackage)
                *lpz = lzi >> 16;
             }
             lpdest++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             llight += r_lstepx;
             lptex += a_ststepxwhole;
@@ -1335,7 +1335,7 @@ static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             llight += r_lstepx;
             lptex += a_ststepxwhole;
@@ -1448,7 +1448,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi += r_zistepx;
+            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
             lpz++;
             llight += r_lstepx;
             lptex += a_ststepxwhole;

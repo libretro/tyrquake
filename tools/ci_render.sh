@@ -666,14 +666,14 @@ hl_told() {         # <command> <what of it> <arguments...>
     told="$1"; what="$2"; shift 2
     hl_run "${CORE}" open.iso told0 "${SCENE}${W100}" --frames 131 --near 2 --dump 130 "$@" \
         && hl_run "${CORE}" open.iso told1 "${SCENE}${W100}${told}\n" --frames 131 --near 2 --dump 130 "$@" \
-        && if [ "${told}" = test_beam ]; then
+        && if [ "${told}" != test_say ]; then
             python3 tools/beam_check.py "${OUT}/play/told0_00130.ppm" "${OUT}/play/told1_00130.ppm" > "${OUT}/log" 2>&1
         else
             ! python3 tools/frames_near.py "${OUT}/play/told0_00130.ppm" "${OUT}/play/told1_00130.ppm" 0.2 > "${OUT}/log" 2>&1
         fi
     hl_ok $? "${what}"
 }
-for told in test_beam test_say; do
+for told in test_beam test_laser test_say; do
     hl_told ${told} "${told}, software" --opt tyrquake_renderer=software
     hl_told ${told} "${told}, vulkan rasteriser" ${VK}
     hl_told ${told} "${told}, vulkan compute" ${VK} --opt tyrquake_compute_rendering=enabled
@@ -737,6 +737,21 @@ print(open(sys.argv[1], 'rb').read().find(b'MZ'))" "${OUT}/play/disc.iso")
 hl_damaged "disc"          40 "${OUT}/play/disc.iso" disc.iso 'map hltest1\n' 32768 53248
 hl_damaged "setup program" 40 "${OUT}/play/disc.iso" disc.iso 'map hltest1\n' "${AT}" $((AT + 4000))
 hl_damaged "library"       60 "${OUT}/play/hl.dll" valve/dlls/hl.dll 'map hltest1\n'
+# A library that has not all of what a game is: the level's beginning, a
+# lift's way, the player's frame
+rm -rf "${OUT}/hole"
+mkdir -p "${OUT}/hole/valve/dlls"
+cp "${OUT}/play/installed/valve/pak0.pak" "${OUT}/play/installed/valve/liblist.gam" "${OUT}/hole/valve/"
+status=0
+for hole in 0 5 23; do
+    HOLE=${hole} sh tools/halflife_game.sh "${OUT}/hole/valve/dlls/hl.dll" > "${OUT}/log" 2>&1 \
+        && mkdir -p "${OUT}/hole/save${hole}/valve" \
+        && echo 'map hltest1' > "${OUT}/hole/save${hole}/valve/autoexec.cfg" \
+        && "${HL}" "${CORE}" "${OUT}/hole/valve/pak0.pak" --quiet --save "${OUT}/hole/save${hole}" \
+            --frames 60 > "${OUT}/log" 2>&1 || status=1
+done
+hl_ok ${status} "a library with a part missing is refused"
+rm -rf "${OUT}/hole"
 [ -f "${OUT}/play/t1.sav" ] \
     && hl_damaged "saved game" 40 "${OUT}/play/t1.sav" save/valve/t1.sav 'load t1\n'
 rm -rf "${OUT}/damaged"
@@ -1349,6 +1364,18 @@ midi_heard "${H2}" font "${OUT}/h2/font" pure
 h2_ok $? "its MIDI music, with a SoundFont"
 midi_heard caps/data1/pak0.pak caps "${OUT}/h2/none"
 h2_ok $? "from files with capitals in their names"
+# The mission pack is nothing without the game, and says so
+mkdir -p "${OUT}/h2/lone/portals"
+cp "${OUT}/h2/caps/data1/"* "${OUT}/h2/lone/portals/"
+mv "${OUT}/h2/lone/portals/pak0.pak" "${OUT}/h2/lone/portals/pak3.pak"
+python3 - "${OUT}/h2/lone/portals/pak3.pak" <<'EOF'
+import sys
+d = open(sys.argv[1], "rb").read()
+open(sys.argv[1], "wb").write(d.replace(b"gfx.wad\0", b"gfx.no_\0"))
+EOF
+h2_run lone/portals/pak3.pak lone "" --frames 5
+grep -q "needs Hexen II's disc" "${OUT}/log"
+h2_ok $? "the mission pack alone says what is missing"
 python3 tools/midi_test.py damaged "${OUT}/h2/data1/midi" 40
 cmds="${MUSIC}"
 i=0
@@ -1365,7 +1392,7 @@ while [ $status -eq 0 ] && [ $i -lt 40 ]; do
     i=$((i + 3))
 done
 h2_ok $status "damaged MIDI tunes and SoundFonts"
-rm -rf "${OUT}/h2/data1/midi" "${OUT}/h2/caps"
+rm -rf "${OUT}/h2/data1/midi" "${OUT}/h2/caps" "${OUT}/h2/lone"
 rm -rf "${OUT}/damaged"
 mkdir -p "${OUT}/damaged"
 python3 - "${OUT}" <<'EOF'

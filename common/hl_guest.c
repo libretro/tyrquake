@@ -594,6 +594,28 @@ What it calls
 #define E(n) HL_EdictAt(A(n))
 #define V(n) ((float *)HL_At(A(n), 12))
 #define P(n, size) HL_At(A(n), size)
+/* The same where nothing at all will not do */
+#define NE(n) HL_NeedEdict(A(n))
+#define NV(n) ((float *)HL_Need(A(n), 12))
+#define NP(n, size) HL_Need(A(n), size)
+
+static void *
+HL_Need(hl_ref_t r, size_t size)
+{
+    return HL_At(r ? r : 1, size);	/* (1 is no address: it stops there) */
+}
+
+static hl_edict_t *
+HL_NeedEdict(hl_ref_t r)
+{
+    hl_edict_t *e = HL_EdictAt(r);
+
+    if (!e) {
+	HL_At(1, 1);
+	e = hl_edicts;
+    }
+    return e;
+}
 
 static INLINE float G_Float(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
 static INLINE uint32_t HL_Bits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
@@ -642,60 +664,60 @@ HL_EngineCall(uint32_t n)
     switch (n) {
     case 0: EAX = (uint32_t)hl_engine.precache_model(S(0)); break;
     case 1: EAX = (uint32_t)hl_engine.precache_sound(S(0)); break;
-    case 2: hl_engine.set_model(E(0), S(1)); break;
+    case 2: hl_engine.set_model(NE(0), S(1)); break;
     case 3: EAX = (uint32_t)hl_engine.model_index(S(0)); break;
     case 4: EAX = (uint32_t)hl_engine.model_frames(I(0)); break;
-    case 5: hl_engine.set_size(E(0), V(1), V(2)); break;
+    case 5: hl_engine.set_size(NE(0), NV(1), NV(2)); break;
     case 6: hl_engine.change_level(S(0), S(1)); break;
     case 7: hl_engine.get_spawn_parms(E(0)); break;
     case 8: hl_engine.save_spawn_parms(E(0)); break;
-    case 9: X86_ReturnFloat((float)hl_engine.vec_to_yaw(V(0))); break;
-    case 10: hl_engine.vec_to_angles(V(0), V(1)); break;
-    case 11: hl_engine.move_to_origin(E(0), V(1), F(2), I(3)); break;
-    case 12: hl_engine.change_yaw(E(0)); break;
-    case 13: hl_engine.change_pitch(E(0)); break;
+    case 9: X86_ReturnFloat((float)hl_engine.vec_to_yaw(NV(0))); break;
+    case 10: hl_engine.vec_to_angles(NV(0), NV(1)); break;
+    case 11: hl_engine.move_to_origin(NE(0), NV(1), F(2), I(3)); break;
+    case 12: hl_engine.change_yaw(NE(0)); break;
+    case 13: hl_engine.change_pitch(NE(0)); break;
     case 14: EAX = HL_Ref(hl_engine.find_by_string(E(0), S(1), S(2))); break;
-    case 15: EAX = (uint32_t)hl_engine.entity_illum(E(0)); break;
-    case 16: EAX = HL_Ref(hl_engine.find_in_sphere(E(0), V(1), F(2))); break;
-    case 17: EAX = HL_Ref(hl_engine.find_client_in_pvs(E(0))); break;
-    case 18: EAX = HL_Ref(hl_engine.entities_in_pvs(E(0))); break;
-    case 19: hl_engine.make_vectors(V(0)); break;
-    case 20: hl_engine.angle_vectors(V(0), V(1), V(2), V(3)); break;
+    case 15: EAX = (uint32_t)hl_engine.entity_illum(NE(0)); break;
+    case 16: EAX = HL_Ref(hl_engine.find_in_sphere(E(0), NV(1), F(2))); break;
+    case 17: EAX = HL_Ref(hl_engine.find_client_in_pvs(NE(0))); break;
+    case 18: EAX = HL_Ref(hl_engine.entities_in_pvs(NE(0))); break;
+    case 19: hl_engine.make_vectors(NV(0)); break;
+    case 20: hl_engine.angle_vectors(NV(0), V(1), V(2), V(3)); break;
     case 21: EAX = HL_Ref(hl_engine.create_entity()); break;
-    case 22: hl_engine.remove_entity(E(0)); break;
+    case 22: hl_engine.remove_entity(NE(0)); break;
     case 23: EAX = HL_Ref(hl_engine.create_named_entity(I(0))); break;
-    case 24: hl_engine.make_static(E(0)); break;
-    case 25: EAX = (uint32_t)hl_engine.is_on_floor(E(0)); break;
-    case 26: EAX = (uint32_t)hl_engine.drop_to_floor(E(0)); break;
-    case 27: EAX = (uint32_t)hl_engine.walk_move(E(0), F(1), F(2),
+    case 24: hl_engine.make_static(NE(0)); break;
+    case 25: EAX = (uint32_t)hl_engine.is_on_floor(NE(0)); break;
+    case 26: EAX = (uint32_t)hl_engine.drop_to_floor(NE(0)); break;
+    case 27: EAX = (uint32_t)hl_engine.walk_move(NE(0), F(1), F(2),
 	I(3)); break;
-    case 28: hl_engine.set_origin(E(0), V(1)); break;
+    case 28: hl_engine.set_origin(NE(0), NV(1)); break;
     case 29: hl_engine.emit_sound(E(0), I(1), S(2), F(3), F(4), I(5),
 	I(6)); break;
     case 30: hl_engine.emit_ambient(E(0), V(1), S(2), F(3), F(4), I(5),
 	I(6)); break;
-    case 31: hl_engine.trace_line(V(0), V(1), I(2), E(3), (hl_trace_t *)P(4,
+    case 31: hl_engine.trace_line(NV(0), NV(1), I(2), E(3), (hl_trace_t *)NP(4,
 	sizeof(hl_trace_t))); break;
-    case 32: hl_engine.trace_toss(E(0), E(1), (hl_trace_t *)P(2,
+    case 32: hl_engine.trace_toss(NE(0), E(1), (hl_trace_t *)NP(2,
 	sizeof(hl_trace_t))); break;
-    case 33: EAX = (uint32_t)hl_engine.trace_monster_hull(E(0), V(1), V(2),
+    case 33: EAX = (uint32_t)hl_engine.trace_monster_hull(NE(0), NV(1), NV(2),
 	I(3), E(4), (hl_trace_t *)P(5, sizeof(hl_trace_t))); break;
-    case 34: hl_engine.trace_hull(V(0), V(1), I(2), I(3), E(4),
-	(hl_trace_t *)P(5, sizeof(hl_trace_t))); break;
-    case 35: hl_engine.trace_model(V(0), V(1), I(2), E(3), (hl_trace_t *)P(4,
+    case 34: hl_engine.trace_hull(NV(0), NV(1), I(2), I(3), E(4),
+	(hl_trace_t *)NP(5, sizeof(hl_trace_t))); break;
+    case 35: hl_engine.trace_model(NV(0), NV(1), I(2), NE(3), (hl_trace_t *)NP(4,
 	sizeof(hl_trace_t))); break;
-    case 36: EAX = HL_RefString(hl_engine.trace_texture(E(0), V(1),
-	V(2))); break;
-    case 37: hl_engine.trace_sphere(V(0), V(1), I(2), F(3), E(4),
-	(hl_trace_t *)P(5, sizeof(hl_trace_t))); break;
-    case 38: hl_engine.aim_vector(E(0), F(1), V(2)); break;
+    case 36: EAX = HL_RefString(hl_engine.trace_texture(E(0), NV(1),
+	NV(2))); break;
+    case 37: hl_engine.trace_sphere(NV(0), NV(1), I(2), F(3), E(4),
+	(hl_trace_t *)NP(5, sizeof(hl_trace_t))); break;
+    case 38: hl_engine.aim_vector(E(0), F(1), NV(2)); break;
     case 39: hl_engine.server_command(S(0)); break;
     case 40: hl_engine.server_execute(); break;
     case 41: hl_engine.client_command(E(0), "%s", HL_Format(1)); break;
-    case 42: hl_engine.particle_effect(V(0), V(1), F(2), F(3)); break;
+    case 42: hl_engine.particle_effect(NV(0), NV(1), F(2), F(3)); break;
     case 43: hl_engine.light_style(I(0), S(1)); break;
     case 44: EAX = (uint32_t)hl_engine.decal_index(S(0)); break;
-    case 45: EAX = (uint32_t)hl_engine.point_contents(V(0)); break;
+    case 45: EAX = (uint32_t)hl_engine.point_contents(NV(0)); break;
     case 46: hl_engine.message_begin(I(0), I(1), V(2), E(3)); break;
     case 47: hl_engine.message_end(); break;
     case 48: hl_engine.write_byte(I(0)); break;
@@ -714,9 +736,9 @@ HL_EngineCall(uint32_t n)
     case 60: hl_engine.cvar_set_string(S(0), S(1)); break;
     case 61: hl_engine.alert_message(I(0), "%s", HL_Format(1)); break;
     case 62: hl_engine.engine_fprintf(A(0), "%s", HL_Format(1)); break;
-    case 63: EAX = HL_Ref(hl_engine.alloc_private(E(0), I(1))); break;
+    case 63: EAX = HL_Ref(hl_engine.alloc_private(NE(0), I(1))); break;
     case 64: EAX = HL_Ref(hl_engine.private_data(E(0))); break;
-    case 65: hl_engine.free_private(E(0)); break;
+    case 65: hl_engine.free_private(NE(0)); break;
     case 66: EAX = HL_RefString(hl_engine.string_from_index(I(0))); break;
     case 67: EAX = (uint32_t)hl_engine.alloc_string(S(0)); break;
     case 68: EAX = HL_Ref(hl_engine.vars_of_ent(E(0))); break;
@@ -728,7 +750,7 @@ HL_EngineCall(uint32_t n)
     case 74: EAX = HL_Ref(hl_engine.model_ptr(E(0))); break;
     case 75: EAX = (uint32_t)hl_engine.reg_user_msg(S(0), I(1)); break;
     case 76: hl_engine.animation_automove(E(0), F(1)); break;
-    case 77: hl_engine.bone_position(E(0), I(1), V(2), V(3)); break;
+    case 77: hl_engine.bone_position(NE(0), I(1), V(2), V(3)); break;
     case 78: EAX = (uint32_t)hl_engine.function_from_name(S(0)); break;
     case 79: EAX = HL_RefString(hl_engine.name_for_function(A(0))); break;
     case 80: hl_engine.client_printf(E(0), I(1), S(2)); break;
@@ -736,7 +758,7 @@ HL_EngineCall(uint32_t n)
     case 82: EAX = HL_RefString(hl_engine.cmd_args()); break;
     case 83: EAX = HL_RefString(hl_engine.cmd_argv(I(0))); break;
     case 84: EAX = (uint32_t)hl_engine.cmd_argc(); break;
-    case 85: hl_engine.attachment(E(0), I(1), V(2), V(3)); break;
+    case 85: hl_engine.attachment(NE(0), I(1), V(2), V(3)); break;
     case 86: hl_engine.crc_init((unsigned *)P(0, sizeof(unsigned))); break;
     case 87: hl_engine.crc_buffer((unsigned *)P(0, sizeof(unsigned)),
 	(void *)P(1, 4), I(2)); break;
@@ -759,7 +781,7 @@ HL_EngineCall(uint32_t n)
 	sizeof(hl_cvar_t))); break;
     case 101: hl_engine.fade_client_volume(E(0), I(1), I(2), I(3),
 	I(4)); break;
-    case 102: hl_engine.client_maxspeed(E(0), F(1)); break;
+    case 102: hl_engine.client_maxspeed(NE(0), F(1)); break;
     case 103: EAX = HL_Ref(hl_engine.create_fake_client(S(0))); break;
     case 104: hl_engine.run_player_move(E(0), V(1), F(2), F(3), F(4),
 	(unsigned short)A(5), (byte)A(6), (byte)A(7)); break;
@@ -786,7 +808,7 @@ HL_EngineCall(uint32_t n)
 	V(4), V(5), F(6), F(7), I(8), I(9), I(10), I(11)); break;
     case 124: EAX = HL_Ref(hl_engine.set_fat_pvs(V(0))); break;
     case 125: EAX = HL_Ref(hl_engine.set_fat_pas(V(0))); break;
-    case 126: EAX = (uint32_t)hl_engine.check_visibility(E(0), (byte *)P(1,
+    case 126: EAX = (uint32_t)hl_engine.check_visibility(NE(0), (byte *)P(1,
 	4)); break;
     case 127: hl_engine.delta_set((void *)P(0, 4), S(1)); break;
     case 128: hl_engine.delta_unset((void *)P(0, 4), S(1)); break;
@@ -1519,6 +1541,8 @@ HL_GuestLayout(void)
 qboolean
 HL_MeetGuest(void)
 {
+    static const byte needed[] = { 0, 1, 2, 3, 4, 5, 6, 7, 8, 12, 13, 15, 17,
+				   18, 19, 21, 23, 24, 25, 27 };
     const hl_ref_t give = HL_Symbol("GiveFnptrsToDll");
     const hl_ref_t api = HL_Symbol("GetEntityAPI");
     const hl_ref_t api2 = HL_Symbol("GetEntityAPI2");
@@ -1556,6 +1580,10 @@ HL_MeetGuest(void)
     }
     if (!ok)
 	return false;
+    /* What is called without asking has to be there. */
+    for (i = 0; i < sizeof(needed); i++)
+	if (!game_at[needed[i]])
+	    return false;
     memset(new_at, 0, sizeof(new_at));
     if (getnew) {
 	const uint32_t t = HL_GuestAlloc(256);

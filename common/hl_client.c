@@ -1571,7 +1571,9 @@ HL_ShowBeam(const hl_edict_t *e)
     if (!beam)
 	return;
     beam->flags = EV2(e)->rendermode & 0xf0;
-    beam->frame = (int)EV2(e)->frame;
+    /* (Half-Life's last level starts one past its last picture) */
+    i = beam->sprite->numframes;
+    beam->frame = i > 0 ? abs((int)EV2(e)->frame) % i : 0;
     beam->width = EV2(e)->scale * 0.1f;
     beam->noise = EV2(e)->body * 0.01f;
     beam->scroll = EV2(e)->animtime * 0.1f;
