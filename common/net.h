@@ -258,6 +258,10 @@ extern hostcache_t hostcache[HOSTCACHESIZE];
 
 extern double net_time;
 extern sizebuf_t net_message;
+/* Room for one message while it is made or put aside: by the server in
+ * SV_SendClientDatagram, and by a client that has none in this core in
+ * CL_KeepaliveMessage.  So never by both. */
+extern byte net_scratch[NET_MAXMESSAGE];
 extern int net_activeconnections;
 
 const char *NET_AdrToString(const netadr_t *a);

@@ -115,6 +115,7 @@ static PollProcedure slistSendProcedure = { NULL, 0.0, Slist_Send };
 static PollProcedure slistPollProcedure = { NULL, 0.0, Slist_Poll };
 
 sizebuf_t net_message;
+byte net_scratch[NET_MAXMESSAGE];
 int net_activeconnections = 0;
 
 int messagesSent = 0;

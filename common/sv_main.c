@@ -921,11 +921,10 @@ SV_SendClientDatagram
 */
 static qboolean SV_SendClientDatagram(client_t *client)
 {
-   byte buf[MAX_DATAGRAM];
    sizebuf_t msg;
    int err;
 
-   msg.data = buf;
+   msg.data = net_scratch;
    msg.maxsize = qmin(MAX_DATAGRAM, client->netconnection->mtu);
    msg.cursize = 0;
 

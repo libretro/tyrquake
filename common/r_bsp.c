@@ -306,8 +306,9 @@ R_DrawSolidClippedSubmodelPolygons
 void R_DrawSolidClippedSubmodelPolygons(const entity_t *e, model_t *pmodel)
 {
    int i, j, lindex;
-   mvertex_t bverts[MAX_BMODEL_VERTS];
-   bedge_t bedges[MAX_BMODEL_EDGES], *pbedge;
+   static mvertex_t bverts[MAX_BMODEL_VERTS];
+   static bedge_t bedges[MAX_BMODEL_EDGES];
+   bedge_t *pbedge;
    medge_t *pedge;
 
    msurface_t *psurf = &pmodel->surfaces[pmodel->firstmodelsurface];

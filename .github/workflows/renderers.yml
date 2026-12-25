@@ -29,6 +29,14 @@ jobs:
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
+      # A console's stack may be 128 KB in all.
+      - name: No function takes more than 4 KiB of the stack
+        run: |
+          make -j"$(nproc)" CC="cc -Wframe-larger-than=4096" 2> frames.txt || { cat frames.txt; exit 1; }
+          ! grep 'common/.*frame size' frames.txt | grep -v '^libretro-common'
+          make clean
+          find . -name '*.o' -delete
+
       # As the consoles without sockets build it: the link cable must
       # still be there.
       - name: Build without sockets

@@ -292,7 +292,7 @@ byte palmap2[64][64][64];
  * in well under half of a plain search's time at startup. */
 static void Draw_Generate18BPPTable (void)
 {
-	int	pr[255], pg[255], pb[255];
+	static int	pr[255], pg[255], pb[255];
 	int	order[255];	/* palette indices by red, then index */
 	int	first[257];	/* first place in order[] with red >= v */
 	int	r, g, b, i, j;

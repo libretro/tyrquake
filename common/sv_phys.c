@@ -430,6 +430,12 @@ SV_PushEntity(edict_t *ent, vec3_t push)
 }
 
 
+/* What a pusher has moved so far, to be put back if something blocks it */
+static struct {
+   int num;
+   vec3_t from;
+} sv_moved[SV_EDICTS];
+
 /*
 ============
 SV_PushMove
@@ -445,8 +451,6 @@ SV_PushMove(edict_t *pusher, float movetime)
    vec3_t mins, maxs, move;
    vec3_t entorig, pushorig;
    int num_moved;
-   edict_t *moved_edict[MAX_EDICTS];
-   vec3_t moved_from[MAX_EDICTS];
 
    if (!pusher->v.velocity[0] && !pusher->v.velocity[1]
          && !pusher->v.velocity[2])
@@ -504,8 +508,8 @@ SV_PushMove(edict_t *pusher, float movetime)
          check->v.flags = (int)check->v.flags & ~FL_ONGROUND;
 
       VectorCopy(check->v.origin, entorig);
-      VectorCopy(check->v.origin, moved_from[num_moved]);
-      moved_edict[num_moved] = check;
+      VectorCopy(check->v.origin, sv_moved[num_moved].from);
+      sv_moved[num_moved].num = e;
       num_moved++;
 
       /* try moving the contacted entity */
@@ -549,8 +553,9 @@ SV_PushMove(edict_t *pusher, float movetime)
          /* move back any entities we already moved */
          for (i = 0; i < num_moved; i++)
          {
-            VectorCopy(moved_from[i], moved_edict[i]->v.origin);
-            SV_LinkEdict(moved_edict[i], false);
+            check = EDICT_NUM(sv_moved[i].num);
+            VectorCopy(sv_moved[i].from, check->v.origin);
+            SV_LinkEdict(check, false);
          }
          return;
       }

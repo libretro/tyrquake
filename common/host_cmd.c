@@ -667,7 +667,7 @@ void Host_Loadgame_f(void)
 {
    char name[MAX_OSPATH];
    RFILE *f;
-   char mapname[MAX_OSPATH];
+   static char mapname[MAX_OSPATH];
    float time, tfloat;
    /* str was previously a 32 KB stack buffer.  Combined with
     * other locals this made the function consume ~33 KB of

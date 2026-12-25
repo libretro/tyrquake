@@ -249,9 +249,8 @@ CL_KeepaliveMessage(void)
      * chars approaches the 32 KiB net_message capacity).  A
      * malformed-but-protocol-valid serverinfo whose cursize falls
      * in the (8192, NET_MAXMESSAGE] range turns the memcpy below
-     * into a stack overflow from a network source, smashing the
-     * saved frame pointer and return address. */
-    byte olddata[NET_MAXMESSAGE];
+     * into an overflow from a network source. */
+    byte *const olddata = net_scratch;
 
     if (sv.active)
 	return;			/* no need if server is local */
@@ -264,12 +263,12 @@ CL_KeepaliveMessage(void)
      * (= NET_MAXMESSAGE), so the bound below is in principle
      * redundant -- but a corrupted sizebuf upstream (a future
      * change to the SZ_* invariants, or a stomp on net_message
-     * by an unrelated bug) would otherwise corrupt the stack
+     * by an unrelated bug) would otherwise corrupt memory
      * silently rather than crash here. */
     if (net_message.cursize < 0
-        || net_message.cursize > (int)sizeof(olddata))
+        || net_message.cursize > NET_MAXMESSAGE)
        Host_Error("%s: net_message.cursize %d out of range [0, %d]",
-                  __func__, net_message.cursize, (int)sizeof(olddata));
+                  __func__, net_message.cursize, NET_MAXMESSAGE);
     memcpy(olddata, net_message.data, net_message.cursize);
 
     do {

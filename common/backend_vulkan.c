@@ -2422,6 +2422,9 @@ backend_vk_destroy_zwiden(void)
         vk_zwiden_set[i] = VK_NULL_HANDLE;
 }
 
+static qboolean backend_vk_create_3d(void);
+static qboolean backend_vk_create_liquids(void);
+
 /*
  * Create the per-context render target (image + memory + view),
  * the compute-pipeline objects (shader module + pipeline layout
@@ -2444,8 +2447,6 @@ backend_vk_create_resources(void)
     VkPipelineLayoutCreateInfo              pl_ci;
     VkPipelineShaderStageCreateInfo         cs_stage;
     VkComputePipelineCreateInfo             cp_ci;
-    VkCommandPoolCreateInfo                 pool_ci;
-    VkCommandBufferAllocateInfo             cmd_alloc;
     VkSamplerCreateInfo                     sampler_ci;
     VkBufferCreateInfo                      buf_ci;
     VkDescriptorSetLayoutBinding            dsl_bindings[3];
@@ -3555,6 +3556,17 @@ backend_vk_create_resources(void)
      * is fine (and required to avoid retracted memory
      * mapping invariants in some drivers).  vkFreeMemory
      * at teardown implicitly unmaps. */
+
+    return backend_vk_create_3d();
+}
+
+/* The other half of it: what the GPU's 3D view takes. */
+static qboolean
+backend_vk_create_3d(void)
+{
+    VkCommandPoolCreateInfo     pool_ci;
+    VkCommandBufferAllocateInfo cmd_alloc;
+    VkResult                    r;
 
     /* ---------------------------------------------------------
      * Phase 5b-02: GPU compute particle rasterizer resources.
@@ -5392,6 +5404,15 @@ backend_vk_create_resources(void)
         if (vk_sky_cache_populated)
             vk_sky_upload_pending = true;
     }
+
+    return backend_vk_create_liquids();
+}
+
+/* And of that the sky's and the liquids', which end it. */
+static qboolean
+backend_vk_create_liquids(void)
+{
+    VkResult r;
 
     /* Phase 5b-07a step 2 + 3: sky compute pipeline.
      *

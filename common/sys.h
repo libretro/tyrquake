@@ -30,7 +30,8 @@ void Sys_MakeCodeWriteable(unsigned long startaddr, unsigned long length);
 
 /* system IO */
 
-#define MAX_PRINTMSG 4096
+/* (a function that has one is to stay within 4 KiB of stack) */
+#define MAX_PRINTMSG 3840
 
 void Sys_Printf(const char *fmt, ...);
 void Sys_Error(const char *error, ...);

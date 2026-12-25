@@ -719,7 +719,7 @@ static void M_ScanSaves(void)
       size_t cmt_len;
       char slot[24]; /* "s" + INT_MAX (10) + ".sav" + NUL = 16, round up */
       char name[MAX_OSPATH];
-      char comment[MAX_OSPATH];
+      static char comment[MAX_OSPATH];
       RFILE *f;
 
       strlcpy(m_filenames[i], "--- UNUSED SLOT ---", sizeof(m_filenames[i]));

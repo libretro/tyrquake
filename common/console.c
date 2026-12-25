@@ -175,7 +175,7 @@ static void Con_Resize(console_t * c)
 {
    int width;
    int scale = SCR_GetUIScale();
-   char tbuf[CON_TEXTSIZE];
+   static char tbuf[CON_TEXTSIZE];
 
    /* The console grid is in scaled-character cells: each cell is 8*scale
     * physical pixels wide. We subtract 2 cells of side margin, matching
