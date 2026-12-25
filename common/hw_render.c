@@ -71,7 +71,8 @@ const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT] = {
     { HW_FS_LIGHT, 1,   1,    0,    1,   0 },   /* LIGHT */
     { HW_FS_FLAT,  1,   1,    0,    0,   HW_IN_PARTICLES },  /* PARTICLE */
     { HW_FS_PHONG, 1,   1,    0,    1,   HW_IN_POSES },   /* MODEL_PHONG */
-    { HW_FS_FLAT,  0,   0,    0,    0,   0 }    /* PICTURE */
+    { HW_FS_FLAT,  0,   0,    0,    0,   0 },   /* PICTURE */
+    { HW_FS_FLAT,  1,   0,    1,    1,   0 }    /* OVER */
 };
 
 hw_view_t hw_view;
@@ -2003,8 +2004,9 @@ static void hw_draw_glass(const entity_t *e)
     org[1] = -DotProduct(rel, right);
     org[2] = DotProduct(rel, up);
     memset(color, 255, sizeof(color));
-    if (R_OwnLit(e))        /* (the solid pipe doubles it) */
-        color[0] = color[1] = color[2] = (byte)(e->abslight >> (look ? 0 : 1));
+    if (R_OwnLit(e))        /* (twice the texture at most: the solid pipe doubles it) */
+        color[0] = color[1] = color[2] = !look ? (byte)(e->abslight >> 1)
+            : e->abslight > 127 ? 255 : (byte)(e->abslight * 2);
     if (look)
         color[3] = (byte)look->alpha;
     for (i = 0; i < m->nummodelsurfaces; i++)
@@ -2953,7 +2955,7 @@ void hw_render_alias(const hw_alias_t *a)
     if (posed)
         hw_add_posed(a->phong ? HW_PIPE_MODEL_PHONG : HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
     else
-        hw_add_draw(a->mode > ALIAS_HOLEY ? HW_PIPE_SHADOW : HW_PIPE_ALIAS,
+        hw_add_draw(a->mode > ALIAS_HOLEY ? HW_PIPE_OVER : HW_PIPE_ALIAS,
                     HW_VB_STREAM, r->tex, hw_tex_white, ci, first, n, HW_DRAW_SCISSOR);
     hw_draw_motion = HW_NO_MOTION;
 }
@@ -3048,7 +3050,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
         idx[i] = base + (unsigned)mesh->indices[i];
     hw_num_verts   += (unsigned)mesh->numverts;
     hw_num_indices += (unsigned)mesh->numindices;
-    hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex,
+    hw_add_draw(over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex,
                 hw_tex_white, hw_consts_world, first,
                 (unsigned)mesh->numindices, HW_DRAW_SCISSOR);
 }

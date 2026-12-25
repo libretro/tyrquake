@@ -2,7 +2,7 @@
 """hexen2_game.py <id1/pak0.pak> <out dir>: a very small game for the tests
 of what plays Hexen II, out of the test data, which is for Quake.
 
-  <out>/data1/pak0.pak   one of its levels twice, as Hexen II has them, some
+  <out>/data1/pak0.pak   one of its levels three times, as Hexen II has them, some
                          of its models, pictures and tables that are made
                          here, and a game program that is put together here
   <out>/disc.iso         the same on a disc
@@ -13,7 +13,9 @@ of what plays Hexen II, out of the test data, which is for Quake.
 The program (its variables are placed as common/h2_local.h says that those
 of the game's version 1.11 are) has things that turn and come and go, walls
 that light comes through, shots, sparks and smoke, and a way from one level
-to the other and back.
+to the other and back.  A third level has only what is left to the level for
+good: a glass before the player, and a box around him that is seen from the
+outside alone.
 """
 import math
 import os
@@ -212,7 +214,8 @@ def program():
     def world():
         for name in ("paladin", "crusader", "necro", "assassin", "succubus"):
             p.call(20, c("models/%s.mdl" % name))
-        for name in ("models/test.mdl", "models/holes.mdl", "models/over.mdl", "models/gun.mdl"):
+        for name in ("models/test.mdl", "models/holes.mdl", "models/over.mdl", "models/gun.mdl",
+                     "models/shell.mdl"):
             p.call(20, c(name))
         p.call(19, c("test.wav"))
         for i in range(12):
@@ -248,6 +251,17 @@ def program():
     p.function("test_wall", wall(0.0))
     p.function("test_lit", wall(7.0))
     p.function("test_glass", wall(128.0))
+
+    def still(flags):
+        def make():
+            p.call(3, me, p.get(me, "model"))
+            p.call(2, me, p.get(me, "origin"))
+            p.set(me, "drawflags", ("is", flags))
+            p.set(me, "abslight", ("is", 0.6))
+            p.call(69, me)  # makestatic
+        return make
+    p.function("test_portal", still(135.0))
+    p.function("test_shell", still(128.0))
 
     for name in ("main", "StartFrame", "PlayerPostThink", "ClientDisconnect", "ClassChangeWeapon"):
         p.function(name, None)
@@ -322,7 +336,21 @@ def write_pack(files):
     return b"PACK" + struct.pack("<2i", 12 + len(body), len(names)) + body + names
 
 
-def level(bsp, second):
+def box(size):
+    """A model: a box about what is 50 above its place"""
+    skin = bytes(64 + (x ^ y) % 16 for y in range(16) for x in range(16))
+    head = struct.pack("<2i10f8if", 0x4f504449, 6, *[size / 255.0] * 3, *[-size / 2.0] * 2, 50 - size / 2.0,
+                       size, 0, 0, 50, 1, 16, 16, 8, 12, 1, 0, 0, size)
+    corners = b"".join(struct.pack("<4B", 255 * (i & 1), 255 * (i >> 1 & 1), 255 * (i >> 2), 0)
+                       for i in range(8))
+    sides = ((0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3))
+    return (head + struct.pack("<i", 0) + skin
+            + b"".join(struct.pack("<3i", 0, (i & 1) * 15, (i >> 1 & 1) * 15) for i in range(8))
+            + b"".join(struct.pack("<4i", 1, *t) for a, b, c, d in sides for t in ((a, b, c), (a, c, d)))
+            + struct.pack("<i", 0) + bytes(4) + bytes([255] * 3 + [0]) + b"box".ljust(16, b"\0") + corners)
+
+
+def level(bsp, kind):
     """Eight hulls a model, and other things in it"""
     lumps = [bytearray(bsp[a:a + n]) for a, n in struct.iter_unpack("<2i", bsp[4:124])]
     models = b""
@@ -339,12 +367,19 @@ def level(bsp, second):
     fx, fy = math.cos(math.radians(angle)), math.sin(math.radians(angle))
     out = '{\n"classname" "worldspawn"\n"wad" ""\n"CD" "3"\n"MIDI" "tune"\n}\n'
     out += '{\n"classname" "info_player_start"\n"origin" "%d %d %d"\n"angle" "%d"\n}\n' % (x, y, z, angle)
+    if kind == 3:
+        size = lambda m: sorted(m[i + 3] - m[i] for i in range(3))
+        m = min((struct.unpack("<6f", models[i:i + 24]) + (i // 80,) for i in range(80, len(models), 80)),
+                key=lambda m: abs(size(m)[1] - 64) + abs(size(m)[2] - 64))
+        at = [v - (m[i] + m[i + 3]) / 2 for i, v in enumerate((x + fx * 90, y + fy * 90, z + 50))]
+        out += '{\n"classname" "test_portal"\n"model" "*%d"\n"origin" "%d %d %d"\n}\n' % (m[6], *at)
+        out += '{\n"classname" "test_shell"\n"model" "models/shell.mdl"\n"origin" "%d %d %d"\n}\n' % (x, y, z)
     kinds = ["test_plain", "test_large", "test_over", "test_holes"]
-    for i, kind in enumerate(kinds[::-1] if second else kinds):
+    for i, name in enumerate({1: kinds, 2: kinds[::-1], 3: []}[kind]):
         side = (i - 1.5) * 36
         out += '{\n"classname" "%s"\n"origin" "%d %d %d"\n}\n' % (
-            kind, x + fx * 110 - fy * side, y + fy * 110 + fx * side, z)
-    for i, t in enumerate(re.findall(r'"model" "(\*\d+)"', text)):
+            name, x + fx * 110 - fy * side, y + fy * 110 + fx * side, z)
+    for i, t in enumerate(re.findall(r'"model" "(\*\d+)"', text) if kind < 3 else []):
         out += '{\n"classname" "%s"\n"model" "%s"\n}\n' % (("test_wall", "test_lit", "test_glass")[i % 3], t)
     lumps[0] = out.encode("latin1") + b"\0"
     head, body = b"", b""
@@ -437,8 +472,9 @@ def main():
     small = have.get("progs/armor.mdl") or have[models[len(models) // 2]]
     gun = next(have[n] for n in models if re.search(r"progs/v_.*\.mdl", n))
     pal = have["gfx/palette.lmp"]
-    files = {"progs.dat": program(), "maps/test1.bsp": level(have["maps/e1m1.bsp"], False),
-             "maps/test2.bsp": level(have["maps/e1m1.bsp"], True), "gfx.wad": have["gfx.wad"],
+    files = {"progs.dat": program(), "maps/test1.bsp": level(have["maps/e1m1.bsp"], 1),
+             "maps/test2.bsp": level(have["maps/e1m1.bsp"], 2), "gfx.wad": have["gfx.wad"],
+             "maps/test3.bsp": level(have["maps/e1m1.bsp"], 3), "models/shell.mdl": box(80.0),
              "gfx/palette.lmp": pal, "gfx/colormap.lmp": have["gfx/colormap.lmp"][:16384] + b"\1",
              "models/test.mdl": with_flags(small, 0), "models/holes.mdl": with_flags(small, 1 << 14),
              "models/over.mdl": with_flags(small, 1 << 12), "models/gun.mdl": gun}

@@ -127,6 +127,7 @@ float R_TintColor(int row, float *rgb);
 
 extern cvar_t r_lerpmodels;
 extern cvar_t r_lerpmove;
+#define LERP_LONGEST 0.1f	/* seconds from one place to the next */
 
 /* !!! if this is changed, it must be changed in asm_draw.h too !!! */
 typedef struct {

@@ -780,15 +780,16 @@ CL_ParseUpdate(unsigned int bits)
        * just-elapsed interval becomes the new 'previous duration',
        * and the elapsed counter resets. Bootstrap (no prior
        * interval) collapses naturally -- previousorigintime stays
-       * at its init value of 0 and the consumer skips the lerp. */
+       * at its init value of 0 and the consumer skips the lerp. One
+       * that stood still did not take all that time for its step. */
       VectorCopy(ent->currentorigin, ent->previousorigin);
-      ent->previousorigintime = ent->currentorigintime;
+      ent->previousorigintime = qmin(ent->currentorigintime, LERP_LONGEST);
       VectorCopy(ent->msg_origins[0], ent->currentorigin);
       ent->currentorigintime = 0;
    }
    if (!VectorCompare(ent->msg_angles[0], ent->currentangles)) {
       VectorCopy(ent->currentangles, ent->previousangles);
-      ent->previousanglestime = ent->currentanglestime;
+      ent->previousanglestime = qmin(ent->currentanglestime, LERP_LONGEST);
       VectorCopy(ent->msg_angles[0], ent->currentangles);
       ent->currentanglestime = 0;
    }

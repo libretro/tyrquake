@@ -1038,6 +1038,34 @@ h2_near "vulkan rasteriser" 8 ${VK}
 h2_near "vulkan compute"    1 ${VK} --opt tyrquake_compute_rendering=enabled
 h2_near "opengl"            8 --glcore --opt tyrquake_renderer=opengl
 h2_near "opengl, fixed"     8 --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+# What the program leaves to the level is seen through as it says there, and
+# one that goes round the eyes shows its outside alone
+H2STILL="scr_conspeed 9999\nr_drawviewmodel 0\nmap test3\n"
+h2_run "${H2}" none "${H2STILL}r_drawentities 0\n" --frames 41 --near 2 --dump 40
+h2_still() {        # <expected> <arguments...>
+    how="$1"; shift
+    h2_run "${H2}" still "${H2STILL}" --frames 41 --near 2 --dump 40 --expect "${how%%,*}" "$@" \
+        && python3 - "${OUT}/h2/none_00040.ppm" "${OUT}/h2/still_00040.ppm" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+a, b = (open(p, "rb").read().split(b"\n", 3)[3] for p in sys.argv[1:])
+at = [120 * 320 * 3 // 2 + 160 * 3 + dy * 960 + dx * 3 for dy in range(-20, 21) for dx in range(-20, 21)]
+def fit(at):
+    p, q = [a[i + 1] for i in at], [b[i + 1] for i in at]
+    mp, mq = sum(p) / len(p), sum(q) / len(q)
+    return (sum((x - mp) * (y - mq) for x, y in zip(p, q)) / max(sum((x - mp) ** 2 for x in p), 1), mp, mq)
+through, before, now = fit(at)
+edge = [y * 960 + x * 3 for y in range(20, 150, 3) for x in (4, 8, 12, 308, 312, 316)]
+beside = sum(abs(a[i + 1] - b[i + 1]) for i in edge) / len(edge)
+print("%.2f of what is behind it is seen, %.1f to %.1f; %.1f beside it" % (through, before, now, beside))
+sys.exit(not (0.5 < through < 0.8 and now > before + 5 and beside < 8))
+EOF
+    h2_ok $? "what is left to the level, ${how}"
+}
+h2_still software
+h2_still "vulkan rasteriser" ${VK}
+h2_still "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
+h2_still "opengl"            --glcore --opt tyrquake_renderer=opengl
+h2_still "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 H2TRIP="map test1\n${W10}invright\ninvright\ninvuse\n${W10}save a\n${W10}changelevel2 test2 there\n${W10}${W10}save b\n${W10}changelevel2 test1 here\n${W10}${W10}save c\n${W10}load b\n${W10}${W10}save d\n"
 { h2_run "${H2}" trip "${H2TRIP}" --frames 220 \
   && python3 - "${OUT}/save/data1" <<'EOF'

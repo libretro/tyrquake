@@ -903,7 +903,8 @@ static void gl_set_pipe(int pipe)
         /* Unit 1 is the lightmap, on lit world surfaces only. */
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
-                     || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D);
+                     || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D
+                     || pipe == HW_PIPE_OVER);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -943,7 +944,7 @@ static void gl_set_pipe(int pipe)
                        (vcolor || p->blend) ? GL_MODULATE : GL_REPLACE);
         }
         gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW
-                     ? 0.004f : 0.25f);
+                     || pipe == HW_PIPE_OVER ? 0.004f : 0.25f);
     }
 }
 

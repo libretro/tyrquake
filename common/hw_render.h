@@ -74,6 +74,7 @@ enum {
     HW_PIPE_PARTICLE,    /* as SPRITE, instanced */
     HW_PIPE_MODEL_PHONG, /* phong fs, as MODEL: lit at every pixel */
     HW_PIPE_PICTURE,     /* flat fs, no depth: over all that is there */
+    HW_PIPE_OVER,        /* as SHADOW, back faces culled: a model */
     HW_PIPE_COUNT
 };
 

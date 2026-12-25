@@ -253,6 +253,8 @@ H2_ParseSound(void)
 		     volume / 255.0f, attenuation);
 }
 
+static void H2_Over(entity_t *ent);
+
 static void
 H2_ParseStatic(void)
 {
@@ -277,6 +279,7 @@ H2_ParseStatic(void)
     }
     if (ent == &spare || !ent->model)
 	return;
+    H2_Over(ent);
     cl.num_statics++;
     R_AddEfrags(ent);
 }
@@ -573,9 +576,40 @@ H2_Pose(entity_t *ent, int frame, qboolean fresh)
     ent->frame = frame;
 }
 
+/* A monster walks in steps, some ten or twenty a second: from where it was
+ * to where it is, for r_lerpmove.  All else moves each frame. */
+static void
+H2_Step(entity_t *ent, const h2_edict_t *e, qboolean fresh)
+{
+    vec3_t way;
+
+    ent->currentorigintime += (float)host_frametime;
+    ent->currentanglestime += (float)host_frametime;
+    VectorSubtract(e->v.origin, ent->currentorigin, way);
+    if (fresh || e->v.movetype != H2_MOVETYPE_STEP || DotProduct(way, way) > 64 * 64) {
+	VectorCopy(e->v.origin, ent->currentorigin);
+	VectorCopy(e->v.angles, ent->currentangles);
+	ent->previousorigintime = ent->currentorigintime = 0;
+	ent->previousanglestime = ent->currentanglestime = 0;
+	return;
+    }
+    if (!VectorCompare((float *)e->v.origin, ent->currentorigin)) {
+	VectorCopy(ent->currentorigin, ent->previousorigin);
+	VectorCopy(e->v.origin, ent->currentorigin);
+	ent->previousorigintime = qmin(ent->currentorigintime, LERP_LONGEST);
+	ent->currentorigintime = 0;
+    }
+    if (!VectorCompare((float *)e->v.angles, ent->currentangles)) {
+	VectorCopy(ent->currentangles, ent->previousangles);
+	VectorCopy(e->v.angles, ent->currentangles);
+	ent->previousanglestime = qmin(ent->currentanglestime, LERP_LONGEST);
+	ent->currentanglestime = 0;
+    }
+}
+
 /* What light comes through of brushes and sprites (models have it their own
  * way): a third is theirs.  A sprite may be of another size too. */
-void
+static void
 H2_Over(entity_t *ent)
 {
     static hl_look_t looks[256];
@@ -636,6 +670,7 @@ H2_ShowEntity(int num, const h2_edict_t *e, model_t *m)
     if (fresh)
 	ent->syncbase = m->synctype == ST_RAND ? (float)(Q_rand() & 0x7fff) / 0x7fff : 0;
     H2_Pose(ent, (int)e->v.frame, fresh);
+    H2_Step(ent, e, fresh);
 
     if (effects & H2_EF_DARKFIELD)
 	H2_R_DarkFieldParticles(ent);
