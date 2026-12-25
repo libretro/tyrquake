@@ -31,6 +31,10 @@ typedef struct hw_alias_s {
 
 void hw_render_alias(const hw_alias_t *a);
 /* four corners in order: x, y, z, s, t (in texels) */
+struct studiomesh_s;
+struct entity_s;
+/* a mesh of a Half-Life model, in the world */
+void hw_render_studio(const struct studiomesh_s *mesh, const struct entity_s *e);
 void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame);
 
 #endif /* HW_ENTITY_H */

@@ -18,6 +18,10 @@
 #include "draw.h"
 #include "host.h"
 #include "hw_entity.h"
+#include "hl_api.h"
+#include "hl_client.h"
+#include "hl_studio.h"
+#include "hl_server.h"
 #include "hw_kernel.h"
 #include "hw_render.h"
 #include "model.h"
@@ -929,6 +933,38 @@ static void hw_preload_pic(const qpic_t *pic)
 }
 
 static void hw_preload_poses(void);
+static hw_texref_t *hw_glow_texture(const byte *data, int w, int h);
+
+/* A frame of a sprite of Half-Life's can be drawn either way */
+static void hw_preload_frame(const mspriteframe_t *f)
+{
+    hw_sprite_texture(&f->rdata[0], f->width, f->height, 255);
+    if (cl.worldmodel && cl.worldmodel->halflife)
+        hw_glow_texture(&f->rdata[0], f->width, f->height);
+}
+
+/* The skins of a model of Half-Life's, and what a brush of its that shines
+ * is made of */
+static void hw_preload_halflife(const model_t *m, qboolean shines)
+{
+    const studio_t *st = m->type == mod_studio ? Studio_Data(m) : NULL;
+    int i;
+
+    if (st)
+        for (i = 0; i < st->texhdr->numtextures; i++)
+        {
+            const studiotex_t *tex = (const studiotex_t *)(const void *)
+                ((const byte *)st->texhdr + st->texhdr->textures) + i;
+            hw_sprite_texture(st->skins[i], tex->width, tex->height,
+                              (tex->flags & STUDIO_MASKED) ? 255 : -1);
+        }
+    if (m->type == mod_brush && shines)
+        for (i = 0; i < m->nummodelsurfaces; i++)
+        {
+            const texture_t *t = m->surfaces[m->firstmodelsurface + i].texinfo->texture;
+            hw_glow_texture((const byte *)t + t->offsets[0], t->width, t->height);
+        }
+}
 
 static void hw_preload(void)
 {
@@ -948,9 +984,15 @@ static void hw_preload(void)
                 hw_pic_make(pic);
         }
 
-    for (i = 1; i < MAX_MODELS && cl.model_precache[i]; i++)
+    for (i = 1; i < MAX_MODELS; i++)
     {
         model_t *m = cl.model_precache[i];
+        if (!m && !HL_Active())
+            break;
+        if (!m)
+            continue;
+        if (HL_Active())
+            hw_preload_halflife(m, HL_ModelShines(i));
         if (m->type == mod_alias)
         {
             aliashdr_t *hdr = (aliashdr_t *)Mod_Extradata(m);
@@ -983,15 +1025,13 @@ static void hw_preload(void)
                 if (spr->frames[j].type == SPR_SINGLE)
                 {
                     mspriteframe_t *f = spr->frames[j].frameptr;
-                    hw_sprite_texture(&f->rdata[0], f->width, f->height, 255);
+                    hw_preload_frame(f);
                 }
                 else
                 {
                     mspritegroup_t *g = (mspritegroup_t *)spr->frames[j].frameptr;
                     for (k = 0; k < g->numframes; k++)
-                        hw_sprite_texture(&g->frames[k]->rdata[0],
-                                          g->frames[k]->width,
-                                          g->frames[k]->height, 255);
+                        hw_preload_frame(g->frames[k]);
                 }
             }
         }
@@ -1561,6 +1601,12 @@ static void hw_flush_chains(unsigned consts)
     hw_num_light_sets = 0;
 }
 
+/* What is seen through goes over all else: kept till that is drawn */
+#define HW_MAX_GLASS 128
+static const entity_t *hw_glass[HW_MAX_GLASS];
+static int hw_num_glass;
+static void hw_draw_glass(const entity_t *e);
+
 static void hw_flush_blend(void)
 {
     int i;
@@ -1569,6 +1615,9 @@ static void hw_flush_blend(void)
                     hw_tex_white, hw_blend[i].consts, hw_blend[i].first,
                     hw_blend[i].count, HW_DRAW_SCISSOR);
     hw_num_blend = 0;
+    for (i = 0; i < hw_num_glass; i++)
+        hw_draw_glass(hw_glass[i]);
+    hw_num_glass = 0;
 }
 
 static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
@@ -1596,6 +1645,66 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
     hw_chain_add(hs, R_TextureAnimation(e, s->texinfo->texture), set);
 }
 
+static void hw_draw_glass(const entity_t *e)
+{
+    const model_t *m = e->model;
+    const hl_look_t *look = e->look;
+    vec3_t fwd, right, up, rel, org;
+    byte color[4];
+    int i, j, k;
+
+    AngleVectors(e->angles, fwd, right, up);
+    VectorSubtract(r_origin, e->origin, rel);
+    org[0] = DotProduct(rel, fwd);
+    org[1] = -DotProduct(rel, right);
+    org[2] = DotProduct(rel, up);
+    memset(color, 255, sizeof(color));
+    color[3] = (byte)look->alpha;
+    for (i = 0; i < m->nummodelsurfaces; i++)
+    {
+        const msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
+        const mtexinfo_t *ti = s->texinfo;
+        const texture_t *t = R_TextureAnimation(e, ti->texture);
+        const unsigned first = hw_num_indices, base = hw_num_verts;
+        const hw_texref_t *r;
+        float d = DotProduct(org, s->plane->normal) - s->plane->dist;
+        if (s->flags & SURF_PLANEBACK)
+            d = -d;
+        if (   d < 0 || (s->flags & SURF_DRAWSKY) || s->numedges < 3
+            || !hw_room((unsigned)s->numedges, (unsigned)(s->numedges - 2) * 3))
+            continue;
+        r = look->rendermode == HL_RENDER_ADD
+            ? hw_glow_texture((const byte *)t + t->offsets[0], t->width, t->height)
+            : hw_texref_find(t, NULL, false);
+        if (!r || r->tex < 0)
+            continue;
+        for (j = 0; j < s->numedges; j++)
+        {
+            const int n = m->surfedges[s->firstedge + j];
+            const float *p = n >= 0
+                ? m->vertexes[m->edges[n].v[0]].position
+                : m->vertexes[m->edges[-n].v[1]].position;
+            vec3_t pos;
+            for (k = 0; k < 3; k++)
+                pos[k] = e->origin[k] + fwd[k] * p[0] - right[k] * p[1] + up[k] * p[2];
+            hwk_vertex(&hw_frame.verts[base + (unsigned)j],
+                       hwk_set(pos[0], pos[1], pos[2]),
+                       (DotProduct(p, ti->vecs[0]) + ti->vecs[0][3]) / (float)t->width,
+                       (DotProduct(p, ti->vecs[1]) + ti->vecs[1][3]) / (float)t->height,
+                       color);
+        }
+        for (j = 2; j < s->numedges; j++)
+        {
+            hw_frame.indices[hw_num_indices++] = base;
+            hw_frame.indices[hw_num_indices++] = base + (unsigned)j - 1;
+            hw_frame.indices[hw_num_indices++] = base + (unsigned)j;
+        }
+        hw_num_verts += (unsigned)s->numedges;
+        hw_add_draw(HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
+                    hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
+    }
+}
+
 static void hw_draw_brush_entity(entity_t *e)
 {
     model_t    *m  = e->model;
@@ -1608,6 +1717,12 @@ static void hw_draw_brush_entity(entity_t *e)
 
     if (!hm || !hm->surfs)
         return;
+    if (R_IsGlass(e))
+    {
+        if (hw_num_glass < HW_MAX_GLASS)
+            hw_glass[hw_num_glass++] = e;
+        return;
+    }
 
     AngleVectors(e->angles, fwd, right, up);
     VectorSubtract(r_origin, e->origin, rel);
@@ -2436,17 +2551,109 @@ static void hw_quad_indices(unsigned base)
     hw_num_indices += 6;
 }
 
+/* Colours that are added: how much of one there is becomes its alpha */
+static hw_texref_t *hw_glow_texture(const byte *data, int w, int h)
+{
+    static const byte glow = 0;
+    hw_texref_t *r = hw_texref_find(data, &glow, true);
+    unsigned pal[256];
+    int i;
+    if (!r || (r->tex >= 0 && r->w == w && r->h == h))
+        return r;
+    for (i = 0; i < 256; i++)
+    {
+        const unsigned char *c = (const unsigned char *)&hw_rgba_pal[i];
+        unsigned char *o = (unsigned char *)&pal[i];
+        int most = c[0] > c[1] ? c[0] : c[1];
+        if (c[2] > most)
+            most = c[2];
+        if (!most)
+            most = 1;
+        o[0] = (unsigned char)(c[0] * 255 / most);
+        o[1] = (unsigned char)(c[1] * 255 / most);
+        o[2] = (unsigned char)(c[2] * 255 / most);
+        o[3] = (unsigned char)most;
+    }
+    if (r->tex >= 0)
+        hw_dev->tex_destroy(r->tex);
+    r->tex   = hw_tex_from_indexed(data, w, h, pal, 255, false);
+    r->w     = w;
+    r->h     = h;
+    r->level = 1;
+    return r;
+}
+
+void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
+{
+    const qboolean over  = e->look->rendermode != HL_RENDER_NORMAL
+                        && e->look->rendermode != HL_RENDER_ALPHA;
+    const qboolean mine  = e == &cl.viewent;
+    hw_texref_t *r;
+    unsigned first = hw_num_indices, base = hw_num_verts;
+    unsigned *idx;
+    int i;
+
+    if (hw_consts_world == ~0u
+        || !hw_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
+        return;
+    r = hw_sprite_texture(mesh->skin, mesh->width, mesh->height,
+                          (mesh->flags & STUDIO_MASKED) ? 255 : -1);
+    if (!r || r->tex < 0)
+        return;
+    for (i = 0; i < mesh->numverts; i++)
+    {
+        const studiovert_t *v = &mesh->verts[i];
+        vec3_t pos;
+        byte color[4];
+        int  l = (63 * 256 - v->light) / 128;
+
+        l = l < 0 ? 0 : l > 255 ? 255 : l;
+        if (over)
+            l = l * 2 > 255 ? 255 : l * 2;
+        color[0] = color[1] = color[2] = (byte)l;
+        color[3] = over ? (byte)e->look->alpha : 255;
+        VectorCopy(v->pos, pos);
+        if (mine)       /* (see hw_render_alias) */
+        {
+            pos[0] = r_origin[0] + (pos[0] - r_origin[0]) / 3.0f;
+            pos[1] = r_origin[1] + (pos[1] - r_origin[1]) / 3.0f;
+            pos[2] = r_origin[2] + (pos[2] - r_origin[2]) / 3.0f;
+        }
+        hwk_vertex(&hw_frame.verts[base + (unsigned)i],
+                   hwk_set(pos[0], pos[1], pos[2]),
+                   (v->s + 0.5f) / (float)mesh->width,
+                   (v->t + 0.5f) / (float)mesh->height, color);
+    }
+    idx = &hw_frame.indices[first];
+    for (i = 0; i < mesh->numindices; i++)
+        idx[i] = base + (unsigned)mesh->indices[i];
+    hw_num_verts   += (unsigned)mesh->numverts;
+    hw_num_indices += (unsigned)mesh->numindices;
+    hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex,
+                hw_tex_white, hw_consts_world, first,
+                (unsigned)mesh->numindices, HW_DRAW_SCISSOR);
+}
+
 void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
 {
-    static const byte white[4] = { 255, 255, 255, 255 };
+    const int over = r_spritelook.mode;
+    byte white[4];
     hw_texref_t *r;
     unsigned first = hw_num_indices;
     int i;
 
     if (hw_consts_world == ~0u || !hw_room(4, 6))
         return;
-    r = hw_sprite_texture((const byte *)&frame->rdata[0], frame->width,
-                          frame->height, 255);
+    memset(white, 255, sizeof(white));
+    if (over)
+    {
+        memcpy(white, r_spritelook.color, 3);
+        white[3] = (byte)r_spritelook.alpha;
+    }
+    r = over == SPRITE_ADD
+        ? hw_glow_texture((const byte *)&frame->rdata[0], frame->width, frame->height)
+        : hw_sprite_texture((const byte *)&frame->rdata[0], frame->width,
+                            frame->height, 255);
     if (!r || r->tex < 0)
         return;
     for (i = 0; i < 4; i++)
@@ -2456,8 +2663,8 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
                    corner[i][4] / (float)frame->height, white);
     hw_quad_indices(hw_num_verts);
     hw_num_verts += 4;
-    hw_add_draw(HW_PIPE_SPRITE, HW_VB_STREAM, r->tex, hw_tex_white,
-                hw_consts_world, first, 6, HW_DRAW_SCISSOR);
+    hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE, HW_VB_STREAM, r->tex,
+                hw_tex_white, hw_consts_world, first, 6, HW_DRAW_SCISSOR);
 }
 
 #ifndef HW_INSTANCES

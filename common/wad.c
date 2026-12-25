@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common.h"
 #include "quakedef.h"
 #include "sys.h"
+#include "standin.h"
 #include "wad.h"
 
 int wad_numlumps;
@@ -75,6 +76,9 @@ bool W_LoadWadFile(const char *filename)
    unsigned i;
    int infotableofs;
 
+   wad_numlumps = 0;
+   if (Standin_Active())
+      return true;
    wad_base = (byte*)COM_LoadHunkFile(filename);
    if (!wad_base) {
       Sys_Error("%s: couldn't load %s", __func__, filename);
@@ -202,7 +206,8 @@ lumpinfo_t * W_GetLumpinfo(const char *name)
          return lump_p;
    }
 
-   Sys_Error("%s: %s not found", __func__, name);
+   if (!Standin_Active())
+      Sys_Error("%s: %s not found", __func__, name);
    return NULL;
 }
 
@@ -218,7 +223,10 @@ void * W_GetLumpName(const char *name)
 {
     lumpinfo_t *lump = W_GetLumpinfo(name);
     if (!lump)
-       return wad_nolump.bytes;
+    {
+       void *made = Standin_Lump(name);
+       return made ? made : wad_nolump.bytes;
+    }
     return (void *)(wad_base + lump->filepos);
 }
 

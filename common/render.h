@@ -75,6 +75,8 @@ typedef struct entity_s {
 				/*  that splits bmodel, or NULL if */
 				/*  not split */
 
+    const struct hl_look_s *look;	/* Half-Life's, or NULL */
+
     /* Which of the client's moving entities this is a copy of, 0 for
      * none: the hardware renderers follow it from frame to frame. */
     int motion_id;
@@ -177,6 +179,8 @@ void R_BlobExplosion(vec3_t org);
 void R_ParticleExplosion(vec3_t org);
 void R_LavaSplash(vec3_t org);
 void R_TeleportSplash(vec3_t org);
+qboolean R_IsGlass(const entity_t *e);
+void R_AddSpeck(const vec3_t org, int color, float life);	/* one particle that stays */
 
 void R_EntityParticles(const entity_t *ent);
 void R_ParticleExplosion2(vec3_t org, int colorStart, int colorLength);

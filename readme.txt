@@ -30,20 +30,36 @@ Loading content
   directory): the game starts in that level.
 
 
-Half-Life levels
-----------------
-Levels of Half-Life and its mods (BSP version 30, Blue Shift's as well)
-load, with their textures from the level or from WAD3 archives and their
-colored lighting. Put Half-Life's "valve" directory beside Quake's "id1",
-and load valve/maps/name.bsp or valve/pak0.pak. Loose files need the
-registered version of Quake, as with any mod.
+Half-Life
+---------
+Half-Life and Blue Shift can be played, from their discs or installed:
 
-They are played with Quake's rules, weapons and monsters' code, not
-Half-Life's: doors, buttons, platforms, trains, teleporters, triggers and
-level changes work as far as the two games agree. Half-Life's monsters,
-weapons, scripts and sprites are not there; what would break, turn or be
-pushed is seen and passed through. Textures are shown in Quake's palette,
-and the sky is Half-Life's picture straight up on Quake's dome.
+- From a disc: load the disc's image (.iso). What its setup program has
+  packed is read out of it as it is needed; nothing is written but saved
+  games. Blue Shift's disc has all it needs. Opposing Force needs the
+  Half-Life disc's image, or the "valve" directory, beside its own.
+- Installed: load valve/pak0.pak, or bshift/pak0.pak with "valve" beside
+  it if there is one. Quake's files are not needed for either; with "id1"
+  beside them its palette and lettering are used.
+- A file in a directory of the game's name beside a disc's image (such as
+  valve/skill.cfg) goes before the disc's.
+
+The game's own library (dlls/hl.dll, for 32 bit Windows) runs in an
+interpreter, the same on every little-endian system. "New game" in the menu
+has the difficulties and the hazard course; saving and loading work from
+the menu, with F6 and F9 and at the game's own autosaves. The usual pad:
+fire R2, second fire L2, jump B, use A, reload X, flashlight Y, duck L,
+weapons R and Select.
+
+Known limits: the display is text and not Half-Life's pictures, there are
+no decals, the sky is Half-Life's picture straight up on Quake's dome, and
+all is shown in Quake's palette. Save states are refused while Half-Life's
+game runs. Opposing Force's disc has a library that looks for the original
+disc in a drive and ends the game without it.
+
+A level's own file (valve/maps/name.bsp) can be loaded too. A level of a mod
+that has no library is played with Quake's rules, as far as the two games
+agree. Not in the builds for consoles with little memory.
 
 
 Renderer backends

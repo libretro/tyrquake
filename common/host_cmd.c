@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "screen.h"
 #include "server.h"
 #include "sys.h"
@@ -335,6 +336,8 @@ static void Host_Map_f(void)
    svs.serverflags = 0;	/* haven't completed an episode yet */
    strlcpy(name, Cmd_Argv(1), sizeof(name));
 
+   if (HL_StartMap(name))
+      return;
    SV_SpawnServer(name);
 
    if (!sv.active)
@@ -380,6 +383,12 @@ static void Host_Changelevel_f(void)
 {
    char level[MAX_OSPATH];
 
+   if (HL_Active() && Cmd_Argc() == 2)
+   {
+      strlcpy(level, Cmd_Argv(1), sizeof(level));
+      (void)HL_StartMap(level);
+      return;
+   }
    if (Cmd_Argc() != 2)
    {
       Con_Printf
@@ -408,6 +417,11 @@ static void Host_Restart_f(void)
 {
    char mapname[MAX_OSPATH];
 
+   if (HL_Active() && cmd_source == src_command)
+   {
+      HL_Restart();
+      return;
+   }
    if (cls.demoplayback || !sv.active)
       return;
 
@@ -548,6 +562,12 @@ static void Host_Savegame_f(void)
    if (cmd_source != src_command)
       return;
 
+   if (HL_Active() && Cmd_Argc() == 2)
+   {
+      (void)HL_SaveGame(Cmd_Argv(1));
+      return;
+   }
+
    if (!sv.active) {
       Con_Printf("Not playing a local game.\n");
       return;
@@ -668,6 +688,9 @@ void Host_Loadgame_f(void)
    }
 
    cls.demonum = -1;		/* stop demo loop in case this fails */
+
+   if (HL_LoadGame(Cmd_Argv(1)))
+      goto done;
 
    if (COM_JoinPath(name, sizeof(name), com_savedir, slash, Cmd_Argv(1)) < 0) {
       Con_Printf("ERROR: load name too long.\n");

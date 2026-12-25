@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common.h"
 #include "console.h"
 #include "halflife.h"
+#include "hl_studio.h"
 #include "host.h"
 #include "model.h"
 
@@ -619,6 +620,9 @@ Mod_LoadModelFile(model_t *mod, qboolean crash)
 
        case IDSPRITEHEADER:
           Mod_LoadSpriteModel(mod, buf);
+          break;
+       case IDSTUDIOHEADER:
+          Mod_LoadStudioModel(mod, buf, (int)size, mod_borrowed);
           break;
        default:
           Mod_LoadBrushModel(mod, buf, size);
@@ -1285,6 +1289,11 @@ Mod_LoadSubmodels(lump_t *l)
          if (loadmodel->halflife && out->headnode[j] < 0
              && out->headnode[j] >= -16)
             continue;		/* all of one kind: no hull */
+         if (loadmodel->halflife && out->headnode[j] == loadmodel->numclipnodes)
+         {
+            out->headnode[j] = CONTENTS_EMPTY;	/* left without one */
+            continue;
+         }
          if (out->headnode[j] < 0 || out->headnode[j] >= loadmodel->numclipnodes)
             SV_Error("%s: bad submodel headnode[%i] %i (numclipnodes=%i) in %s",
                      __func__, j, out->headnode[j], loadmodel->numclipnodes,
@@ -1509,6 +1518,8 @@ CalcSurfaceExtents(msurface_t *s)
 
 	s->texturemins[i] = bmins[i] * 16;
 	s->extents[i] = (bmaxs[i] - bmins[i]) * 16;
+	if (!s->extents[i])
+	    s->extents[i] = 16;		/* a sliver, on the line of a texel */
 	/* Vanilla allowed TEX_SPECIAL surfaces to skip the
 	 * extents bound because in the original engine those
 	 * were always sky or liquid surfaces, which the loader
@@ -1551,7 +1562,8 @@ Mod_BoundSurfaceExtents(msurface_t *s)
     for (i = 0; i < 2; i++) {
 	if (s->extents[i] >= 0 && s->extents[i] <= 256)
 	    continue;
-	Con_DPrintf("%s: surface extents %d out of range, surface unlit\n",
+	if (!loadmodel->halflife)	/* (there it is the custom) */
+	    Con_DPrintf("%s: surface extents %d out of range, surface unlit\n",
 		    loadmodel->name, s->extents[i]);
 	s->extents[0] = s->extents[1] = 0;
 	s->samples    = NULL;

@@ -24,6 +24,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "quakedef.h"
+#include "hl_api.h"
+#include "hl_client.h"
 #include "r_local.h"
 #include "r_subdiv.h"
 #include "screen.h"
@@ -1059,6 +1061,10 @@ R_DrawEntitiesOnList(void)
 	    R_DrawSprite(e);
 	    break;
 
+	case mod_studio:
+	    R_DrawStudioModel(e);
+	    break;
+
 	case mod_alias:
 	    if (r_lerpmove.value && e->previousorigintime > 0.0f) {
 		/* Countdown semantics: previousorigintime is the duration
@@ -1163,6 +1169,11 @@ R_DrawViewModel(void)
     VectorCopy(e->origin, r_entorigin);
     VectorSubtract(r_origin, r_entorigin, modelorg);
 
+    if (e->model->type == mod_studio) {
+	R_DrawStudioModel(e);
+	return;
+    }
+
     VectorCopy(vup, viewlightvec);
     VectorInverse(viewlightvec);
 
@@ -1245,6 +1256,18 @@ R_BmodelCheckBBox(const entity_t *e, model_t *clmodel,
 R_DrawBEntitiesOnList
 =============
 */
+/* Whether the world is seen through a brush of Half-Life's: it is laid over
+ * all else, in a pass of its own. */
+qboolean R_IsGlass(const entity_t *e)
+{
+    const struct hl_look_s *look = e->look;
+
+    return look && look->alpha < 255 && look->rendermode != HL_RENDER_NORMAL
+	&& look->rendermode != HL_RENDER_ALPHA;
+}
+
+static qboolean r_glass_pass_pending;
+
 static void R_DrawBEntitiesOnList(void)
 {
     entity_t *e;
@@ -1263,6 +1286,11 @@ static void R_DrawBEntitiesOnList(void)
 	e = &cl_visedicts[i];
 	if (e->model->type != mod_brush)
 	    continue;
+	if (R_IsGlass(e) != (r_renderpass == 4)) {
+	    if (r_renderpass < 2)
+		r_glass_pass_pending = true;
+	    continue;
+	}
 
 	model = e->model;
 
@@ -1427,14 +1455,23 @@ them; the GPU compute path orders its dispatches the same way.
 */
 static void R_LiquidPass(void)
 {
-   if (!r_liquid_pass_pending)
-      return;
-   r_liquid_pass_pending = false;
-   r_renderpass = 2;
-   R_BeginEdgeFrame();
-   R_RenderWorld();
-   R_DrawBEntitiesOnList();
-   R_ScanEdges();
+   if (r_liquid_pass_pending)
+   {
+      r_liquid_pass_pending = false;
+      r_renderpass = 2;
+      R_BeginEdgeFrame();
+      R_RenderWorld();
+      R_DrawBEntitiesOnList();
+      R_ScanEdges();
+   }
+   if (r_glass_pass_pending)
+   {
+      r_glass_pass_pending = false;
+      r_renderpass = 4;
+      R_BeginEdgeFrame();
+      R_DrawBEntitiesOnList();
+      R_ScanEdges();
+   }
    r_renderpass = 0;
 }
 

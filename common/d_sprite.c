@@ -25,10 +25,127 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_local.h"
 #include "quakedef.h"
 #include "render.h"
+#include "hl_api.h"
+#include "hl_client.h"
 #include "rhi.h"
 
 static int sprite_height;
 static int minindex, maxindex;
+
+/* A sprite laid over the picture: what its colours put in, and what is
+ * left of those there, to 63 as palmap2 is asked. */
+extern byte palmap2[64][64][64];
+extern byte *host_basepal;
+static byte sprite_adds[256][3], sprite_leaves[256][3];
+
+static void D_SpriteOverTables(void)
+{
+   const byte *pal = host_basepal;
+   const int alpha = r_spritelook.alpha;
+   const int left  = r_spritelook.mode == SPRITE_ADD ? 255 : 255 - alpha;
+   int i, j;
+
+   for (i = 0; i < 256; i++, pal += 3)
+      for (j = 0; j < 3; j++)
+      {
+         sprite_adds[i][j]   = (pal[j] * r_spritelook.color[j] / 255) * alpha / 255 >> 2;
+         sprite_leaves[i][j] = pal[j] * left / 255 >> 2;
+      }
+}
+
+static INLINE byte D_SpriteOver(byte texel, byte there)
+{
+   const byte *a = sprite_adds[texel];
+   const byte *b = sprite_leaves[there];
+   int red = a[0] + b[0], green = a[1] + b[1], blue = a[2] + b[2];
+
+   return palmap2[red > 63 ? 63 : red][green > 63 ? 63 : green][blue > 63 ? 63 : blue];
+}
+
+/*
+=============
+D_DrawGlassSpans
+
+One that is seen through, over all else that is drawn: the same with each
+pixel laid over what is there, and no depth of its own.
+=============
+*/
+void
+D_DrawGlassSpans(espan_t *pspan, const struct hl_look_s *look)
+{
+   const uint8_t *pbase = (const uint8_t *)cacheblock;
+   const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
+
+   r_spritelook.mode  = look->rendermode == HL_RENDER_ADD ? SPRITE_ADD : SPRITE_MIX;
+   r_spritelook.alpha = look->alpha;
+   memset(r_spritelook.color, 255, sizeof(r_spritelook.color));
+   D_SpriteOverTables();
+
+   do
+   {
+      uint8_t *pdest = (uint8_t *)d_viewbuffer
+         + screenwidth * pspan->v + pspan->u;
+      int16_t *pz = d_pzbuffer + (d_zwidth * pspan->v) + pspan->u;
+      int count   = pspan->count;
+      float du    = (float)pspan->u;
+      float dv    = (float)pspan->v;
+      float sdivz = d_sdivzorigin + dv * d_sdivzstepv + du * d_sdivzstepu;
+      float tdivz = d_tdivzorigin + dv * d_tdivzstepv + du * d_tdivzstepu;
+      float zi    = d_ziorigin + dv * d_zistepv + du * d_zistepu;
+      float z     = (float)0x10000 / zi;
+      fixed16_t s = (int)(sdivz * z) + sadjust;
+      fixed16_t t = (int)(tdivz * z) + tadjust;
+      double dzi  = d_ziorigin + dv * d_zistepv + du * d_zistepu;
+      unsigned izi = (unsigned)(int)(dzi * 0x8000 * 0x10000);
+
+      s = s > bbextents ? bbextents : s < 0 ? 0 : s;
+      t = t > bbextentt ? bbextentt : t < 0 ? 0 : t;
+
+      do
+      {
+         fixed16_t snext, tnext, sstep = 0, tstep = 0;
+         int spancount = count > 16 ? 16 : count;
+         /* the next span's first pixel, or this one's last */
+         int ahead     = count > 16 ? 16 : spancount - 1;
+
+         count -= spancount;
+         sdivz += d_sdivzstepu * ahead;
+         tdivz += d_tdivzstepu * ahead;
+         zi    += d_zistepu * ahead;
+         z      = (float)0x10000 / zi;
+         snext  = (int)(sdivz * z) + sadjust;
+         tnext  = (int)(tdivz * z) + tadjust;
+         snext  = snext > bbextents ? bbextents : snext < 16 ? 16 : snext;
+         tnext  = tnext > bbextentt ? bbextentt : tnext < 16 ? 16 : tnext;
+         if (ahead)
+         {
+            sstep = (snext - s) / ahead;
+            tstep = (tnext - t) / ahead;
+         }
+
+         do
+         {
+            const int depth = (int)izi >> 16;
+            if (depth >= *pz)
+            {
+               const uint8_t c = pbase[(s >> 16) + (t >> 16) * cachewidth];
+               if (c != TRANSPARENT_COLOR)
+               {
+                  *pdest = D_SpriteOver(c, *pdest);
+               }
+            }
+            pdest++;
+            pz++;
+            izi += izistep;
+            s   += sstep;
+            t   += tstep;
+         } while (--spancount > 0);
+
+         s = snext;
+         t = tnext;
+      } while (count > 0);
+   } while ((pspan = pspan->pnext) != NULL);
+}
 
 /*
 =====================
@@ -153,6 +270,20 @@ D_SpriteDrawSpans(sspan_t * pspan)
             }
          }
 
+         if (r_spritelook.mode != SPRITE_SOLID)
+         {
+            do {
+               btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
+               if (btemp != 255 && *pz <= (izi >> 16))
+                  *pdest = D_SpriteOver(btemp, *pdest);
+               izi += izistep;
+               pdest++;
+               pz++;
+               s += sstep;
+               t += tstep;
+            } while (--spancount > 0);
+         }
+         else
          {
             do {
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
@@ -338,6 +469,11 @@ D_SpriteCalculateGradients(void)
    TransformVector(r_spritedesc.vpn, p_normal);
    TransformVector(r_spritedesc.vright, p_saxis);
    TransformVector(r_spritedesc.vup, p_taxis);
+   if (r_spritelook.scale != 1.0f)
+   {
+      VectorScale(p_saxis, 1.0f / r_spritelook.scale, p_saxis);
+      VectorScale(p_taxis, 1.0f / r_spritelook.scale, p_taxis);
+   }
    VectorInverse(p_taxis);
 
    distinv = 1.0 / (-DotProduct(modelorg, r_spritedesc.vpn));
@@ -402,6 +538,7 @@ D_DrawSprite(void)
    if (g_rhi
        && g_rhi->dispatch_3d_sprite
        && RHI_GPU_3D()
+       && r_spritelook.mode == SPRITE_SOLID
        && r_spritedesc.nump >= 3
        && r_spritedesc.pspriteframe) {
       g_rhi->dispatch_3d_sprite(
@@ -449,6 +586,8 @@ D_DrawSprite(void)
    pverts = r_spritedesc.pverts;
    pverts[nump] = pverts[0];
 
+   if (r_spritelook.mode != SPRITE_SOLID)
+      D_SpriteOverTables();
    D_SpriteCalculateGradients();
    D_SpriteScanLeftEdge(spans);
    D_SpriteScanRightEdge(spans);

@@ -355,6 +355,24 @@ void R_BlobExplosion(vec3_t org)
    }
 }
 
+void
+R_AddSpeck(const vec3_t org, int color, float life)
+{
+   particle_t *p = free_particles;
+
+   if (!R_ValidParticle(p))
+      return;
+   free_particles = p->next;
+   p->next = active_particles;
+   active_particles = p;
+   VectorCopy(org, p->org);
+   p->vel[0] = p->vel[1] = p->vel[2] = 0;
+   p->color = color;
+   p->die = life;
+   p->ramp = 0;
+   p->type = pt_static;
+}
+
 /*
 ===============
 R_RunParticleEffect

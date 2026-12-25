@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "d_iface.h"
 #include "render.h"
+#include "halflife.h"
 
 /*
 =================
@@ -179,6 +180,10 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
    dsprite_t *pin = (dsprite_t *)buffer;
    const byte *bufend;
    int version;
+   dsprite_t head;
+   byte palette[768], map[256];
+   int format = -1;
+   void *frames = pin + 1;
 
    /* bufend bounds the input buffer extent (com_filesize bytes
     * loaded).  See 1301598 for the equivalent treatment of
@@ -195,6 +200,28 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
    bufend = (const byte *)buffer + com_filesize;
 
    version = LittleLong(pin->version);
+   memset(palette, 0, sizeof(palette));
+   if (version == 2)
+   {
+      /* Half-Life's has one number more after the third, and a palette
+       * before the frames. */
+      const byte *in = (const byte *)buffer;
+      int colours;
+      if (com_filesize < (int)sizeof(dsprite_t) + 6)
+         Mod_Error("%s: %s truncated", __func__, mod->name);
+      format = LittleLong(*(const int *)(in + 12));
+      memcpy(&head, in, 12);
+      memcpy((byte *)&head + 12, in + 16, sizeof(head) - 12);
+      in += sizeof(dsprite_t) + 4;
+      colours = in[0] | (in[1] << 8);
+      in += 2;
+      if (colours > 256 || in + colours * 3 > bufend)
+         Mod_Error("%s: %s: bad palette", __func__, mod->name);
+      memcpy(palette, in, colours * 3);
+      frames  = (void *)(in + colours * 3);
+      pin     = &head;
+      version = SPRITE_VERSION;
+   }
    if (version != SPRITE_VERSION)
       Mod_Error("%s: %s has wrong version number (%i should be %i)",
             __func__, mod->name, version, SPRITE_VERSION);
@@ -242,7 +269,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
    mod->numframes = numframes;
    mod->flags = 0;
 
-   pframetype = (dspriteframetype_t *)(pin + 1);
+   pframetype = (dspriteframetype_t *)frames;
 
    for (i = 0; i < numframes; i++) {
       spriteframetype_t frametype;
@@ -269,6 +296,38 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
       if ((const byte *)pframetype > bufend)
          Mod_Error("%s: %s: frame %d walked past EOF",
                    __func__, mod->name, i);
+   }
+
+   if (format >= 0)
+   {
+      HL_PaletteMap(map, palette, 256);
+      if (format == 2)	/* so much of the last colour */
+         for (i = 0; i < 256; i++)
+         {
+            byte c[3];
+            c[0] = palette[765] * i / 255;
+            c[1] = palette[766] * i / 255;
+            c[2] = palette[767] * i / 255;
+            HL_PaletteMap(map + i, c, 1);
+         }
+      for (i = 0; i < 256; i++)
+         if (format == 3 ? i == 255 : format && palette[i * 3] < 8
+               && palette[i * 3 + 1] < 8 && palette[i * 3 + 2] < 8 && format == 1)
+            map[i] = 255;	/* nothing there */
+      for (i = 0; i < numframes; i++)
+      {
+         mspriteframedesc_t *d = &psprite->frames[i];
+         mspritegroup_t *g = d->type == SPR_SINGLE ? NULL
+            : (mspritegroup_t *)d->frameptr;
+         int j, k, n = g ? g->numframes : 1;
+         for (j = 0; j < n; j++)
+         {
+            mspriteframe_t *f = g ? g->frames[j] : d->frameptr;
+            byte *px = (byte *)&f->rdata[0];
+            for (k = 0; k < f->width * f->height; k++)
+               px[k] = map[px[k]];
+         }
+      }
    }
 
    mod->type = mod_sprite;

@@ -145,12 +145,39 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **Told apart once, at load.** `common/halflife.c` makes a version 30
   level's textures, light and hulls into what Quake's are, so that no
   renderer knows of them; `model_t.halflife` is asked by the server alone.
-- **A Half-Life directory gives levels, sounds and texture archives,
-  nothing else** (`COM_NotHere`): its `gfx.wad`, palette and settings have
-  Quake's names. Nothing is written into it but `tyrquake/`.
-- **Nothing from Half-Life's SDK.** Its licence does not go with the GPL.
-- `tools/halflife_level.py` makes a test level out of Quake's `e1m1`, to be
-  drawn as the original is.
+- **Half-Life's own files are its own.** `gfx.wad`, the palette and the
+  settings of a Half-Life directory have Quake's names and are not taken for
+  Quake's (`COM_NotHere`); without Quake, `common/standin.c` makes what the
+  engine needs. Nothing is written into it but `tyrquake/`.
+- **Nothing from Half-Life's SDK, nor from Xash3D.** The one's licence does
+  not go with the GPL, the other's is version 3. What they do may be looked
+  up; what is written here is ours.
+
+## Half-Life's game
+
+- **The library runs in `common/hl_x86.c`, on every machine.** The discs
+  have a `hl.dll` for 32 bit Windows and nothing else; it is loaded into a
+  block of memory of ours (`hl_guest.c`) and interpreted. Nothing in it can
+  reach outside that block: every address goes through `HL_At` or the
+  interpreter's own reads and writes. Never `dlopen` one.
+- **What goes over the border is an `hl_ref_t`,** a 32 bit offset, never a
+  pointer. `hl_api.h` has what both sides read; sizes are checked when it
+  is compiled. Entities are reached by `EV1`, `EV2` and `EV3`: where the
+  three lie differs between interface 140 (Half-Life 1.1) and 138 (Blue
+  Shift, Opposing Force), and 138 leaves the player's movement to the
+  engine (`hl_move.c`).
+- **A library that goes wrong ends the game, not the core:** an unknown
+  instruction, an address outside, or more jumps in one call than
+  `X86_JUMPS`. A bad file is a console message.
+- **A disc is a directory.** `common/disc.c` stands between the frontend's
+  files and the core: `disc:/valve/...` is the image, its setup program's
+  streams included. A large one is indexed at load and read from the
+  nearest point of the index; a small one is unpacked when it is opened.
+  The game on a disc and the same game installed must draw the same.
+- `tools/halflife_game.c` is a library for the tests, with
+  `tools/halflife_kernel.c`'s sums; `tools/halflife_disc.py` puts it on a
+  disc. No file of Half-Life's goes into this repository. A call or an
+  instruction that is added is used there too.
 
 ## Sound
 

@@ -23,7 +23,8 @@ jobs:
             libegl-dev libgl-dev libegl1 libegl-mesa0 libgl1-mesa-dri \
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
-            gcc-powerpc-linux-gnu libc6-dev-powerpc-cross
+            gcc-powerpc-linux-gnu libc6-dev-powerpc-cross \
+            gcc-mingw-w64-i686
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
@@ -31,7 +32,7 @@ jobs:
       # still be there.
       - name: Build without sockets
         run: |
-          make -j"$(nproc)" HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300"
+          make -j"$(nproc)" HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300 -DCONSOLE_TO_LOG -DX86_JUMPS=2000000"
           cp tyrquake_libretro.so "$RUNNER_TEMP/tyrquake_nosock.so"
           make clean
           find . -name '*.o' -delete

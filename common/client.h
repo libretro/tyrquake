@@ -317,6 +317,8 @@ typedef struct {
 } kbutton_t;
 
 extern kbutton_t in_mlook;
+extern kbutton_t in_use, in_jump, in_attack;
+extern int in_impulse;
 extern kbutton_t in_strafe;
 extern kbutton_t in_speed;
 

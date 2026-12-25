@@ -1,0 +1,200 @@
+/*
+Copyright (C) 1996-1997 Id Software, Inc.
+Copyright (C) 2026 The libretro team
+
+This program is free software; you can redistribute it and/or
+modify it under the terms of the GNU General Public License
+as published by the Free Software Foundation; either version 2
+of the License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+
+See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License
+along with this program; if not, write to the Free Software
+Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
+
+*/
+/* r_studio.c -- draws Half-Life's models, by the triangle: in software with
+ * the rasteriser of Quake's models, or into a hardware renderer's list */
+
+#include <math.h>
+#include <string.h>
+
+#include "quakedef.h"
+#include "d_local.h"
+#include "hl_client.h"
+#include "hl_studio.h"
+#include "hw_entity.h"
+#include "r_local.h"
+#include "rhi.h"
+
+/* one row of the colormap's light in 8.8, as the models' is */
+#define LIGHT_ROW 256
+
+extern float aliasxscale, aliasyscale, aliasxcenter, aliasycenter;
+extern affinetridesc_t r_affinetridesc;
+extern void *acolormap;
+extern float ziscale;
+extern int d_polyset_holes;
+
+static finalvert_t studio_final[STUDIO_CORNERS];
+static auxvert_t studio_aux[STUDIO_CORNERS];
+static mtriangle_t studio_tris[STUDIO_INDICES / 3];
+static bonemat_t studio_bones[STUDIO_BONES];
+
+/* The bones of what is drawn, for who asks where one is */
+static void
+R_StudioPose(const entity_t *e, const studio_t *st, bonemat_t *bones)
+{
+    const hl_look_t *look = e->look;
+    const studioseq_t *seq = Studio_Seq(st, look->pose.sequence);
+    const studioseq_t *was = Studio_Seq(st, look->was.sequence);
+    float frame = seq ? Studio_Frame(seq, &look->pose, cl.time) : 0;
+    vec3_t angles;
+
+    VectorCopy(e->angles, angles);
+    Studio_Bones(st, &look->pose, frame,
+		 look->left > 0 && was ? &look->was : NULL, look->wasframe, look->left,
+		 e->origin, angles, bones);
+}
+
+qboolean
+R_StudioAttachment(const entity_t *e, int num, vec3_t org)
+{
+    const studio_t *st = Studio_Data(e->model);
+
+    if (!st || !e->look || num < 0 || num >= st->hdr->numattachments)
+	return false;
+    R_StudioPose(e, st, studio_bones);
+    Studio_Attachment(st, studio_bones, num, org);
+    return true;
+}
+
+static void
+R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
+{
+    const entity_t *e = (const entity_t *)arg;
+    const float smax = (float)(mesh->width - 1), tmax = (float)(mesh->height - 1);
+    int i, batch = 0;
+
+    r_affinetridesc.pskin = (void *)mesh->skin;
+    r_affinetridesc.skinwidth = mesh->width;
+    r_affinetridesc.skinheight = mesh->height;
+    r_affinetridesc.seamfixupX16 = 0;
+    r_affinetridesc.drawtype = 0;
+    acolormap = (void *)vid.colormap;
+    ziscale = (float)0x8000 * (float)0x10000 * (e == &cl.viewent ? 3.0f : 1.0f);
+
+    for (i = 0; i < mesh->numverts; i++) {
+	const studiovert_t *v = &mesh->verts[i];
+	finalvert_t *fv = &studio_final[i];
+	auxvert_t *av = &studio_aux[i];
+	vec3_t d;
+
+	VectorSubtract(v->pos, r_origin, d);
+	av->fv[0] = DotProduct(d, vright);
+	av->fv[1] = -DotProduct(d, vup);	/* (down the screen) */
+	av->fv[2] = DotProduct(d, vpn);
+	fv->v[2] = (int)(v->s < 0 ? 0 : v->s > smax ? smax : v->s) << 16;
+	fv->v[3] = (int)(v->t < 0 ? 0 : v->t > tmax ? tmax : v->t) << 16;
+	fv->v[4] = v->light;
+	fv->flags = 0;
+	fv->n[0] = fv->n[1] = 0;
+	fv->n[2] = 1;
+	if (av->fv[2] < ALIAS_Z_CLIP_PLANE) {
+	    fv->flags = ALIAS_Z_CLIP;
+	    continue;
+	}
+	R_AliasProjectFinalVert(fv, av);
+	if (fv->v[0] < r_refdef.aliasvrect.x)
+	    fv->flags |= ALIAS_LEFT_CLIP;
+	if (fv->v[1] < r_refdef.aliasvrect.y)
+	    fv->flags |= ALIAS_TOP_CLIP;
+	if (fv->v[0] > r_refdef.aliasvrectright)
+	    fv->flags |= ALIAS_RIGHT_CLIP;
+	if (fv->v[1] > r_refdef.aliasvrectbottom)
+	    fv->flags |= ALIAS_BOTTOM_CLIP;
+    }
+
+    /* (what the rasteriser does by the pixel is one light for all here) */
+    d_polyset_holes = (mesh->flags & STUDIO_MASKED) ? 2 : 1;
+    r_affinetridesc.numtriangles = 1;
+    for (i = 0; i + 2 < mesh->numindices; i += 3) {
+	const int *t = &mesh->indices[i];
+	const int f0 = studio_final[t[0]].flags;
+	const int f1 = studio_final[t[1]].flags;
+	const int f2 = studio_final[t[2]].flags;
+	mtriangle_t *tri = &studio_tris[batch];
+
+	if (f0 & f1 & f2)
+	    continue;
+	tri->facesfront = 1;
+	tri->vertindex[0] = t[0];
+	tri->vertindex[1] = t[1];
+	tri->vertindex[2] = t[2];
+	if (f0 | f1 | f2)
+	    R_AliasClipTriangle(tri, studio_final, studio_aux);
+	else
+	    batch++;
+    }
+    if (batch) {
+	r_affinetridesc.pfinalverts = studio_final;
+	r_affinetridesc.ptriangles = studio_tris;
+	r_affinetridesc.numtriangles = batch;
+	D_PolysetDraw();
+    }
+    d_polyset_holes = 0;
+}
+
+static void
+R_StudioMeshHW(const studiomesh_t *mesh, void *arg)
+{
+    hw_render_studio(mesh, (const entity_t *)arg);
+}
+
+void
+R_DrawStudioModel(entity_t *e)
+{
+    const studio_t *st = Studio_Data(e->model);
+    studiolight_t light;
+    int ambient, shade, i;
+
+    if (!st || !e->look)
+	return;
+
+    ambient = shade = R_LightPoint(e->origin);
+    if (e == &cl.viewent && ambient < 24)
+	ambient = shade = 24;
+    for (i = 0; i < MAX_DLIGHTS; i++)
+	if (cl_dlights[i].die > 0) {
+	    vec3_t dist;
+	    float add;
+	    VectorSubtract(e->origin, cl_dlights[i].origin, dist);
+	    add = cl_dlights[i].radius - Length(dist);
+	    if (add > 0)
+		ambient += (int)add;
+	}
+    if (ambient > 128)
+	ambient = 128;
+    if (ambient + shade > 192)
+	shade = 192 - ambient;
+
+    light.dir[0] = 0.3f;
+    light.dir[1] = 0;
+    light.dir[2] = -0.954f;
+    light.ambient = (255 - ambient) << VID_CBITS;
+    if (light.ambient < 1)
+	light.ambient = 1;
+    light.shade = (float)(shade * VID_GRADES);
+    VectorCopy(vright, light.vright);
+    VectorCopy(vup, light.vup);
+
+    R_StudioPose(e, st, studio_bones);
+    r_amodels_drawn++;
+    Studio_Meshes(st, &e->look->pose, studio_bones, &light,
+		  g_rhi_hw_raster ? R_StudioMeshHW : R_StudioMeshSW, e);
+}

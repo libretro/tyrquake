@@ -10,6 +10,9 @@ would have it, for a core to draw the same.
                              Half-Life directory has that must not be taken
                              for Quake's (gfx.wad, a palette, settings)
   <out>/hl/valve/maps/hltest.bsp  to start the core with
+  <out>/game/maps/hltest1.bsp, hltest2.bsp  the same with what
+                             tools/halflife_game.c plays: a clock, and in the
+                             first a trigger that leads to the second
   <out>/level.pak            the level and its archive, for damaged_files.py
 
 pak0.pak is linked into both.  Both have the textures without the colours
@@ -216,6 +219,17 @@ def main():
     lumps[ENT] = "\n".join([world] + keep[1:] + more).encode("latin-1") + b"\0"
     theirs = write_bsp(30, lumps)
 
+    def played(to):
+        # (a door as glass, moved to before where the player starts)
+        own = ['{\n"classname" "test_box"\n"origin" "480 -220 70"\n}',
+               '{\n"classname" "test_glass"\n"origin" "190 -780 36"\n}',
+               '{\n"classname" "test_clock"\n"origin" "10 -20 30"\n"message" "%s"\n}' % to,
+               '{\n"classname" "test_gate"\n"origin" "0 0 0"\n"message" "%s"\n}' % to,
+               '{\n"classname" "info_landmark"\n"targetname" "mark"\n"origin" "%s"\n}' % (
+                   "64 0 0" if to else "64 0 8")]
+        lumps[ENT] = "\n".join([world] + keep[1:] + own).encode("latin-1") + b"\0"
+        return write_bsp(30, lumps)
+
     write_pack(out + "/quake/id1/pak1.pak", [("maps/hltest.bsp", quake)])
     write_pack(out + "/level.pak", [("maps/hltest.bsp", theirs),
                                     ("test.wad", wad3(archive))])
@@ -228,6 +242,9 @@ def main():
     os.makedirs(out + "/hl/id1", exist_ok=True)
     open(out + "/hl/valve/liblist.gam", "w").write('game "Half-Life"\n')
     open(out + "/hl/valve/maps/hltest.bsp", "wb").write(theirs)
+    os.makedirs(out + "/game/maps", exist_ok=True)
+    open(out + "/game/maps/hltest1.bsp", "wb").write(played("hltest2"))
+    open(out + "/game/maps/hltest2.bsp", "wb").write(played(""))
     for d in ("quake", "hl"):
         link = out + "/" + d + "/id1/pak0.pak"
         if not os.path.lexists(link):

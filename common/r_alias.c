@@ -67,7 +67,7 @@ vec3_t r_plightvec;
 vec3_t r_phalfvec;     /* model-space halfway vector L+V for specular */
 int r_ambientlight;
 float r_shadelight;
-static float ziscale;
+float ziscale;
 static model_t *pmodel;
 
 static vec3_t alias_forward, alias_right, alias_up;

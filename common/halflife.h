@@ -24,6 +24,9 @@ void HL_CloseWads(void);
 /* A texture of a level, on the hunk and in Quake's palette, or NULL.  mt is
  * in the file's byte order and has avail bytes from its header on. */
 texture_t *HL_LoadTexture(const miptex_t *mt, int avail);
+/* Colours of red, green and blue in Quake's palette, away from those that
+ * ignore light */
+void HL_PaletteMap(byte *map, const byte *rgb, int colours);
 /* Animations with a frame missing stand still. */
 void HL_CheckAnimations(texture_t **textures, int count);
 

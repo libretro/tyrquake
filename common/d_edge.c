@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_local.h"
 #include "quakedef.h"
 #include "r_local.h"
+#include "hl_client.h"
 #include "rhi.h"
 
 #include "client.h"
@@ -330,6 +331,15 @@ void D_DrawSurfaces(void)
                r_turb_ztest = 1;
             }
          }
+         if (r_renderpass == 4)
+         {
+            /* (water of Half-Life's: how much is seen through it, it
+             * says itself) */
+            r_turb_alpha        = s->entity->look->alpha;
+            r_turb_blendmode    = 1;
+            r_turb_ztest        = 1;
+            liquids_translucent = true;
+         }
 
          if (s->insubmodel)
          {
@@ -534,7 +544,9 @@ void D_DrawSurfaces(void)
          cachewidth = pcurrentcache->width;
 
          D_CalcGradients(pface);
-         if (s->flags & SURF_DRAWFENCE)
+         if (r_renderpass == 4)
+            D_DrawGlassSpans(s->spans, e->look);
+         else if (s->flags & SURF_DRAWFENCE)
             D_DrawFenceSpans(s->spans);
          else
          {

@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "keys.h"
 #include "menu.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "sbar.h"
 #include "screen.h"
 #include "sound.h"
@@ -131,7 +132,7 @@ static int scr_center_lines;
 static int scr_erase_lines;
 static int scr_erase_center;
 
-static qboolean scr_drawloading;
+qboolean scr_drawloading;
 /* Elapsed time (in seconds) since SCR_BeginLoadingPlaque disabled
  * the rendering pipeline. Used as a 5-second safety net to recover
  * from a load that never completed. Aged once per frame in Host_Frame
@@ -538,7 +539,7 @@ static void SCR_CalcRefdef(void)
     * exactly this region. */
    {
       int scale = SCR_GetUIScale();
-      if (size >= 120)
+      if (size >= 120 || HL_Active())
 	 sb_lines = 0;				/* no status bar at all */
       else if (size >= 110)
 	 sb_lines = 24 * scale;			/* no inventory */
@@ -562,11 +563,14 @@ static void SCR_CalcRefdef(void)
    {
       int   asp_idx = (int)r_aspect.value;
       float aspect  = R_AspectRatioForIndex(asp_idx);
+      float fov     = HL_ViewFov();
 
+      if (!fov)
+         fov = scr_fov.value;
       if (asp_idx <= 0) {
          /* 4:3, vanilla: fov_x authored directly, fov_y follows the
           * real framebuffer dimensions exactly as before. */
-         r_refdef.fov_x = scr_fov.value;
+         r_refdef.fov_x = fov;
          r_refdef.fov_y =
             CalcFov(r_refdef.fov_x, r_refdef.vrect.width,
                     r_refdef.vrect.height);
@@ -575,8 +579,8 @@ static void SCR_CalcRefdef(void)
           * the vanilla 4:3 vertical framing for the authored fov so any
           * consumer of r_refdef.fov_y (and the pixelAspect compensation
           * in R_ViewChanged) sees an unchanged vertical view. */
-         r_refdef.fov_x = CalcFovHorPlus(scr_fov.value, aspect);
-         r_refdef.fov_y = CalcFov(scr_fov.value, 4.0f, 3.0f);
+         r_refdef.fov_x = CalcFovHorPlus(fov, aspect);
+         r_refdef.fov_y = CalcFov(fov, 4.0f, 3.0f);
       }
    }
 
@@ -743,6 +747,7 @@ SCR_UpdateScreen(void)
    /*
     * Check for vid setting changes
     */
+   (void)HL_ViewFov();	/* (sees whether it is another now) */
    if (old_fov != scr_fov.value) {
       old_fov = scr_fov.value;
       vid.recalc_refdef = true;
@@ -817,7 +822,8 @@ SCR_UpdateScreen(void)
 
    if (scr_drawloading) {
       SCR_DrawLoading();
-      Sbar_Draw();
+      if (!HL_Active())
+         Sbar_Draw();
    } else if (cl.intermission == 1 && key_dest == key_game) {
       Sbar_IntermissionOverlay();
    } else if (cl.intermission == 2 && key_dest == key_game) {
@@ -828,7 +834,10 @@ SCR_UpdateScreen(void)
    } else {
       SCR_DrawNet();
       SCR_DrawCenterString();
-      Sbar_Draw();
+      if (HL_Active())
+         HL_DrawHud();
+      else
+         Sbar_Draw();
       SCR_DrawConsole();
       M_Draw();
    }

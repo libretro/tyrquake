@@ -277,6 +277,15 @@ HL_NearestColour(int r, int g, int b)
     return (byte)best;
 }
 
+void
+HL_PaletteMap(byte *map, const byte *rgb, int colours)
+{
+    int i;
+
+    for (i = 0; i < colours; i++, rgb += 3)
+	map[i] = HL_NearestColour(rgb[0], rgb[1], rgb[2]);
+}
+
 /* A picture of the sky box as red, green and blue from the top row down,
  * or NULL; the caller frees it. */
 static byte *

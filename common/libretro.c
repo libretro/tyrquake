@@ -48,6 +48,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "d_local.h"
 #include "sys.h"
 
@@ -61,6 +62,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "host.h"
 #include "savestate.h"
+#include "disc.h"
+#include <retro_dirent.h>
 #include "screen.h"
 
 qboolean isDedicated;
@@ -286,6 +289,40 @@ gp_layout_t classic_alt = {
    },
 };
 
+/* Half-Life's, for every pad: what it does has no key in Quake */
+gp_layout_t halflife = {
+   {
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT,  "Turn Left" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP,    "Forward" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN,  "Back" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Turn Right" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B,     "Jump" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A,     "Use" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X,     "Reload" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y,     "Flashlight" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L,     "Duck" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R,     "Next Weapon" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2,    "Second Fire" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2,    "Fire" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L3,    "Run" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3,    "Look Ahead" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT,"Previous Weapon" },
+      { 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Menu" },
+      { 0 },
+   },
+   {
+      {"JOY_LEFT",  "+left"},         {"JOY_RIGHT", "+right"},
+      {"JOY_DOWN",  "+back"},         {"JOY_UP",    "+forward"},
+      {"JOY_B",     "+jump"},         {"JOY_A",     "+use"},
+      {"JOY_X",     "+reload"},       {"JOY_Y",     "impulse 100"},
+      {"JOY_L",     "+duck"},         {"JOY_R",     "invnext"},
+      {"JOY_L2",    "+attack2"},      {"JOY_R2",    "+attack"},
+      {"JOY_L3",    "+speed"},        {"JOY_R3",    "centerview"},
+      {"JOY_SELECT","invprev"},       {"JOY_START", "togglemenu"},
+      { 0 },
+   },
+};
+
 gp_layout_t *gp_layoutp = NULL;
 
 static float framerate      = 60.0f;
@@ -388,7 +425,22 @@ retro_environment_t environ_cb;
 static retro_input_poll_t poll_cb;
 static retro_input_state_t input_cb;
 
+#ifdef CONSOLE_TO_LOG
+/* (a test build only: the suite reads what the console says) */
+void Sys_Printf(const char *fmt, ...)
+{
+   char text[4096];
+   va_list ap;
+
+   va_start(ap, fmt);
+   vsnprintf(text, sizeof(text), fmt, ap);
+   va_end(ap);
+   if (log_cb)
+      log_cb(RETRO_LOG_WARN, "%s", text);
+}
+#else
 void Sys_Printf(const char *fmt, ...) { }
+#endif
 void Sys_Quit(void) { Host_Shutdown(); }
 
 void Sys_Init(void)
@@ -450,6 +502,9 @@ void retro_init(void)
    Sys_Init();
 }
 
+static struct retro_vfs_interface_info frontend_vfs;
+static bool have_vfs;
+
 void retro_deinit(void)
 {
    if (!shutdown_core)
@@ -459,6 +514,7 @@ void retro_deinit(void)
    }
 
    Sys_Quit();
+   Disc_Shutdown();
    if (heap)
       free(heap);
 
@@ -488,14 +544,17 @@ unsigned retro_api_version(void)
    return RETRO_API_VERSION;
 }
 
-static void gp_layout_set_bind(gp_layout_t gp_layout)
+static void gp_layout_set(const gp_layout_t *gp_layout)
 {
    char buf[100];
    unsigned i;
-   for (i=0; gp_layout.bind[i].key; ++i)
+   if (COM_HalfLifeStart(false))
+      gp_layout = &halflife;
+   environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*)gp_layout->desc);
+   for (i=0; gp_layout->bind[i].key; ++i)
    {
-      snprintf(buf, sizeof(buf), "bind %s \"%s\"", gp_layout.bind[i].key,
-                                                   gp_layout.bind[i].com);
+      snprintf(buf, sizeof(buf), "bind %s \"%s\"", gp_layout->bind[i].key,
+                                                   gp_layout->bind[i].com);
       Cmd_ExecuteString(buf, src_command);
    }
 }
@@ -509,18 +568,15 @@ void retro_set_controller_port_device(unsigned port, unsigned device)
       {
          case RETRO_DEVICE_JOYPAD:
             quake_devices[port] = RETRO_DEVICE_JOYPAD;
-            environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, classic.desc);
-            gp_layout_set_bind(classic);
+            gp_layout_set(&classic);
             break;
          case RETRO_DEVICE_JOYPAD_ALT:
             quake_devices[port] = RETRO_DEVICE_JOYPAD;
-            environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, classic_alt.desc);
-            gp_layout_set_bind(classic_alt);
+            gp_layout_set(&classic_alt);
             break;
          case RETRO_DEVICE_MODERN:
             quake_devices[port] = RETRO_DEVICE_MODERN;
-            environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, modern.desc);
-            gp_layout_set_bind(modern);
+            gp_layout_set(&modern);
             break;
          case RETRO_DEVICE_KEYBOARD:
             quake_devices[port] = RETRO_DEVICE_KEYBOARD;
@@ -543,7 +599,7 @@ void retro_get_system_info(struct retro_system_info *info)
 #endif
    info->library_version  = "v" stringify(TYR_VERSION) GIT_VERSION;
    info->need_fullpath    = true;
-   info->valid_extensions = "pak|bsp";
+   info->valid_extensions = "pak|bsp|iso";
 }
 
 /* Aspect-ratio table indexed by the r_aspect cvar (0..R_ASPECT_MAX).
@@ -634,8 +690,11 @@ void retro_set_environment(retro_environment_t cb)
 
    vfs_iface_info.required_interface_version = 1;
    vfs_iface_info.iface                      = NULL;
+   have_vfs = false;
    if (environ_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &vfs_iface_info))
    {
+      have_vfs     = true;
+      frontend_vfs = vfs_iface_info;
       filestream_vfs_init(&vfs_iface_info);
       dirent_vfs_init(&vfs_iface_info);
    }
@@ -1241,6 +1300,58 @@ void retro_run(void)
 
 }
 
+static void extract_directory(char *out_dir, const char *in_dir, size_t size);
+
+static char hl_base[PATH_MAX_LENGTH];
+
+/* A game's CD.  The directory of the game on it, for one that is made of
+ * Half-Life also where that is: on another disc beside this one, or
+ * installed there (then hl_base is told).  False: no game for us. */
+static bool open_disc(const char *path, char *rom_dir, size_t size)
+{
+   static char dir[PATH_MAX_LENGTH], file[PATH_MAX_LENGTH];
+   const char *game;
+   struct RDIR *entry;
+
+   hl_base[0] = '\0';
+   Disc_Shutdown();
+   Disc_Init(have_vfs ? &frontend_vfs : NULL);
+   if (!Disc_Mount(path))
+      return false;
+   if (Disc_HasFile("id1/pak0.pak"))
+      game = "id1";
+   else if (Disc_HasFile("valve/liblist.gam"))
+      game = "valve";
+   else if (!(game = Disc_Game(0)))
+      return false;
+   snprintf(rom_dir, size, "%s/%s", DISC_ROOT, game);
+   extract_directory(dir, path, sizeof(dir));
+   fill_pathname_join(file, dir, game, sizeof(file));
+   Disc_SetOver(path_is_directory(file) ? dir : "");
+   if (strcmp(game, "id1") && !Disc_HasFile("valve/pak0.pak"))
+   {
+      extract_directory(dir, path, sizeof(dir));
+      fill_pathname_join(file, dir, "valve", sizeof(file));
+      strlcat(file, "/pak0.pak", sizeof(file));
+      if (path_is_valid(file))
+         strlcpy(hl_base, dir, sizeof(hl_base));
+      else if ((entry = retro_opendir(dir)))
+      {
+         while (retro_readdir(entry) && !Disc_HasFile("valve/pak0.pak"))
+         {
+            const char *name = retro_dirent_get_name(entry);
+            if (strcasecmp(path_get_extension(name), "iso")
+                  || !strcasecmp(name, path_basename(path)))
+               continue;
+            fill_pathname_join(file, dir, name, sizeof(file));
+            Disc_Mount(file);
+         }
+         retro_closedir(entry);
+      }
+   }
+   return true;
+}
+
 static void extract_directory(char *out_dir, const char *in_dir, size_t size)
 {
    size_t len;
@@ -1306,6 +1417,26 @@ bool retro_load_game(const struct retro_game_info *info)
          path_lower[i] = tolower(path_lower[i]);
    }
 
+   if (!strcmp(path_get_extension(path_lower), "iso"))
+   {
+      if (!open_disc(info->path, g_rom_dir, sizeof(g_rom_dir)))
+      {
+         struct retro_message msg;
+         msg.msg    = "There is no game on this disc that is known here";
+         msg.frames = 360;
+         environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, (void*)&msg);
+         Disc_Shutdown();
+         free(path_lower);
+         return false;
+      }
+      /* (nothing can be written there) */
+      extract_directory(g_save_dir, info->path, sizeof(g_save_dir));
+      strlcat(g_save_dir, "/tyrquake", sizeof(g_save_dir));
+      if (path_is_directory(g_save_dir) || path_mkdir(g_save_dir))
+         use_external_savedir = true;
+      strlcpy(path_lower, g_rom_dir + sizeof(DISC_ROOT), strlen(path_lower) + 1);
+   }
+
    if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &base_save_dir) && base_save_dir)
    {
 		if (!string_is_empty(base_save_dir))
@@ -1356,6 +1487,15 @@ bool retro_load_game(const struct retro_game_info *info)
       log_cb(RETRO_LOG_INFO, "Rumble environment not supported.\n");
 
    MEMSIZE_MB = DEFAULT_MEMSIZE_MB;
+#ifdef HAVE_HALFLIFE
+   /* (its levels bring more models, and larger ones) */
+   {
+      char list[PATH_MAX_LENGTH];
+      fill_pathname_join(list, g_rom_dir, "liblist.gam", sizeof(list));
+      if (path_is_valid(list) && MEMSIZE_MB < 128)
+         MEMSIZE_MB = 128;
+   }
+#endif
 
    if ( strstr(path_lower, "id1") ||
         strstr(path_lower, "quoth") ||
@@ -1439,6 +1579,12 @@ bool retro_load_game(const struct retro_game_info *info)
       parms.argc++;
       strlcpy(game_name, path_basename(g_rom_dir), sizeof(game_name));
       argv[2] = game_name;
+      if (hl_base[0])
+      {
+         argv[3]    = "-hlbase";
+         argv[4]    = hl_base;
+         parms.argc = 5;
+      }
 
       extract_directory(tmp_dir, g_rom_dir, sizeof(tmp_dir));
       strlcpy(g_rom_dir, tmp_dir, sizeof(g_rom_dir));
@@ -1489,7 +1635,21 @@ bool retro_load_game(const struct retro_game_info *info)
     * game for the first time. */
    fill_pathname_join(cfg_file, g_save_dir, "config.cfg", sizeof(cfg_file));
 
-   if (!path_is_valid(cfg_file))
+   if (!path_is_valid(cfg_file) && COM_HalfLifeStart(false))
+   {
+       static const char *const binds[][2] = {
+          {"a", "+moveleft"}, {"d", "+moveright"}, {"w", "+forward"},
+          {"s", "+back"}, {"e", "+use"}, {"r", "+reload"}, {"q", "invprev"},
+          {"f", "impulse 100"}, {"c", "+duck"}, {"LCTRL", "+duck"},
+          {"SPACE", "+jump"}, {"MOUSE1", "+attack"}, {"MOUSE2", "+attack2"},
+          {"MWHEELUP", "invprev"}, {"MWHEELDOWN", "invnext"},
+          {"'", "toggleconsole"}, {"~", "toggleconsole"}, {"`", "toggleconsole"}
+       };
+       for (i = 0; i < sizeof(binds) / sizeof(binds[0]); i++)
+          Cmd_ExecuteString(va("bind %s \"%s\"", binds[i][0], binds[i][1]), src_command);
+       gp_layout_set(&halflife);
+   }
+   else if (!path_is_valid(cfg_file))
    {
        Cvar_Set("gamma", "0.95");
        Cmd_ExecuteString("bind ' \"toggleconsole\"", src_command);

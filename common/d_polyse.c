@@ -193,6 +193,7 @@ static byte *skinstart;
 
 void D_PolysetDrawSpans8(spanpackage_t *pspanpackage);
 void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage);
+static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage);
 void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage);
 void D_PolysetCalcGradients(int skinwidth);
 void D_PolysetSetEdgeTable(void);
@@ -200,6 +201,9 @@ void D_RasterizeAliasPolySmooth(void);
 void D_PolysetScanLeftEdge(int height);
 
 extern int coloredlights;
+
+/* Not 0 for a model of Half-Life's: 2 where its skin has holes (texel 255) */
+int d_polyset_holes;
 
 static void D_DrawSubdiv(void);
 static void D_DrawNonSubdiv(void);
@@ -254,7 +258,7 @@ D_PolysetDraw(void)
     * What alias.comp does not do is drawn here: Phong shading,
     * coloured light, and the models far away (drawtype), whose
     * few pixels cost less to draw than to hand over. */
-   if (g_rhi
+   if (g_rhi && !d_polyset_holes
        && g_rhi->dispatch_3d_alias
        && RHI_GPU_3D()
        && !r_phongshading.value && !coloredlights
@@ -1213,6 +1217,79 @@ void D_PolysetDrawSpans8(spanpackage_t *pspanpackage)
    } while (pspanpackage->count != -999999);
 }
 
+/* The same for a skin with holes */
+static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
+{
+   byte *lpdest;
+   byte *lptex;
+   int lsfrac, ltfrac;
+   int llight;
+   int lzi;
+   int16_t *lpz;
+
+   const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
+
+   do
+   {
+      int lcount = d_aspancount - pspanpackage->count;
+
+      errorterm += erroradjustup;
+      if (errorterm >= 0)
+      {
+         d_aspancount += d_countextrastep;
+         errorterm -= erroradjustdown;
+      }
+      else
+         d_aspancount += ubasestep;
+
+      if (lcount > 0)
+      {
+         /* Compute the span's screen-space (x, y) once, then walk
+          * x along with lpdest in the inner loop.  The framebuffer
+          * is a flat byte array of size screenwidth * screenheight,
+          * so y = offset / screenwidth and the span's starting x
+          * is the remainder. */
+         const int span_offset = (int)((byte*)pspanpackage->pdest - (byte*)d_viewbuffer);
+         const int span_y      = span_offset / screenwidth;
+         int       span_x      = span_offset - span_y * screenwidth;
+         const int *drow       = dtab[span_y & 3];
+
+         lpdest = (byte*)pspanpackage->pdest;
+         lptex = pspanpackage->ptex;
+         lpz = pspanpackage->pz;
+         lsfrac = pspanpackage->sfrac;
+         ltfrac = pspanpackage->tfrac;
+         llight = pspanpackage->light;
+         lzi = pspanpackage->zi;
+
+         do
+         {
+            if ((lzi >> 16) >= *lpz && *lptex != 255) {
+               int dlight = llight + drow[span_x & 3];
+               *lpdest = ((byte *)acolormap)[*lptex + (dlight & 0xFF00)];
+               *lpz = lzi >> 16;
+            }
+            lpdest++;
+            span_x++;
+            lzi += r_zistepx;
+            lpz++;
+            llight += r_lstepx;
+            lptex += a_ststepxwhole;
+            lsfrac += a_sstepxfrac;
+            lptex += lsfrac >> 16;
+            lsfrac &= 0xFFFF;
+            ltfrac += a_tstepxfrac;
+            if (ltfrac & 0x10000) {
+               lptex += r_affinetridesc.skinwidth;
+               ltfrac &= 0xFFFF;
+            }
+         } while (--lcount);
+      }
+
+      pspanpackage++;
+   } while (pspanpackage->count != -999999);
+}
+
 /* leilei - quickly hacked colored lighting on models */
 void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 {
@@ -1516,7 +1593,11 @@ void D_RasterizeAliasPolySmooth(void)
    originalcount = a_spans[initialrightheight].count;
    a_spans[initialrightheight].count = -999999;	/* mark end of the spanpackages */
 
-   if (r_phongshading.value && coloredlights)
+   if (d_polyset_holes == 2)
+      D_PolysetDrawSpansHoles(a_spans);
+   else if (d_polyset_holes)
+      D_PolysetDrawSpans8(a_spans);
+   else if (r_phongshading.value && coloredlights)
       D_PolysetDrawSpansPhongRGB(a_spans);
    else if (r_phongshading.value)
       D_PolysetDrawSpansPhong8(a_spans);
@@ -1548,7 +1629,11 @@ void D_RasterizeAliasPolySmooth(void)
       a_spans[initialrightheight + height].count = -999999;
       /* mark end of the spanpackages */
 
-      if (r_phongshading.value && coloredlights)
+      if (d_polyset_holes == 2)
+         D_PolysetDrawSpansHoles(pstart);
+      else if (d_polyset_holes)
+         D_PolysetDrawSpans8(pstart);
+      else if (r_phongshading.value && coloredlights)
          D_PolysetDrawSpansPhongRGB(pstart);
       else if (r_phongshading.value)
          D_PolysetDrawSpansPhong8(pstart);

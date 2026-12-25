@@ -50,6 +50,17 @@ ifeq ($(RHI_HAVE_D3D12), 1)
 CFLAGS  += -DRHI_HAVE_D3D12
 endif
 
+# Half-Life: its game library runs in an i386 of our own, in 96 MB, with its
+# structures in place.  So not where the bytes go the other way round, nor
+# where there is little memory.
+ifeq (,$(filter $(platform),ps3 sncps3 psl1ght xenon ngc wii wiiu psp1 ctr vita gcw0 miyoo emscripten xbox1_msvc2003 xbox360_msvc2010 windows_msvc2003_x86 windows_msvc2005_x86 rpi1))
+HAVE_HALFLIFE ?= 1
+endif
+HAVE_HALFLIFE ?= 0
+ifeq ($(HAVE_HALFLIFE), 1)
+INCFLAGS += -DHAVE_HALFLIFE
+endif
+
 SOURCES_C :=  \
 	$(CORE_DIR)/common/cl_input.c \
 	$(CORE_DIR)/common/cd_common.c \
@@ -81,6 +92,10 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/mathlib.c \
 	$(CORE_DIR)/common/menu.c \
 	$(CORE_DIR)/common/halflife.c \
+	$(CORE_DIR)/common/hl_studio.c \
+	$(CORE_DIR)/common/r_studio.c \
+	$(CORE_DIR)/common/disc.c \
+	$(CORE_DIR)/common/standin.c \
 	$(CORE_DIR)/common/model.c \
 	$(CORE_DIR)/common/net_common.c \
 	$(CORE_DIR)/common/net_loop.c \
@@ -141,10 +156,23 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/zone.c \
 	$(CORE_DIR)/common/world.c
 
+ifeq ($(HAVE_HALFLIFE), 1)
+SOURCES_C += \
+	$(CORE_DIR)/common/hl_client.c \
+	$(CORE_DIR)/common/hl_game.c \
+	$(CORE_DIR)/common/hl_move.c \
+	$(CORE_DIR)/common/hl_phys.c \
+	$(CORE_DIR)/common/hl_save.c \
+	$(CORE_DIR)/common/hl_world.c \
+	$(CORE_DIR)/common/hl_guest.c \
+	$(CORE_DIR)/common/hl_x86.c
+endif
+
 ifneq ($(STATIC_LINKING),1)
 	SOURCES_C += \
 		     $(LIBRETRO_COMM_DIR)/file/retro_dirent.c \
 		     $(LIBRETRO_COMM_DIR)/encodings/encoding_utf.c \
+		     $(LIBRETRO_COMM_DIR)/encodings/encoding_deflate.c \
 		     $(LIBRETRO_COMM_DIR)/string/stdstring.c \
 		     $(LIBRETRO_COMM_DIR)/string/rstrtod.c \
 		     $(LIBRETRO_COMM_DIR)/streams/file_stream.c \

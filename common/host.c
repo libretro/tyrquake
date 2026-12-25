@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "draw.h"
+#include "hl_server.h"
 #include "host.h"
 #include "input.h"
 #include "keys.h"
@@ -697,7 +698,9 @@ void Host_Frame(float time)
    /* check for commands typed to the host */
    Host_GetConsoleCommands();
 
-   if (sv.active)
+   if (HL_Active())
+      HL_Frame();
+   else if (sv.active)
       Host_ServerFrame();
 
    /* ------------------- */
@@ -716,7 +719,9 @@ void Host_Frame(float time)
    host_time += host_frametime;
 
    /* fetch results from server */
-   if (cls.state >= ca_connected)
+   if (HL_Active())
+      HL_ReadFromServer();
+   else if (cls.state >= ca_connected)
       CL_ReadFromServer();
 
    SCR_UpdateScreen();
@@ -839,6 +844,7 @@ Host_Init(quakeparms_t *parms)
 
 	Sbar_Init();
 	CL_Init();
+	HL_Init();
 
 	IN_Init();
     }
@@ -888,6 +894,7 @@ Host_Shutdown(void)
 
     Host_WriteConfiguration();
 
+    HL_Shutdown();
     CDAudio_Shutdown();
     NET_Shutdown();
     BGM_Shutdown();

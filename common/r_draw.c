@@ -361,6 +361,8 @@ static qboolean R_EmitCachedEdge(void)
  * second of two, and what has holes in the third, which every frame has. */
 static qboolean R_OtherPass(const msurface_t *surf)
 {
+   if (r_renderpass == 4)
+      return false;		/* (glass, chosen by who it belongs to) */
    if (surf->flags & SURF_DRAWFENCE)
    {
       if (r_renderpass == 3)

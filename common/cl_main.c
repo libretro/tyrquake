@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "render.h"
 #include "screen.h"
 #include "server.h"
@@ -241,6 +242,10 @@ This is also called on Host_Error, so it shouldn't cause any errors
 void CL_Disconnect(void)
 {
    int i;
+
+   /* (Half-Life's game is its own server, with no line to it) */
+   if (HL_StopGame())
+      cls.state = ca_disconnected;
 
    /* stop sounds (especially looping!) */
    S_StopAllSounds(true);
@@ -831,7 +836,7 @@ void CL_SendCmd(void)
 {
    usercmd_t cmd;
 
-   if (cls.state < ca_connected)
+   if (cls.state < ca_connected || HL_Active())
       return;
 
    if (cls.state == ca_active)

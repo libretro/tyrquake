@@ -593,6 +593,11 @@ static void R_BuildLightMap(void)
    int size = smax * tmax;
    byte *lightmap = surf->samples;
 
+   if (r_drawsurf.lightadj[0] == LIGHTADJ_UNLIT)
+   {
+      R_LightMapFill(blocklights, size, (255 * 256 - 128 * 256) >> (8 - VID_CBITS));
+      return;
+   }
    if (r_fullbright.value || !cl.worldmodel->lightdata)
    {
       R_LightMapFill(blocklights, size, 0);
@@ -638,6 +643,11 @@ static void R_BuildLightMapRGB (void)
 	size = smax*tmax*3;
 	lightmap = surf->samples;
 
+	if (r_drawsurf.lightadj[0] == LIGHTADJ_UNLIT)
+	{
+		R_LightMapFill(blocklights, size, 128 << 8);
+		return;
+	}
 	if (/* r_fullbright.value || */ !cl.worldmodel->lightdata)
 	{
 		for (i=0 ; i<size ; i++)

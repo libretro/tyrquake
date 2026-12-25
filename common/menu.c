@@ -30,6 +30,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "menu.h"
 #include "net.h"
 #include "quakedef.h"
+#include "hl_server.h"
+#include "standin.h"
 #include "r_subdiv.h"
 #include "render.h"
 #include "screen.h"
@@ -123,7 +125,7 @@ char m_return_reason[32];
 int m_return_state;
 
 enum m_state_enum {
-    m_none, m_main, m_singleplayer, m_load, m_save, m_multiplayer, m_setup,
+    m_none, m_main, m_halflife, m_singleplayer, m_load, m_save, m_multiplayer, m_setup,
     m_options, m_optionsinput, m_optionsvideo, m_optionsaudio, m_optionsgame,
     m_video, m_keys, m_help, m_quit, m_lanconfig, m_gameoptions,
     m_search, m_slist, m_net
@@ -188,7 +190,12 @@ M_DrawTransPic(int x, int y, const qpic_t *pic)
 void
 M_DrawPic(int x, int y, const qpic_t *pic)
 {
-    int scale = SCR_GetUIScale();
+    const int scale = SCR_GetUIScale();
+
+    if (Standin_Active()) {
+	M_DrawTransPic(x, y, pic);
+	return;
+    }
     Draw_PicScaled(x * scale + ((vid.width - 320 * scale) >> 1),
 		   y * scale, pic, scale);
 }
@@ -474,6 +481,10 @@ M_SinglePlayer_Key(int key)
 
 	switch (m_singleplayer_cursor) {
 	case 0:
+	    if (COM_HalfLifeStart(false)) {
+		m_state = m_halflife;
+		break;
+	    }
 	    key_dest = key_game;
 	    if (sv.active)
 		Cbuf_AddText("disconnect\n");
@@ -490,6 +501,62 @@ M_SinglePlayer_Key(int key)
 	    M_Menu_Save_f();
 	    break;
 	}
+    }
+}
+
+/* ============================================================================= */
+/* A NEW GAME OF HALF-LIFE */
+
+static const char *const m_halflife_items[] = {
+    "Easy", "Medium", "Difficult", "Hazard Course"
+};
+#define HALFLIFE_ITEMS 4
+static int m_halflife_cursor = 1;
+
+static void
+M_HalfLife_Draw(void)
+{
+    int i;
+
+    M_PrintWhite(112, 32, "NEW GAME");
+    for (i = 0; i < HALFLIFE_ITEMS; i++)
+	if (i < 3 || COM_HalfLifeStart(true))
+	    M_Print(112, 56 + 16 * i, m_halflife_items[i]);
+    M_DrawCharacter(96, 56 + 16 * m_halflife_cursor,
+		    12 + ((int)(realtime * 4) & 1));
+}
+
+static void
+M_HalfLife_Key(int key)
+{
+    const int items = COM_HalfLifeStart(true) ? HALFLIFE_ITEMS : 3;
+
+    switch (key) {
+    case K_JOY_B:
+    case K_ESCAPE:
+	M_Menu_SinglePlayer_f();
+	break;
+    case K_JOY_DOWN:
+    case K_DOWNARROW:
+	S_LocalSound("misc/menu1.wav");
+	m_halflife_cursor = (m_halflife_cursor + 1) % items;
+	break;
+    case K_JOY_UP:
+    case K_UPARROW:
+	S_LocalSound("misc/menu1.wav");
+	m_halflife_cursor = (m_halflife_cursor + items - 1) % items;
+	break;
+    case K_JOY_A:
+    case K_ENTER:
+	key_dest = key_game;
+	m_state = m_none;
+	if (sv.active)
+	    Cbuf_AddText("disconnect\n");
+	if (m_halflife_cursor < 3)
+	    Cbuf_AddText("skill %d\n", m_halflife_cursor);
+	Cbuf_AddText("maxplayers 1\n");
+	Cbuf_AddText("map \"%s\"\n", COM_HalfLifeStart(m_halflife_cursor == 3));
+	break;
     }
 }
 
@@ -566,7 +633,7 @@ static void M_Menu_Load_f(void)
 
 static void M_Menu_Save_f(void)
 {
-   if (!sv.active)
+   if (!sv.active && !HL_Active())
       return;
    if (cl.intermission)
       return;
@@ -3327,6 +3394,10 @@ M_Draw(void)
          M_Main_Draw();
          break;
 
+      case m_halflife:
+         M_HalfLife_Draw();
+         break;
+
       case m_singleplayer:
          M_SinglePlayer_Draw();
          break;
@@ -3420,6 +3491,10 @@ M_Keydown(int key)
 
     case m_main:
 	M_Main_Key(key);
+	return;
+
+    case m_halflife:
+	M_HalfLife_Key(key);
 	return;
 
     case m_singleplayer:

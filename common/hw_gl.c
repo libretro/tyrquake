@@ -49,6 +49,7 @@ typedef ptrdiff_t     GLsizeiptr;
 
 #define GL_TRIANGLES 0x0004
 #define GL_LESS 0x0201
+#define GL_EQUAL 0x0202
 #define GL_LEQUAL 0x0203
 #define GL_GREATER 0x0204
 #define GL_SRC_ALPHA 0x0302
@@ -902,7 +903,7 @@ static void gl_set_pipe(int pipe)
         /* Unit 1 is the lightmap, on lit world surfaces only. */
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
-                     || pipe == HW_PIPE_2D);
+                     || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -941,7 +942,8 @@ static void gl_set_pipe(int pipe)
             gl.TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE,
                        (vcolor || p->blend) ? GL_MODULATE : GL_REPLACE);
         }
-        gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D ? 0.004f : 0.25f);
+        gl.AlphaFunc(GL_GREATER, pipe == HW_PIPE_2D || pipe == HW_PIPE_SHADOW
+                     ? 0.004f : 0.25f);
     }
 }
 
@@ -1131,7 +1133,10 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             gl.TexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_REPLACE);
             gl.AlphaFunc(GL_LESS, 0.75f);
             gl.DepthMask(0);
+            /* (a hole's texels are below that too, but left no depth) */
+            gl.DepthFunc(GL_EQUAL);
             gl.DrawElements(GL_TRIANGLES, (GLsizei)d->count, GL_UNSIGNED_INT, index_base + d->first);
+            gl.DepthFunc(GL_LEQUAL);
             cur_pipe = -1;
         }
     }

@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "cvar.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "shell.h"
 #include "sys.h"
 #include "zone.h"
@@ -708,6 +709,12 @@ Sends the entire command line over to the server
 void
 Cmd_ForwardToServer(void)
 {
+    /* (Half-Life's game is not at the end of a line) */
+    if (HL_Active()) {
+	(void)HL_ConsoleCommand();
+	return;
+    }
+
     if (cls.state < ca_connected) {
 	Con_Printf("Can't \"%s\", not connected\n", Cmd_Argv(0));
 	return;
@@ -762,6 +769,9 @@ Cmd_ExecuteString(const char *text, cmd_source_t src)
 	Cbuf_InsertText(a->value);
 	return;
     }
+
+    if (HL_ConsoleCommand())
+	return;
 
 /* check cvars */
     if (!Cvar_Command() && (cl_warncmd.value || developer.value))

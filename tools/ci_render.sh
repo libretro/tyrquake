@@ -16,7 +16,7 @@
 # which blends every model on the CPU, writes out every particle there
 # and puts moving lights into the lightmaps> has its picture compared
 # with the core's.
-# CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300">
+# CORE_NOSOCK=<core built with HAVE_NETWORKING=0 CC="cc -DCORE_STATE_KB=300 -DCONSOLE_TO_LOG -DX86_JUMPS=2000000">
 # runs the link cable and save states over that one as well.
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
@@ -399,6 +399,132 @@ else
     tail -n 5 "${OUT}/log"
     fail=1
 fi
+
+# A game of Half-Life's: a small library of our own (tools/halflife_game.c,
+# built for 32 bit Windows as theirs is) with a pack and two levels, from
+# the directory it is installed in, from a disc that has it in the open and
+# from one that has it in a setup program (tools/halflife_disc.py).  The
+# library's sums must come out as this machine has them; its things are
+# spawned, think, are touched, lead to the next level and come back with a
+# saved game; and all three ways draw the same.
+hl_run() {          # <core> <content> <name> <commands> <arguments...>
+    core="$1"; content="$2"; name="$3"; cmds="$4"; shift 4
+    [ -n "${KEEP_SAVE:-}" ] || rm -rf "${OUT}/save"
+    mkdir -p "${OUT}/save/valve"
+    printf '%b' "${cmds}" > "${OUT}/save/valve/autoexec.cfg"
+    "${HL}" "${core}" "${OUT}/play/${content}" --quiet --save "${OUT}/save" \
+        --opt tyrquake_resolution=320x240 --out "${OUT}/play/${name}" "$@" \
+        > "${OUT}/log" 2>&1
+}
+hl_ok() {           # <status> <what>
+    if [ "$1" -eq 0 ]; then
+        echo "ok    half-life game, $2"
+    else
+        echo "FAIL  half-life game, $2"
+        grep -a TEST "${OUT}/log" | tail -n 30
+        tail -n 5 "${OUT}/log"
+        fail=1
+    fi
+}
+rm -rf "${OUT}/play"
+mkdir -p "${OUT}/play"
+SUMS=$(sh tools/halflife_game.sh "${OUT}/play/hl.dll" 2> "${OUT}/log")
+[ -n "${SUMS}" ] && python3 tools/halflife_disc.py "${OUT}/play/hl.dll" \
+    "${OUT}/half" "${OUT}/play" > "${OUT}/log" 2>&1
+hl_ok $? "the library and its discs are built"
+SCENE="r_drawviewmodel 0\nmap hltest1\n"
+for from in installed/valve/pak0.pak open.iso disc.iso; do
+    name=$(echo "${from}" | cut -c1-4)
+    hl_run "${CORE}" "${from}" "${name}" "${SCENE}" --frames 151 --near 2 --dump 80,150 \
+        && ! cmp -s "${OUT}/play/${name}_00080.ppm" "${OUT}/play/${name}_00150.ppm" \
+        && python3 tools/frames_same.py "${OUT}/play/inst" "${OUT}/play/${name}" > "${OUT}/log" 2>&1
+    hl_ok $? "from ${from}"
+done
+# A file of the game's directory beside the disc goes before the disc's
+mkdir -p "${OUT}/play/beside/valve"
+cp "${OUT}/play/disc.iso" "${OUT}/play/beside/disc.iso"
+printf 'game "x"\nstartmap "hltest2"\ngamedll "dlls/none.dll"\n' > "${OUT}/play/beside/valve/liblist.gam"
+hl_run "${CORE}" beside/disc.iso over "${SCENE}" --frames 151 --near 2 --dump 80 \
+    && ! cmp -s "${OUT}/play/inst_00080.ppm" "${OUT}/play/over_00080.ppm"
+hl_ok $? "a file beside the disc goes before the disc's"
+rm -rf "${OUT}/play/beside"
+if [ -n "${CORE_NOSOCK:-}" ]; then
+    W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
+    hl_run "${CORE_NOSOCK}" disc.iso said \
+        "developer 1\nmap hltest1\n${W100}save t1\n${W100}load t1\n" --frames 260
+    status=$?
+    [ "$(grep -c "TEST sums ${SUMS}" "${OUT}/log")" = 3 ] || status=1
+    for line in "TEST curves 0" "TEST words one -2 3.250 4 5a" \
+                'TEST spawn test_clock "hltest2" at 10 -20 30' \
+                "TEST thought 3 on hltest1" "TEST touched by the player" \
+                "TEST player back with 77, moved 0 0 8" "TEST thought 3 on hltest2" \
+                "TEST global 1" "TEST player back with 77, moved 0 0 0" "TEST clock back with"; do
+        grep -q -- "${line}" "${OUT}/log" || { echo "missing: ${line}"; status=1; }
+    done
+    hl_ok ${status} "its sums, its levels, a saved game"
+    # and that one in a core that has just been started
+    cp "${OUT}/save/valve/t1.sav" "${OUT}/play/t1.sav" 2> /dev/null
+    KEEP_SAVE=1
+    hl_run "${CORE_NOSOCK}" open.iso said "developer 1\nload t1\n" --frames 60 \
+        && grep -q "TEST player back with 77" "${OUT}/log" \
+        && grep -q "TEST thought .* on hltest2" "${OUT}/log"
+    hl_ok $? "a saved game in a new core"
+    KEEP_SAVE=""
+fi
+# The model on its bones, with holes in its skin, and a grate that is seen
+# through: the same in every renderer.
+SCENE="r_drawviewmodel 0\nmap hltest2\n"
+hl_run "${CORE}" open.iso sw "${SCENE}" --frames 151 --near 2 --dump 150 \
+    --opt tyrquake_renderer=software
+hl_ok $? "drawn by software"
+hl_near() {
+    what="$1"; shift
+    hl_run "${CORE}" open.iso hw "${SCENE}" --frames 151 --near 2 --dump 150 \
+        --expect "${what%%,*}" "$@" \
+        && python3 tools/frames_near.py "${OUT}/play/sw_00150.ppm" "${OUT}/play/hw_00150.ppm" \
+            > "${OUT}/log" 2>&1
+    hl_ok $? "drawn by ${what}"
+}
+hl_near "vulkan rasteriser" ${VK}
+hl_near "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
+hl_near "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+hl_near "opengl, arb2"      --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+hl_near "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+# Damaged: the disc's own lists, its setup program's, the library's head
+# and its code, the model and a saved game.  None of it ends the core.
+hl_damaged() {      # <name> <count> <file> <as> <commands> [first last]
+    what="$1"; count="$2"; file="$3"; as="$4"; cmds="$5"; shift 5
+    rm -rf "${OUT}/damaged"
+    bad=""
+    python3 tools/damaged_copies.py "${file}" "${count}" "${OUT}/damaged" "${as}" "$@" \
+        > "${OUT}/log" 2>&1 || bad="(none made)"
+    bad="${bad}$(find "${OUT}/damaged" -mindepth 1 -maxdepth 1 -type d | sort \
+        | PLAY="${cmds}" HL="${HL}" CORE="${CORE}" FROM="${OUT}/play" xargs -P "$(nproc)" -I '{}' sh -c '
+            mkdir -p "$1/save/valve"
+            printf "%b" "${PLAY}" > "$1/save/valve/autoexec.cfg"
+            game="$1/disc.iso"
+            if [ ! -f "${game}" ]; then
+                game="$1/valve/pak0.pak"
+                mkdir -p "$1/valve/dlls"
+                for f in pak0.pak liblist.gam dlls/hl.dll; do
+                    [ -e "$1/valve/$f" ] || ln -s "${FROM}/installed/valve/$f" "$1/valve/$f"
+                done
+            fi
+            timeout 150 "${HL}" "${CORE}" "${game}" --quiet \
+                --save "$1/save" --frames 60 > "$1/log" 2>&1
+            [ $? -le 1 ] || printf " %s" "${1##*/}"' sh '{}')"
+    [ -z "${bad}" ]
+    hl_ok $? "damaged ${what} is survived${bad:+:}${bad}"
+}
+AT=$(python3 -c "
+import sys
+print(open(sys.argv[1], 'rb').read().find(b'MZ'))" "${OUT}/play/disc.iso")
+hl_damaged "disc"          40 "${OUT}/play/disc.iso" disc.iso 'map hltest1\n' 32768 53248
+hl_damaged "setup program" 40 "${OUT}/play/disc.iso" disc.iso 'map hltest1\n' "${AT}" $((AT + 4000))
+hl_damaged "library"       60 "${OUT}/play/hl.dll" valve/dlls/hl.dll 'map hltest1\n'
+[ -f "${OUT}/play/t1.sav" ] \
+    && hl_damaged "saved game" 40 "${OUT}/play/t1.sav" save/valve/t1.sav 'load t1\n'
+rm -rf "${OUT}/damaged" "${OUT}/play"
 
 # Sound.  A battle's worth of effects must come out audible and under
 # full scale, through both callbacks; and the mixer's vector loops must

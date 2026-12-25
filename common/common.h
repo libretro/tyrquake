@@ -193,6 +193,8 @@ void COM_InitArgv(int argc, const char **argv);
 
 const char *COM_SkipPath(const char *pathname);
 const char *COM_FileExtension(const char *in);
+const char *COM_HalfLifeDir(int n);
+const char *COM_HalfLifeStart(qboolean training);	/* a level, or NULL */
 qboolean COM_FileExists(const char *filename);
 void COM_StripExtension(char *filename);
 void COM_DefaultExtension(char *path, size_t pathsize, const char *extension);

@@ -41,7 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define WARP_HEIGHT		720
 
 /* FIXME - was NQ=480, QW=200 - does it matter? */
-#define MAX_LBM_HEIGHT	480
+#define MAX_LBM_HEIGHT	1024
 
 typedef struct {
     float u, v;
@@ -106,6 +106,16 @@ typedef struct {
     float nearzi;
 } spritedesc_t;
 
+/* How a sprite of Half-Life's is drawn: its size, and whether it is laid
+ * over what is there (its colours added, or so much of them mixed in) */
+typedef struct {
+    float scale;
+    enum { SPRITE_SOLID = 0, SPRITE_MIX, SPRITE_ADD } mode;
+    int alpha;
+    byte color[3];
+} spritelook_t;
+extern spritelook_t r_spritelook;
+
 extern int r_framecount;	/* sequence # of current frame since Quake started */
 extern qboolean r_recursiveaffinetriangles;	/* true if a driver wants to use */
 
@@ -169,11 +179,13 @@ extern void *acolormap;		/* FIXME: should go away */
 
 /* callbacks to Quake */
 
+#define LIGHTADJ_UNLIT (-1)
+
 typedef struct {
     pixel_t *surfdat;		/* destination for generated surface */
     int rowbytes;		/* destination logical width in bytes */
     msurface_t *surf;		/* description for surface to generate */
-    fixed8_t lightadj[MAXLIGHTMAPS];
+    fixed8_t lightadj[MAXLIGHTMAPS];	/* or LIGHTADJ_UNLIT in the first */
 
     /* adjust for lightmap levels for dynamic lighting */
     texture_t *texture;		/* corrected for animating textures */

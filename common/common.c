@@ -43,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "shell.h"
 #include "sys.h"
+#include "standin.h"
 #include "zone.h"
 
 #include <streams/file_stream.h>
@@ -1041,6 +1042,7 @@ void COM_Init(void)
    Cmd_AddCommand("path", COM_Path_f);
 
    COM_InitFilesystem();
+   Standin_Init();
    COM_CheckRegistered();
 }
 
@@ -1131,21 +1133,74 @@ typedef struct searchpath_s {
 
 static searchpath_t *com_searchpaths;
 
+/* The n-th Half-Life directory, the one looked in first being 0 */
+const char *COM_HalfLifeDir(int n)
+{
+   const searchpath_t *search;
+
+   for (search = com_searchpaths; search; search = search->next)
+      if (search->halflife && !search->pack && n-- == 0)
+         return search->filename;
+   return NULL;
+}
+
+/* Where the game begins, as its liblist.gam has it */
+const char *COM_HalfLifeStart(qboolean training)
+{
+   static char level[2][64];
+   static char read_of[MAX_OSPATH];
+   const char *dir = COM_HalfLifeDir(0);
+   char line[256], path[MAX_OSPATH];
+   RFILE *f;
+
+   if (!dir)
+      return NULL;
+   if (strcmp(read_of, dir))
+   {
+      strlcpy(read_of, dir, sizeof(read_of));
+      level[0][0] = level[1][0] = '\0';
+      if (COM_JoinPath(path, sizeof(path), dir, '/', "liblist.gam") < 0
+            || !(f = rfopen(path, "rb")))
+         return NULL;
+      while (rfgets(line, sizeof(line), f))
+      {
+         const char *data = COM_Parse(line);
+         const int which  = !data ? -1 : !strcasecmp(com_token, "startmap") ? 0
+            : !strcasecmp(com_token, "trainmap") ? 1 : -1;
+         if (which >= 0 && COM_Parse(data))
+            strlcpy(level[which], com_token, sizeof(level[which]));
+      }
+      rfclose(f);
+   }
+   return level[training ? 1 : 0][0] ? level[training ? 1 : 0] : NULL;
+}
+
 /*
 ================
 COM_NotHere
 
-A Half-Life directory, put over Quake's, is there for its levels.  Its
-pictures, its settings and what else has the same name in both games are
+A Half-Life directory, put over Quake's, is there for its levels and what
+is in them.  Its pictures, its settings and what else has the same name in both games are
 Quake's.
 ================
 */
+/* (Half-Life's names are written with capitals here and without there) */
+static qboolean COM_SameName(const char *a, const char *b, qboolean halflife)
+{
+   return *a == *b ? !strcmp(a, b) || (halflife && !strcasecmp(a, b))
+      : halflife && !strcasecmp(a, b);
+}
+
 static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
 {
    if (!search->halflife)
       return false;
    if (!strncmp(filename, "maps/", 5) || !strncmp(filename, "sound/", 6)
+         || !strncmp(filename, "models/", 7) || !strncmp(filename, "sprites/", 8)
          || !strncmp(filename, "gfx/env/", 8))
+      return false;
+   if (!strcmp(filename, "titles.txt")
+         || (!strncmp(filename, "skill", 5) && COM_CheckExtension(filename, ".cfg")))
       return false;
    return strchr(filename, '/') || !strcmp(filename, "gfx.wad")
       || !COM_CheckExtension(filename, ".wad");
@@ -1175,6 +1230,25 @@ static int COM_filelength(RFILE *f)
    if (end < 0)
       return -1;
    return (int)end;
+}
+
+/* Whether a directory has the file, and where.  One of Half-Life's is also
+ * found in small letters, for where that is not the same. */
+static qboolean COM_LoosePath(const searchpath_t *search, const char *filename,
+      char *path, size_t size)
+{
+   char *c;
+
+   if (COM_JoinPath(path, size, search->filename, '/', filename) < 0)
+      return false;
+   if (path_is_valid(path))
+      return true;
+   if (!search->halflife)
+      return false;
+   for (c = path + strlen(search->filename); *c; c++)
+      if (*c >= 'A' && *c <= 'Z')
+         *c += 'a' - 'A';
+   return path_is_valid(path);
 }
 
 static int COM_FileOpenRead(const char *path, RFILE **hndl)
@@ -1273,7 +1347,7 @@ int COM_FOpenFile(const char *filename, RFILE **file)
          /* look through all the pak file elements */
          pak = search->pack;
          for (i = 0; i < pak->numfiles; i++)
-            if (!strcmp(pak->files[i].name, filename))
+            if (COM_SameName(pak->files[i].name, filename, search->halflife))
             {	/* found it! */
                /* open a new file on the pakfile */
                *file = rfopen(pak->filename, "rb");
@@ -1286,15 +1360,13 @@ int COM_FOpenFile(const char *filename, RFILE **file)
             }
       } else {
          /* check a file in the directory tree */
-         if (!static_registered)
+         if (!static_registered && !search->halflife)
          {
             /* if not a registered version, don't ever go beyond base */
             if (strchr(filename, '/') || strchr(filename, '\\'))
                continue;
          }
-         if (COM_JoinPath(path, sizeof(path), search->filename, '/', filename) < 0)
-            continue;
-         if (!path_is_valid(path))
+         if (!COM_LoosePath(search, filename, path, sizeof(path)))
             continue;
 
          *file        = rfopen(path, "rb");
@@ -1336,7 +1408,7 @@ qboolean COM_FileExists (const char *filename)
          /* look through all the pak file elements */
          pak = search->pack;
          for (i = 0; i < pak->numfiles; i++)
-            if (!strcmp(pak->files[i].name, filename))
+            if (COM_SameName(pak->files[i].name, filename, search->halflife))
             {	/* found it! */
                com_filesize = pak->files[i].filelen;
                file_from_pak = 1;
@@ -1344,15 +1416,13 @@ qboolean COM_FileExists (const char *filename)
             }
       } else {
          /* check a file in the directory tree */
-         if (!static_registered)
+         if (!static_registered && !search->halflife)
          {
             /* if not a registered version, don't ever go beyond base */
             if (strchr(filename, '/') || strchr(filename, '\\'))
                continue;
          }
-         if (COM_JoinPath(path, sizeof(path), search->filename, '/', filename) < 0)
-            continue;
-         if (!path_is_valid(path))
+         if (!COM_LoosePath(search, filename, path, sizeof(path)))
             continue;
 
          return true;
@@ -1505,7 +1575,7 @@ static int COM_FindPakFile(const char *filename, pack_t **pak_out)
          if (!pak->handle)
             continue;
          for (i = 0; i < pak->numfiles; i++)
-            if (!strcmp(pak->files[i].name, filename))
+            if (COM_SameName(pak->files[i].name, filename, search->halflife))
             {
                *pak_out = pak;
                return i;
@@ -1513,12 +1583,10 @@ static int COM_FindPakFile(const char *filename, pack_t **pak_out)
       }
       else
       {
-         if (!static_registered
+         if (!static_registered && !search->halflife
                && (strchr(filename, '/') || strchr(filename, '\\')))
             continue;
-         if (COM_JoinPath(path, sizeof(path), search->filename, '/', filename) < 0)
-            continue;
-         if (path_is_valid(path))
+         if (COM_LoosePath(search, filename, path, sizeof(path)))
             return -1;
       }
    }
@@ -1556,8 +1624,9 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
 {
    RFILE *f = NULL;
    byte *buf = NULL;			/* quiet compiler warning */
+   byte *made = NULL;
    pack_t *pak = NULL;
-   int pakidx  = COM_FindPakFile(path, &pak);
+   int pakidx  = COM_FindPakFile(path = Standin_Name(path), &pak);
    int len;
 
    if (pakidx >= 0)
@@ -1569,7 +1638,12 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
    {
       len = com_filesize = COM_FOpenFile(path, &f);  /* look for it in the filesystem or pack files */
       if (!f)
-         return NULL;
+      {
+         made = Standin_File(path, &len);
+         if (!made)
+            return NULL;
+         com_filesize = len;
+      }
    }
 
    /* Defensive: the filesize ultimately comes from the PAK
@@ -1617,7 +1691,12 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
    buf[len] = 0;
 
    Draw_BeginDisc();
-   if (pakidx >= 0)
+   if (made)
+   {
+      memcpy(buf, made, (size_t)len);
+      free(made);
+   }
+   else if (pakidx >= 0)
    {
       int64_t pos = pak->files[pakidx].filepos;
       if (pak->map)
@@ -1946,8 +2025,18 @@ static void COM_InitFilesystem(void)
    i = COM_CheckParm("-game");
    if (i && i < com_argc - 1)
    {
+      const char *game = com_argv[i + 1];
+      const int base = COM_CheckParm("-hlbase");
+
       com_modified = true;
-      COM_AddGameDirectory(com_basedir, com_argv[i + 1]);
+      /* (a game made of Half-Life has the rest of its things there) */
+      if (base && base < com_argc - 1)
+         COM_AddGameDirectory(com_argv[base + 1], "valve");
+      else if (strcasecmp(game, "valve")
+            && path_is_valid(va("%s/%s/liblist.gam", com_basedir, game))
+            && path_is_valid(va("%s/valve/liblist.gam", com_basedir)))
+         COM_AddGameDirectory(com_basedir, "valve");
+      COM_AddGameDirectory(com_basedir, game);
    }
    
    /* Hack: Add save directory to search path, otherwise 'exec config.cfg' will fail */

@@ -30,6 +30,7 @@
 #include "progs.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "savestate.h"
 #include "screen.h"
 #include "server.h"
@@ -557,6 +558,9 @@ State_Save(void *data, size_t size)
     int kind;
 
     if (!host_initialized || size < State_Size() || !State_Kind(&kind))
+	return false;
+    /* (the state of Half-Life's game is in its library, out of reach) */
+    if (HL_Active())
 	return false;
     /* (a level with more in it than there is room for as it stands) */
     return State_Write((byte *)data, State_Size(), kind, false)

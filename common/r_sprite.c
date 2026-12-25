@@ -22,6 +22,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "model.h"
 #include "quakedef.h"
+#include "hl_api.h"
+#include "hl_client.h"
 #include "hw_entity.h"
 #include "r_local.h"
 #include "rhi.h"
@@ -32,6 +34,7 @@ static vec5_t clip_verts[2][MAXWORKINGVERTS];
 static int sprite_width, sprite_height;
 
 spritedesc_t r_spritedesc;
+spritelook_t r_spritelook = { 1.0f, SPRITE_SOLID, 255, { 255, 255, 255 } };
 
 /* TODO/FIXME - turn into macro */
 int
@@ -166,10 +169,11 @@ static void R_SetupAndDrawSprite(void)
       return;
 
    /* build the sprite poster in worldspace */
-   VectorScale(r_spritedesc.vright, r_spritedesc.pspriteframe->right, right);
-   VectorScale(r_spritedesc.vup, r_spritedesc.pspriteframe->up, up);
-   VectorScale(r_spritedesc.vright, r_spritedesc.pspriteframe->left, left);
-   VectorScale(r_spritedesc.vup, r_spritedesc.pspriteframe->down, down);
+   scale = r_spritelook.scale;
+   VectorScale(r_spritedesc.vright, r_spritedesc.pspriteframe->right * scale, right);
+   VectorScale(r_spritedesc.vup, r_spritedesc.pspriteframe->up * scale, up);
+   VectorScale(r_spritedesc.vright, r_spritedesc.pspriteframe->left * scale, left);
+   VectorScale(r_spritedesc.vup, r_spritedesc.pspriteframe->down * scale, down);
 
    pverts = clip_verts[0];
 
@@ -263,6 +267,19 @@ void R_DrawSprite(const entity_t *e)
    vec3_t tvec;
    float dot, angle, sr, cr;
    msprite_t *psprite = (msprite_t*)e->model->cache.data;
+   const hl_look_t *look = e->look;
+
+   r_spritelook.scale = look && look->scale > 0 ? look->scale : 1.0f;
+   r_spritelook.mode  = SPRITE_SOLID;
+   if (look && look->rendermode != HL_RENDER_NORMAL
+         && look->rendermode != HL_RENDER_ALPHA)
+   {
+      r_spritelook.mode = look->rendermode >= HL_RENDER_GLOW ? SPRITE_ADD : SPRITE_MIX;
+      r_spritelook.alpha = look->alpha;
+      memcpy(r_spritelook.color, look->color, 3);
+      if (!look->color[0] && !look->color[1] && !look->color[2])
+         memset(r_spritelook.color, 255, 3);
+   }
 
    r_spritedesc.pspriteframe = Mod_GetSpriteFrame(e, psprite, cl.time + e->syncbase);
 
