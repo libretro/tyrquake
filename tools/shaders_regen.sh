@@ -26,6 +26,14 @@
 #   UAM=/opt/devkitpro/tools/bin/uam UAM2=/opt/devkitpro/tools/bin/uam2 \
 #      sh tools/shaders_regen.sh
 #
+# Metal's are AIR, the Apple Intermediate Representation, in the .metallib
+# container (generated/air): tools/gen_air.py makes it of the SPIR-V that
+# glslang and spirv-opt make of the same GLSL, with the opt of LLVM 3.5,
+# which LLVM35_OPT names (gen_air.py says how that is built).  Not set, it
+# leaves the headers as they are:
+#
+#   LLVM35_OPT=~/llvm35/build/bin/opt sh tools/shaders_regen.sh
+#
 # The compute renderer's shaders are still compiled by glslang, as rslc
 # has no r8ui images yet; that part runs only when glslang is installed.
 
@@ -212,5 +220,42 @@ dksh_set() {
 
 dksh_set "${UAM:-}" dksh
 dksh_set "${UAM2:-}" dksh2
+
+# ============================================================
+# Hardware rasteriser shaders for Metal (glslang, spirv-opt, gen_air.py).
+# ============================================================
+
+air_shader() {
+    # $1 = stage, $2 = base name, $3 = suffix
+    glsl="${AIR_TMP}/$2.$1"
+    echo "gen_air: common/shaders/src/$2.$1 -> generated/air/$2_$3.h"
+    # (glslang includes nothing without an extension the sources do not ask for)
+    awk -v dir=common/shaders/src '
+        /^#include/ { split($0, q, "\""); f = dir "/" q[2]
+                      while ((getline line < f) > 0) print line
+                      close(f); next }
+        { print }' "common/shaders/src/$2.$1" > "${glsl}"
+    glslang -V --target-env vulkan1.0 -S "$1" -o "${AIR_TMP}/$2.spv" "${glsl}" \
+        > "${AIR_TMP}/log" 2>&1 || { cat "${AIR_TMP}/log"; exit 1; }
+    # one function, which is what gen_air.py reads
+    spirv-opt --inline-entry-points-exhaustive --eliminate-dead-functions \
+        "${AIR_TMP}/$2.spv" -o "${AIR_TMP}/$2.air.spv"
+    OPT="${LLVM35_OPT}" python3 tools/gen_air.py "$2_$3" "${glsl}" \
+        "${AIR_TMP}/$2.air.spv" "common/shaders/generated/air/$2_$3.h"
+}
+
+if [ -n "${LLVM35_OPT:-}" ] && [ "${HAVE_GLSLANG}" = 1 ] && [ -n "${OPT}" ]; then
+    AIR_TMP=$(mktemp -d)
+    mkdir -p common/shaders/generated/air
+    for v in hw hw_model hw_particle; do
+        air_shader vert $v vs
+    done
+    for f in hw_lit hw_world hw_light hw_phong hw_turb hw_sky hw_flat; do
+        air_shader frag $f fs
+    done
+    rm -rf "${AIR_TMP}"
+else
+    echo "LLVM35_OPT not set, or no glslang or spirv-opt: generated/air left as it is"
+fi
 
 echo "done."
