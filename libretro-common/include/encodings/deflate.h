@@ -93,13 +93,43 @@ void  rinflate_free(void *stream);
  **/
 void  rinflate_reset(void *stream, int window_bits);
 void  rinflate_set_in(void *stream, const uint8_t *in, size_t in_size);
+/* Borrow the first output as history across input refills. Keep all
+ * produced bytes intact until completion or reset. No dictionary.
+ * Outputs below 65536 bytes cannot wrap. For larger buffers the same
+ * wrap rules as rinflate_use_output_ring apply. */
+int   rinflate_use_output_history(void *stream, uint32_t size);
+
 /* After binding the first output, opt into borrowing its history until
  * reset. Requires an unchanged buffer of at least 65536 bytes, no
  * dictionary and rebinding only after a full wrap at the same address.
  * The final binding may be shorter. Returns zero if unavailable. */
 int   rinflate_use_output_ring(void *stream, uint32_t size);
 
+/* Before decoding, offer the first 32 KiB of the unused output
+ * binding as history storage until reset or free. On success bind
+ * a separate output before calling rinflate_process. */
+int   rinflate_borrow_window(void *stream);
+
+/* Start a ring after previously committed output. Bind its first
+ * slice with set_out, then extend through size before each wrap.
+ * Existing history remains readable during the first fill. The same
+ * address, minimum size and lifetime rules as use_output_ring apply. */
+int   rinflate_finish_in_ring(void *stream, uint32_t size);
+
+/* After filling the last binding, save the trailing history before
+ * reusing the ring. Bind a new output with set_out before resuming. */
+int   rinflate_release_ring(void *stream);
+
 void  rinflate_set_out(void *stream, uint8_t *out, size_t out_size);
+
+/* After set_out, keep this buffer intact and bound until full or END.
+ * Save history only when full, before the caller can reuse the bytes.
+ * Unlike a borrowed ring, this permits different successive buffers. */
+int   rinflate_defer_window(void *stream);
+
+/* As above, but extend this binding in steps with rinflate_extend_out.
+ * Keep all bytes intact until final_size bytes have been written or END. */
+int   rinflate_defer_window_until(void *stream, size_t final_size);
 
 /**
  * rinflate_extend_out:
@@ -191,6 +221,10 @@ int   rinflate64_process(void *stream, const uint8_t *in, size_t in_len,
       size_t *wrote);
 
 /* -------- compression (deflate) -------- */
+
+/* Allocate a compressor and caller storage together. Call rdeflate_reset
+ * before first use. rdeflate_free releases both. */
+void *rdeflate_alloc_with_tail(size_t bytes, void **tail);
 
 /* level: 0 (store) .. 9 (maximum). */
 void *rdeflate_new(int level, int window_bits);
