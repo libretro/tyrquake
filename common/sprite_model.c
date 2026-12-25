@@ -302,7 +302,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
    {
       byte own[256 * 3], *rgba;
       int n;
-      HL_PaletteMap(map, palette, 256);
+      HL_LevelMap(map, palette, 256);
       if (format == 2)	/* so much of the last colour */
          for (i = 0; i < 256; i++)
          {
@@ -310,7 +310,7 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
             c[0] = palette[765] * i / 255;
             c[1] = palette[766] * i / 255;
             c[2] = palette[767] * i / 255;
-            HL_PaletteMap(map + i, c, 1);
+            HL_LevelMap(map + i, c, 1);
          }
       for (i = 0; i < 256; i++)
          if (format == 3 ? i == 255 : format && palette[i * 3] < 8

@@ -46,12 +46,29 @@ extern const hl_skyside_t hl_skysides[HL_SKY_SIDES];
  * colours, of which the last is 0 for a hole.  Both stay where they are. */
 void HL_KeepOwn(const byte *data, const byte *raw, const byte *rgba);
 const byte *HL_Own(const byte *data, const byte **rgba);	/* or NULL */
+const byte *HL_OwnAtLoad(const byte *data, const byte **rgba);	/* before the level is drawn */
 /* 256 of those out of 256 of three, on the hunk; hole: which is one, or -1 */
 byte *HL_OwnPalette(const byte *rgb, int hole);
 
 /* Colours of red, green and blue in Quake's palette, away from those that
  * ignore light */
 void HL_PaletteMap(byte *map, const byte *rgb, int colours);
+/* The level's own 256 colours, while one of Half-Life's is drawn by its own
+ * rules (hl_owncolours is set for its load): hl_palette.c.  view_palette is
+ * what the picture's bytes are colours of, else the game's; view_map brings
+ * a colour of the game's palette into it.  A picture of the level's that
+ * light falls on keeps its own bytes, and its table (HL_Lights) has them in
+ * 64 lights as Quake's colormap has its. */
+extern const byte *view_palette, *view_map;
+extern qboolean hl_owncolours;
+struct model_s;
+void HL_LevelColours(struct model_s *world);
+void HL_DropColours(void);
+void HL_LevelMap(byte *map, const byte *rgb, int colours);	/* as HL_PaletteMap */
+byte *HL_LightTable(const byte *rgba, int hole);		/* NULL: there is no such palette */
+void HL_ColourTextures(struct model_s *world);
+void HL_KeepLights(const byte *data, int hole);
+const byte *HL_Lights(const byte *data, const byte **raw, const byte **rgba);	/* or NULL */
 /* Its light.  Half-Life lights a texture up to its own colours and no more,
  * and bends light and textures so that what is dark is seen.  hl_light: for
  * each of 256 sums of a surface's light, the 8.8 value that Quake's drawing

@@ -59,9 +59,11 @@ weapons R and Select.
 "r_hl_light 0" in the console lights the next level as Quake's are, brighter
 than Half-Life has them.
 
-Known limits: the software renderer shows all in Quake's palette. Opposing
-Force's disc has a library that looks for the original disc in a drive and
-ends the game without it.
+The software renderer makes 256 colours for each level out of its own.
+"r_coloredlight 1" gives it Half-Life's coloured light too.
+
+Known limits: Opposing Force's disc has a library that looks for the original
+disc in a drive and ends the game without it.
 
 A level's own file (valve/maps/name.bsp) can be loaded too. A level of a mod
 that has no library is played with Quake's rules, as far as the two games

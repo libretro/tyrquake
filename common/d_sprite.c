@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_local.h"
 #include "r_local.h"
 #include "quakedef.h"
+#include "halflife.h"
 #include "render.h"
 #include "hl_api.h"
 #include "hl_client.h"
@@ -36,22 +37,24 @@ static int minindex, maxindex;
 /* A sprite laid over the picture: what its colours put in, and what is
  * left of those there, to 63 as palmap2 is asked. */
 extern byte palmap2[64][64][64];
-extern byte *host_basepal;
 static byte sprite_adds[256][3], sprite_leaves[256][3];
 
 static void D_SpriteOverTables(void)
 {
-   const byte *pal = host_basepal;
+   const byte *pal = view_palette;
    const int alpha = r_spritelook.alpha;
    const int left  = r_spritelook.mode == SPRITE_ADD ? 255 : 255 - alpha;
    static spritelook_t made;
+   static byte of[768];
    static qboolean ready;
    int i, j;
 
    /* (the many faces of a beam have the same) */
    if (ready && made.mode == r_spritelook.mode && made.alpha == alpha
-         && !memcmp(made.color, r_spritelook.color, sizeof(made.color)))
+         && !memcmp(made.color, r_spritelook.color, sizeof(made.color))
+         && !memcmp(of, pal, sizeof(of)))
       return;
+   memcpy(of, pal, sizeof(of));
    made  = r_spritelook;
    ready = true;
 

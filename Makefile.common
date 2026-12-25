@@ -119,6 +119,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/mathlib.c \
 	$(CORE_DIR)/common/menu.c \
 	$(CORE_DIR)/common/halflife.c \
+	$(CORE_DIR)/common/hl_palette.c \
 	$(CORE_DIR)/common/hl_studio.c \
 	$(CORE_DIR)/common/r_studio.c \
 	$(CORE_DIR)/common/disc.c \

@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "protocol.h"
 #include "quakedef.h"
+#include "halflife.h"
 #include "sbar.h"
 #include "screen.h"
 #include "server.h"
@@ -549,6 +550,7 @@ Host_ClearMemory(void)
 {
     Con_DPrintf("Clearing memory\n");
     D_FlushCaches();
+    HL_DropColours();
     Mod_ClearAll();
     if (host_hunklevel)
 	Hunk_FreeToLowMark(host_hunklevel);
@@ -838,6 +840,7 @@ Host_Init(quakeparms_t *parms)
     * without leaving the rasterizers with a bogus value of 0. */
    host_fullbrights = 256 - host_colormap[16384];
 
+	HL_DropColours();	/* (there are none: those are the view's) */
 	VID_Init(host_basepal);
 
 	Draw_Init();

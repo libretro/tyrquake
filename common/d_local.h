@@ -81,6 +81,7 @@ void D_DrawZSpans(espan_t *pspans);
 void D_DrawFenceSpans(espan_t *pspans);
 struct hl_look_s;
 extern int d_polyset_holes;
+extern qboolean d_polyset_own;
 void D_DrawGlassSpans(espan_t *pspans, const struct hl_look_s *look);
 void Turbulent8(espan_t *pspan);
 void D_SpriteDrawSpans(sspan_t * pspan);

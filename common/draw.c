@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "draw.h"
 #include "h2_server.h"
 #include "quakedef.h"
+#include "halflife.h"
 #include "rhi.h"
 #include "sys.h"
 #include "vid.h"
@@ -49,7 +50,6 @@ static rectdesc_t r_rectdesc;
 
 byte *draw_chars;		/* 8*8 graphic characters */
 const qpic_t *draw_disc;
-extern byte *host_basepal;
 static const qpic_t *draw_backtile;
 
 
@@ -284,107 +284,75 @@ extern void VID_SetPalette2(unsigned char *palette);
 /* Colored Lighting lookup tables */
 byte palmap2[64][64][64];	
 
-/* Nearest of palette[0..254] to every 6-bit-per-channel colour, the
- * lowest index among equals, as a plain search of all of them finds
- * it. Each cell starts from its neighbour's colour as the best so far,
- * and the palette, sorted by red, is walked outward from the cell's
- * red until the red distance alone is past the best: the same table
- * in well under half of a plain search's time at startup. */
+/* Nearest of the view's colours 0..254 to every 6-bit-per-channel colour,
+ * the lowest index among equals, as a plain search of all of them finds it.
+ * A cube of 4 of those a side at a time: what is farther from all of it
+ * than another colour is from any of it is not nearest anywhere in it, and
+ * few are left to search. */
 static void Draw_Generate18BPPTable (void)
 {
-	static int	pr[255], pg[255], pb[255];
-	int	order[255];	/* palette indices by red, then index */
-	int	first[257];	/* first place in order[] with red >= v */
-	int	r, g, b, i, j;
-	int	last = 0;
+	int	order[255], close[255];
+	int	r, g, b, i, k, x, y, z;
 
-	for (i = 0; i < 255; i++)
+	for (r = 0; r < 256; r += 16)
+	for (g = 0; g < 256; g += 16)
+	for (b = 0; b < 256; b += 16)
 	{
-		pr[i] = host_basepal[i * 3 + 0];
-		pg[i] = host_basepal[i * 3 + 1];
-		pb[i] = host_basepal[i * 3 + 2];
-	}
-	/* insertion sort, stable: equal reds keep index order */
-	for (i = 0; i < 255; i++)
-	{
-		int v = i;
-		for (j = i; j > 0 && pr[order[j - 1]] > pr[v]; j--)
-			order[j] = order[j - 1];
-		order[j] = v;
-	}
-	for (i = 0, j = 0; i <= 256; i++)
-	{
-		while (j < 255 && pr[order[j]] < i)
-			j++;
-		first[i] = j;
-	}
+		int least = 0x7fffffff, count = 0;
 
-	for (r = 0; r < 256; r += 4)
-	{
-		for (g = 0; g < 256; g += 4)
+		for (i = 0; i < 255; i++)
 		{
-			for (b = 0; b < 256; b += 4)
+			const byte *pal = view_palette + i * 3;
+			int low = 0, high = 0;
+			for (k = 0; k < 3; k++)
 			{
-				int dr   = r - pr[last];
-				int dg   = g - pg[last];
-				int db   = b - pb[last];
-				int best = dr * dr + dg * dg + db * db;
-				int pick = last;
-				int up   = first[r];
-				int down = up - 1;
-
-				/* Outward in red from r: past a red distance whose
-				 * square exceeds the best, nothing is nearer (an
-				 * equal one may still be lower-indexed, so equal
-				 * is still looked at) */
-				while (up < 255 || down >= 0)
-				{
-					if (up < 255)
-					{
-						int k = order[up];
-						dr = pr[k] - r;
-						if (dr * dr > best)
-							up = 255;
-						else
-						{
-							int d;
-							dg = g - pg[k];
-							db = b - pb[k];
-							d  = dr * dr + dg * dg + db * db;
-							if (d < best || (d == best && k < pick))
-							{
-								best = d;
-								pick = k;
-							}
-							up++;
-						}
-					}
-					if (down >= 0)
-					{
-						int k = order[down];
-						dr = r - pr[k];
-						if (dr * dr > best)
-							down = -1;
-						else
-						{
-							int d;
-							dg = g - pg[k];
-							db = b - pb[k];
-							d  = dr * dr + dg * dg + db * db;
-							if (d < best || (d == best && k < pick))
-							{
-								best = d;
-								pick = k;
-							}
-							down--;
-						}
-					}
-				}
-				palmap2[r>>2][g>>2][b>>2] = (byte)pick;
-				last = pick;
+				/* from its first to its last, which is 12 on */
+				const int first = (k ? k == 1 ? g : b : r) - pal[k], last = first + 12;
+				const int past = first > 0 ? first : last < 0 ? -last : 0;
+				const int away = -first > last ? -first : last;
+				low  += past * past;
+				high += away * away;
 			}
+			close[i] = low;
+			if (high < least)
+				least = high;
+		}
+		for (i = 0; i < 255; i++)
+			if (close[i] <= least)
+				order[count++] = i;
+		for (x = r; x < r + 16; x += 4)
+		for (y = g; y < g + 16; y += 4)
+		for (z = b; z < b + 16; z += 4)
+		{
+			int best = 0x7fffffff, pick = 0;
+			for (i = 0; i < count; i++)
+			{
+				const byte *pal = view_palette + order[i] * 3;
+				const int dr = x - pal[0], dg = y - pal[1], db = z - pal[2];
+				const int d  = dr * dr + dg * dg + db * db;
+				if (d < best)
+				{
+					best = d;
+					pick = order[i];
+				}
+			}
+			palmap2[x >> 2][y >> 2][z >> 2] = (byte)pick;
 		}
 	}
+}
+
+/* For the palette that the view is in now, unless they are already */
+void Draw_ColourTables(void)
+{
+    static byte made[768];
+    static qboolean ready;
+
+    if (ready && !memcmp(made, view_palette, sizeof(made)))
+	return;
+    memcpy(made, view_palette, sizeof(made));
+    ready = true;
+    VID_SetPalette2((byte *)view_palette);
+    Draw_Generate18BPPTable();
 }
 
 void Draw_Init(void)
@@ -408,8 +376,7 @@ void Draw_Init(void)
      * variant) whenever r_coloredlight is enabled at runtime, and
      * having them built unconditionally lets the user toggle the
      * cvar without a restart.  Cost is one-time at startup. */
-    VID_SetPalette2(host_basepal);
-    Draw_Generate18BPPTable();
+    Draw_ColourTables();
 
     Draw_PrecachePics(NULL);
 }
@@ -471,21 +438,21 @@ void Draw_Character(int x, int y, int num)
 	while (drawline--)
 	{
 	    if (source[0])
-		dest[0] = source[0];
+		dest[0] = view_map[source[0]];
 	    if (source[1])
-		dest[1] = source[1];
+		dest[1] = view_map[source[1]];
 	    if (source[2])
-		dest[2] = source[2];
+		dest[2] = view_map[source[2]];
 	    if (source[3])
-		dest[3] = source[3];
+		dest[3] = view_map[source[3]];
 	    if (source[4])
-		dest[4] = source[4];
+		dest[4] = view_map[source[4]];
 	    if (source[5])
-		dest[5] = source[5];
+		dest[5] = view_map[source[5]];
 	    if (source[6])
-		dest[6] = source[6];
+		dest[6] = view_map[source[6]];
 	    if (source[7])
-		dest[7] = source[7];
+		dest[7] = view_map[source[7]];
 	    source += 128;
 	    dest += vid.conrowbytes;
 	}
@@ -523,7 +490,7 @@ static void Draw_Pixel(int x, int y, byte color)
           || (unsigned)y >= vid.height)
          return;
       dest = vid.conbuffer + y * vid.conrowbytes + x;
-      *dest = color;
+      *dest = view_map[color];
 }
 
 void
@@ -615,7 +582,9 @@ void Draw_Pic(int x, int y, const qpic_t *pic)
 
    for (v = 0; v < pic->height; v++)
    {
-      memcpy(dest, source, pic->width);
+      int u;
+      for (u = 0; u < pic->width; u++)
+         dest[u] = view_map[source[u]];
       dest   += vid.rowbytes;
       source += pic->width;
    }
@@ -630,7 +599,7 @@ Draw_TransPic
 void Draw_TransPic(int x, int y, const qpic_t *pic)
 {
    byte *dest, tbyte;
-   const byte *source;
+   const byte *source, *const map = view_map;
    int v, u;
 
    /* Defensive: see Draw_Pic. */
@@ -663,7 +632,7 @@ void Draw_TransPic(int x, int y, const qpic_t *pic)
          for (v = 0; v < pic->height; v++) {
             for (u = 0; u < pic->width; u++)
                if ((tbyte = source[u]) != TRANSPARENT_COLOR)
-                  dest[u] = tbyte;
+                  dest[u] = map[tbyte];
 
             dest += vid.rowbytes;
             source += pic->width;
@@ -672,21 +641,21 @@ void Draw_TransPic(int x, int y, const qpic_t *pic)
          for (v = 0; v < pic->height; v++) {
             for (u = 0; u < pic->width; u += 8) {
                if ((tbyte = source[u]) != TRANSPARENT_COLOR)
-                  dest[u] = tbyte;
+                  dest[u] = map[tbyte];
                if ((tbyte = source[u + 1]) != TRANSPARENT_COLOR)
-                  dest[u + 1] = tbyte;
+                  dest[u + 1] = map[tbyte];
                if ((tbyte = source[u + 2]) != TRANSPARENT_COLOR)
-                  dest[u + 2] = tbyte;
+                  dest[u + 2] = map[tbyte];
                if ((tbyte = source[u + 3]) != TRANSPARENT_COLOR)
-                  dest[u + 3] = tbyte;
+                  dest[u + 3] = map[tbyte];
                if ((tbyte = source[u + 4]) != TRANSPARENT_COLOR)
-                  dest[u + 4] = tbyte;
+                  dest[u + 4] = map[tbyte];
                if ((tbyte = source[u + 5]) != TRANSPARENT_COLOR)
-                  dest[u + 5] = tbyte;
+                  dest[u + 5] = map[tbyte];
                if ((tbyte = source[u + 6]) != TRANSPARENT_COLOR)
-                  dest[u + 6] = tbyte;
+                  dest[u + 6] = map[tbyte];
                if ((tbyte = source[u + 7]) != TRANSPARENT_COLOR)
-                  dest[u + 7] = tbyte;
+                  dest[u + 7] = map[tbyte];
             }
             dest += vid.rowbytes;
             source += pic->width;
@@ -704,7 +673,7 @@ Draw_TransPicTranslate
 void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
 {
    byte *dest, tbyte;
-   const byte *source;
+   const byte *source, *const map = view_map;
    int v, u;
 
    /* Defensive: see Draw_Pic. */
@@ -726,7 +695,7 @@ void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
          for (v = 0; v < pic->height; v++) {
             for (u = 0; u < pic->width; u++)
                if ((tbyte = source[u]) != TRANSPARENT_COLOR)
-                  dest[u] = translation[tbyte];
+                  dest[u] = map[translation[tbyte]];
 
             dest += vid.rowbytes;
             source += pic->width;
@@ -735,21 +704,21 @@ void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
          for (v = 0; v < pic->height; v++) {
             for (u = 0; u < pic->width; u += 8) {
                if ((tbyte = source[u]) != TRANSPARENT_COLOR)
-                  dest[u] = translation[tbyte];
+                  dest[u] = map[translation[tbyte]];
                if ((tbyte = source[u + 1]) != TRANSPARENT_COLOR)
-                  dest[u + 1] = translation[tbyte];
+                  dest[u + 1] = map[translation[tbyte]];
                if ((tbyte = source[u + 2]) != TRANSPARENT_COLOR)
-                  dest[u + 2] = translation[tbyte];
+                  dest[u + 2] = map[translation[tbyte]];
                if ((tbyte = source[u + 3]) != TRANSPARENT_COLOR)
-                  dest[u + 3] = translation[tbyte];
+                  dest[u + 3] = map[translation[tbyte]];
                if ((tbyte = source[u + 4]) != TRANSPARENT_COLOR)
-                  dest[u + 4] = translation[tbyte];
+                  dest[u + 4] = map[translation[tbyte]];
                if ((tbyte = source[u + 5]) != TRANSPARENT_COLOR)
-                  dest[u + 5] = translation[tbyte];
+                  dest[u + 5] = map[translation[tbyte]];
                if ((tbyte = source[u + 6]) != TRANSPARENT_COLOR)
-                  dest[u + 6] = translation[tbyte];
+                  dest[u + 6] = map[translation[tbyte]];
                if ((tbyte = source[u + 7]) != TRANSPARENT_COLOR)
-                  dest[u + 7] = translation[tbyte];
+                  dest[u + 7] = map[translation[tbyte]];
             }
             dest += vid.rowbytes;
             source += pic->width;
@@ -843,7 +812,7 @@ Draw_PicScaled(int x, int y, const qpic_t *pic, int scale)
      * rows a source row covers are the same bytes */
     for (v = 0; v < pic->height; v++) {
 	for (u = 0; u < pic->width; u++)
-	    Draw_Run(dest + u * scale, source[u], scale);
+	    Draw_Run(dest + u * scale, view_map[source[u]], scale);
 	for (sy = 1; sy < scale; sy++)
 	    memcpy(dest + sy * vid.rowbytes, dest, (size_t)dw);
 	dest   += scale * vid.rowbytes;
@@ -895,7 +864,7 @@ Draw_TransPicScaled(int x, int y, const qpic_t *pic, int scale)
 	    for (u = 0; u < pic->width; u++) {
 		byte b = source[u];
 		if (b != TRANSPARENT_COLOR)
-		    Draw_Run(d + u * scale, b, scale);
+		    Draw_Run(d + u * scale, view_map[b], scale);
 	    }
 	}
 	dest   += scale * vid.rowbytes;
@@ -951,7 +920,7 @@ Draw_TransPicTranslateScaled(int x, int y, const qpic_t *pic,
 	    for (u = 0; u < pic->width; u++) {
 		byte b = source[u];
 		if (b != TRANSPARENT_COLOR)
-		    Draw_Run(d + u * scale, translation[b], scale);
+		    Draw_Run(d + u * scale, view_map[translation[b]], scale);
 	    }
 	}
 	dest   += scale * vid.rowbytes;
@@ -1004,7 +973,7 @@ Draw_CharacterScaled(int x, int y, int num, int scale)
 	    for (u = 0; u < 8; u++) {
 		byte b = source[u];
 		if (b)
-		    Draw_Run(d + u * scale, b, scale);
+		    Draw_Run(d + u * scale, view_map[b], scale);
 	    }
 	}
 	source += 128;
@@ -1058,9 +1027,9 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	    }
 	    if (!tint) {
 		if (c != TRANSPARENT_COLOR)
-		    out[u] = (byte)c;
+		    out[u] = view_map[c];
 	    } else if (c) {
-		const byte *there = host_basepal + out[u] * 3, *add = adds[c];
+		const byte *there = view_palette + out[u] * 3, *add = adds[c];
 		const int red = there[0] + add[0], green = there[1] + add[1];
 		const int blue = there[2] + add[2];
 		out[u] = palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
@@ -1173,18 +1142,19 @@ Draw_ConsoleBackground(int lines)
 	    if (v == lastv)
 		memcpy(dest, dest - vid.conrowbytes, vid.conwidth);
 	    else if (vid.conwidth == conback->width)
-		memcpy(dest, src, vid.conwidth);
+		for (x = 0; x < vid.conwidth; x++)
+		    dest[x] = view_map[src[x]];
 	    else {
 		f = 0;
 		fstep = conback->width * 0x10000 / vid.conwidth;
 		for (x = 0; x < vid.conwidth; x += 4) {
-		    dest[x] = src[f >> 16];
+		    dest[x] = view_map[src[f >> 16]];
 		    f += fstep;
-		    dest[x + 1] = src[f >> 16];
+		    dest[x + 1] = view_map[src[f >> 16]];
 		    f += fstep;
-		    dest[x + 2] = src[f >> 16];
+		    dest[x + 2] = view_map[src[f >> 16]];
 		    f += fstep;
-		    dest[x + 3] = src[f >> 16];
+		    dest[x + 3] = view_map[src[f >> 16]];
 		    f += fstep;
 		}
 	    }
@@ -1215,7 +1185,7 @@ static void R_DrawRect8(vrect_t *prect, int rowbytes, const byte *psrc, int tran
 	    {
 		t = *psrc;
 		if (t != TRANSPARENT_COLOR)
-		    *pdest = t;
+		    *pdest = view_map[t];
 
 		psrc++;
 		pdest++;
@@ -1229,7 +1199,8 @@ static void R_DrawRect8(vrect_t *prect, int rowbytes, const byte *psrc, int tran
     {
 	for (i = 0; i < prect->height; i++)
 	{
-	    memcpy(pdest, psrc, prect->width);
+	    for (j = 0; j < prect->width; j++)
+		pdest[j] = view_map[psrc[j]];
 	    psrc += rowbytes;
 	    pdest += vid.rowbytes;
 	}
@@ -1340,10 +1311,11 @@ void Draw_Fill(int x, int y, int w, int h, int c)
     }
 
     {
+	const byte colour = view_map[c & 255];
 	dest = vid.buffer + y * vid.rowbytes + x;
 	for (v = 0; v < h; v++, dest += vid.rowbytes)
 	    for (u = 0; u < w; u++)
-		dest[u] = c;
+		dest[u] = colour;
     }
 }
 

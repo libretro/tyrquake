@@ -263,11 +263,15 @@ def main():
         "%g" % v for v in struct.unpack("<6f", lumps[MODELS][model * 64:model * 64 + 24]))))
 
     sky = to[245]
-    plain, theirs, archive = [], [], []
+    plain, theirs, archive, sea = [], [], [], []
+    # colours that Quake's palette has none of
+    pale = bytes(min(255, v * m // 100 + 22) for i in range(0, 768, 3)
+                 for v, m in zip([max(pal[i:i + 3])] * 3, (30 + i % 40, 78, 70 + i % 30)))
     for i, t in enumerate(texs):
         if t is None:
             plain.append(None)
             theirs.append(None)
+            sea.append(None)
             continue
         name, w, h, mips = t
         if name.startswith(b"sky"):
@@ -281,6 +285,7 @@ def main():
             if name[:1] == b"*":
                 t = [b"!" + name[1:], w, h, mips]
         whole = with_palette(t, pal, rnd)
+        sea.append(with_palette(t, pale, random.Random(i)))
         if i & 1:
             archive.append((t[0], whole))
             theirs.append(miptex(t[0], t[1], t[2], t[3], outside=True))
@@ -319,6 +324,10 @@ def main():
         lumps[ENT] = "\n".join([world] + keep[1:] + own).encode("latin-1") + b"\0"
         return write_bsp(30, lumps)
 
+    lumps[TEX], own = texture_lump(sea), lumps[TEX]
+    pales = played("")
+    lumps[TEX] = own
+
     # and one from under the sky, with a camera that wants the player at once
     under = [re.sub(r'"origin" "[^"]*"', '"origin" "60 900 96"', e)
              if '"info_player_start"' in e else e for e in keep[1:]]
@@ -342,6 +351,7 @@ def main():
     open(out + "/game/maps/hltest1.bsp", "wb").write(played("hltest2"))
     open(out + "/game/maps/hltest2.bsp", "wb").write(played(""))
     open(out + "/game/maps/hltest3.bsp", "wb").write(outside)
+    open(out + "/game/maps/hltest4.bsp", "wb").write(pales)
     hud(out + "/game")
     sky_box(out + "/game")
     for d in ("quake", "hl"):

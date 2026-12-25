@@ -38,6 +38,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common.h"
 #include "console.h"
 #include "halflife.h"
+#include "host.h"
 #include "hl_studio.h"
 #include "vid.h"
 #include "world.h"
@@ -140,7 +141,11 @@ Studio_Skins(studio_t *st, const char *name)
 	Studio_Range(name, "skin", tex->pixels & ~1, count + 768 + (tex->pixels & 1), 1, st->texsize);
 	in = AT(hdr, tex->pixels, byte);
 	HL_BendPalette(colour, in + count, 256);
-	HL_PaletteMap(map, colour, 256);
+	if (view_palette != host_basepal)	/* (its table does that) */
+	    for (j = 0; j < 256; j++)
+		map[j] = (byte)j;
+	else
+	    HL_PaletteMap(map, colour, 256);
 	if (tex->flags & STUDIO_MASKED)
 	    map[255] = 255;
 	/* A triangle's edge is rounded, so the software renderer can step one
@@ -156,6 +161,7 @@ Studio_Skins(studio_t *st, const char *name)
 	}
 	st->skins[i] = out;
 	HL_KeepOwn(out, in, HL_OwnPalette(colour, (tex->flags & STUDIO_MASKED) ? 255 : -1));
+	HL_KeepLights(out, (tex->flags & STUDIO_MASKED) ? 255 : -1);
     }
 }
 

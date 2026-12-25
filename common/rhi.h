@@ -509,6 +509,7 @@ typedef struct render_backend_s {
      * invalidate) and on the Vulkan backend when no resources
      * are stood up.  Safe to call with size <= 0 (the renderer
      * returns without scanning). */
+    /* (NULL and -1: of everything) */
     void     (*notify_cache_invalidate)(const void *data, int size);
 
     /* Phase 5b-07a: sky texture push (called from R_InitSky at

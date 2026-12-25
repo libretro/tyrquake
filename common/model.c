@@ -2695,6 +2695,8 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
    if (!mod->halflife)
       Mod_LoadEntities(&header->lumps[LUMP_ENTITIES]);
    Mod_LoadSubmodels(&header->lumps[LUMP_MODELS]);
+   if (mod->halflife)
+      HL_LevelColours(mod);
 
    Mod_MakeHull0();
 

@@ -47,6 +47,10 @@ int *r_lightptr;
 int r_stepback;
 int r_lightwidth;
 unsigned char *r_source, *r_sourcemax;
+/* of the texture that is drawn: its bytes in 64 lights, their colours, and
+ * from where on they shine */
+static const byte *r_texlights, *r_texcolours;
+static int r_texbright;
 
 static int r_numhblocks;
 int r_numvblocks;
@@ -320,7 +324,7 @@ static void R_LightMapClampRGB(int *bl, int size, int lo, int hi)
 #define MakeLightDelta() { light[0] =  lightrighta[0];	light[1] =  lightrighta[1];	light[2] =  lightrighta[2];};
 #define PushLightDelta() { light[0] += lightdelta[0];	light[1] += lightdelta[1];	light[2] += lightdelta[2]; };
 #define FinishLightDelta() { psource += sourcetstep; lightrighta[0] += lightrightstepa[0];lightlefta[0] += lightleftstepa[0];lightdelta[0] += lightdeltastep[0]; lightrighta[1] += lightrightstepa[1];lightlefta[1] += lightleftstepa[1];lightdelta[1] += lightdeltastep[1]; lightrighta[2] += lightrightstepa[2];lightlefta[2] += lightleftstepa[2];lightdelta[2] += lightdeltastep[2]; prowdest += surfrowbytes;}
-#define MIPRGB(i) {  	if (psource[i] < host_fullbrights){ 	pix = psource[i]; pix24 = (unsigned char *)&d_8to24table[pix]; trans[0] = (pix24[0] * (light[0])) >> 17; trans[1] = (pix24[1] * (light[1])) >> 17; trans[2] = (pix24[2] * (light[2])) >> 17; if (trans[0] & ~63) trans[0] = 63; if (trans[1] & ~63) trans[1] = 63; if (trans[2] & ~63) trans[2] = 63; prowdest[i] = palmap2[trans[0]][trans[1]][trans[2]]; }	else prowdest[i] = psource[i];}
+#define MIPRGB(i) {  	if (psource[i] < r_texbright){ 	pix = psource[i]; pix24 = (unsigned char *)r_texcolours + pix * 4; trans[0] = (pix24[0] * (light[0])) >> 17; trans[1] = (pix24[1] * (light[1])) >> 17; trans[2] = (pix24[2] * (light[2])) >> 17; if (trans[0] & ~63) trans[0] = 63; if (trans[1] & ~63) trans[1] = 63; if (trans[2] & ~63) trans[2] = 63; prowdest[i] = palmap2[trans[0]][trans[1]][trans[2]]; }	else prowdest[i] = psource[i];}
 #define Mip0Stuff(i) { MakeLightDelta(); i(15); PushLightDelta(); i(14); PushLightDelta(); PushLightDelta(); i(13); PushLightDelta(); i(12); PushLightDelta(); i(11); PushLightDelta(); i(10); PushLightDelta(); i(9); PushLightDelta(); i(8); PushLightDelta(); i(7); PushLightDelta(); i(6); PushLightDelta(); i(5); PushLightDelta(); i(4); PushLightDelta(); i(3); PushLightDelta(); i(2); PushLightDelta(); i(1); PushLightDelta(); i(0);  FinishLightDelta();}
 #define Mip1Stuff(i) { MakeLightDelta(); i(7); PushLightDelta(); i(6); PushLightDelta(); i(5); PushLightDelta(); i(4); PushLightDelta(); i(3); PushLightDelta(); i(2); PushLightDelta(); i(1); PushLightDelta(); i(0); FinishLightDelta();}
 #define Mip2Stuff(i) { MakeLightDelta();i(3); PushLightDelta(); i(2); PushLightDelta(); i(1); PushLightDelta(); i(0); FinishLightDelta();}
@@ -854,6 +858,7 @@ void R_DrawSurface(void)
    unsigned char *pcolumndest;
    void (*pblockdrawer) (void);
    texture_t *mt;
+   const byte *raw, *rgba;
 
    /* calculate the lightings */
    
@@ -868,6 +873,16 @@ void R_DrawSurface(void)
    mt = r_drawsurf.texture;
 
    r_source = (byte *)mt + mt->offsets[r_drawsurf.surfmip];
+   r_texlights = HL_Lights((byte *)mt + mt->offsets[0], &raw, &rgba);
+   if (r_texlights) {
+      r_source = (byte *)raw + (mt->offsets[r_drawsurf.surfmip] - mt->offsets[0]);
+      r_texcolours = rgba;
+      r_texbright = mt->name[0] == '{' ? 255 : 256;
+   } else {
+      r_texlights = (const byte *)vid.colormap;
+      r_texcolours = (const byte *)d_8to24table;
+      r_texbright = host_fullbrights;
+   }
 
    /* the fractional light values should range from 0 to (VID_GRADES - 1) << 16 */
    /* from a source range of 0 - 255 */
@@ -1199,7 +1214,7 @@ void R_DrawSurfaceBlock8_mip0(void)
          for (b = 15; b >= 0; b--)
          {
             pix = psource[b];
-            prowdest[b] = ((unsigned char *)vid.colormap)
+            prowdest[b] = r_texlights
                [(light & 0xFF00) + pix];
             light += lightstep;
          }
@@ -1246,7 +1261,7 @@ void R_DrawSurfaceBlock8_mip1(void)
 
          for (b = 7; b >= 0; b--) {
             pix = psource[b];
-            prowdest[b] = ((unsigned char *)vid.colormap)
+            prowdest[b] = r_texlights
                [(light & 0xFF00) + pix];
             light += lightstep;
          }
@@ -1293,7 +1308,7 @@ void R_DrawSurfaceBlock8_mip2(void)
 
          for (b = 3; b >= 0; b--) {
             pix = psource[b];
-            prowdest[b] = ((unsigned char *)vid.colormap)
+            prowdest[b] = r_texlights
                [(light & 0xFF00) + pix];
             light += lightstep;
          }
@@ -1342,7 +1357,7 @@ void R_DrawSurfaceBlock8_mip3(void)
          for (b = 1; b >= 0; b--)
          {
             pix = psource[b];
-            prowdest[b] = ((unsigned char *)vid.colormap)
+            prowdest[b] = r_texlights
                [(light & 0xFF00) + pix];
             light += lightstep;
          }

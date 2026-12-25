@@ -204,6 +204,7 @@ extern int coloredlights;
 
 /* How the model is drawn, as render.h has it; but for 0 it is drawn here */
 int d_polyset_holes;
+qboolean d_polyset_own;	/* the skin's bytes are its own: none shine */
 
 static void D_DrawSubdiv(void);
 static void D_DrawNonSubdiv(void);
@@ -1054,7 +1055,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
          do
          {
             if ((lzi >> 16) >= *lpz) {
-               if (*lptex < host_fullbrights) {
+               if (*lptex < host_fullbrights || d_polyset_own) {
                   /* Per-pixel Phong: renormalize the interpolated normal
                    * and recompute dot(N, L). */
                   float nlen2 = lnx*lnx + lny*lny + lnz*lnz;
@@ -1404,7 +1405,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 				/* Colored lighting color */
 				/*      AND THEN */
 				/* colormap is blended on it */
-		if (*lptex < host_fullbrights)
+		if (*lptex < host_fullbrights || d_polyset_own)
 		{
 			int shade;
 			int dlight = llight + drow[span_x & 3];

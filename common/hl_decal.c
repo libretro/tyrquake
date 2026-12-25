@@ -44,7 +44,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define REACH   4.0f		/* so far from a wall it is on it */
 #define LAYERS  4		/* so many over each other, and one goes */
 
-extern byte *host_basepal;
 extern int coloredlights;
 extern int blocklights[];
 
@@ -112,7 +111,7 @@ HL_DecalsNewMap(void)
 	data = (byte *)Hunk_Alloc(w * h);
 	memcpy(data, wad + pos + mips[0], (size_t)(w * h));
 	memcpy(m->mark.color, pal, 3);
-	HL_PaletteMap(&m->mark.nearest, pal, 1);
+	HL_LevelMap(&m->mark.nearest, pal, 1);
 	m->mark.w = w;
 	m->mark.h = h;
 	m->mark.data = data;
@@ -423,12 +422,12 @@ HL_PaintDecals(void)
 		} else {
 		    const byte *lit;
 		    Decal_Light((u << mip) + half, t, across, rows, 1, light);
-		    lit = host_basepal
+		    lit = view_palette
 			+ ((const byte *)vid.colormap)[(light[0] & 0xff00) + m->nearest] * 3;
 		    for (i = 0; i < 3; i++)
 			c[i] = lit[i] >> 2;
 		}
-		there = host_basepal + out[u] * 3;
+		there = view_palette + out[u] * 3;
 		for (i = 0; i < 3; i++)
 		    c[i] = ((there[i] >> 2) * (255 - a) + c[i] * a + 127) / 255;
 		out[u] = palmap2[c[0]][c[1]][c[2]];

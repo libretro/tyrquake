@@ -92,7 +92,7 @@ static int hl_numwads;
 static char hl_skyname[64];
 
 #define HL_OWNS 16384		/* a power of two */
-typedef struct { const byte *data, *raw, *rgba; } hl_own_t;
+typedef struct { const byte *data, *raw, *rgba, *lights; } hl_own_t;
 static hl_own_t *hl_owns;	/* the level's, by where data is */
 static int hl_numowns;
 
@@ -382,15 +382,46 @@ HL_KeepOwn(const byte *data, const byte *raw, const byte *rgba)
 }
 
 const byte *
-HL_Own(const byte *data, const byte **rgba)
+HL_OwnAtLoad(const byte *data, const byte **rgba)
 {
     const hl_own_t *o;
 
-    if (!hl_owns || !cl.worldmodel || !cl.worldmodel->halflife)
+    if (!hl_owns)
 	return NULL;
     o = HL_FindOwn(data);
     *rgba = o->rgba;
     return o->raw;
+}
+
+const byte *
+HL_Own(const byte *data, const byte **rgba)
+{
+    if (!cl.worldmodel || !cl.worldmodel->halflife)
+	return NULL;
+    return HL_OwnAtLoad(data, rgba);
+}
+
+const byte *
+HL_Lights(const byte *data, const byte **raw, const byte **rgba)
+{
+    const hl_own_t *o;
+
+    if (view_palette == host_basepal || !hl_owns)
+	return NULL;
+    o = HL_FindOwn(data);
+    *raw = o->raw;
+    *rgba = o->rgba;
+    return o->lights;
+}
+
+/* A skin or a texture of what is loaded gets its table */
+void
+HL_KeepLights(const byte *data, int hole)
+{
+    hl_own_t *o = hl_owns ? HL_FindOwn(data) : NULL;
+
+    if (o && o->data)
+	o->lights = HL_LightTable(o->rgba, hole);
 }
 
 byte *
@@ -495,7 +526,7 @@ HL_DitherSky(byte *out, const byte *rgb, int w, int h)
 		c[i] = c[i] < 0 ? 0 : c[i] > 255 ? 255 : c[i];
 	    }
 	    *out = palmap2[c[0] >> 2][c[1] >> 2][c[2] >> 2];
-	    got = host_basepal + *out++ * 3;
+	    got = view_palette + *out++ * 3;
 	    for (i = 0; off && i < 3; i++) {
 		const int d = c[i] - got[i];
 		here[(x + 2) * 3 + i] += d * 7;
@@ -582,6 +613,41 @@ HL_MakeSky(const miptex_t *mt, int mr, int mg, int mb)
 	}
     free(rgb);
     return tx;
+}
+
+/* When the level's palette is there: what is not lit goes into it (water,
+ * the sky), and what is gets its table */
+void
+HL_ColourTextures(model_t *world)
+{
+    byte map[256], rgb[256 * 3];
+    const byte *raw, *rgba;
+    int i, j, size;
+
+    for (i = 0; i < world->numtextures; i++) {
+	texture_t *t = world->textures[i];
+	byte *data = t ? (byte *)t + t->offsets[0] : NULL;
+	if (!t)
+	    continue;
+	size = (int)(t->width * t->height / 64 * 85);
+	raw = HL_OwnAtLoad(data, &rgba);
+	if (!raw) {
+	    for (j = 0; j < size && !strncmp(t->name, "sky", 3); j++)
+		data[j] = view_map[data[j]];
+	    continue;
+	}
+	for (j = 0; j < 256; j++)
+	    memcpy(rgb + j * 3, rgba + j * 4, 3);
+	HL_LevelMap(map, rgb, 256);
+	if (t->name[0] == '{')
+	    map[HL_HOLE] = HL_HOLE;
+	for (j = 0; j < size; j++)
+	    data[j] = map[raw[j]];
+	if (t->name[0] != '*')
+	    HL_KeepLights(data, t->name[0] == '{' ? HL_HOLE : -1);
+    }
+    for (i = 0; i < hl_sky.sides; i++)
+	HL_DitherSky(hl_sky.data[i], hl_sky.rgb[i], hl_sky.width[i], hl_sky.height[i]);
 }
 
 /*

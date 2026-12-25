@@ -256,6 +256,7 @@ extern void R_RenderView(void);   /* r_main.c -- backend_vk_draw_view
                            * frame. */
 #include "client.h"       /* cl -- cl.time drives the warp phase. */
 #include "host.h"         /* host_colormap -- the colormap that never changes */
+#include "halflife.h"
 #include <string.h>
 
 /* The SW renderer's own frame and Z buffers (libretro.c), which the
@@ -1407,7 +1408,7 @@ static uint32_t               vk_sprite_after_alias[VK_SPRITE_MAX_PER_FRAME];
 #define VK_ALIAS_SKIN_SLOTS         32u
 #define VK_ALIAS_SKIN_SLOT_BYTES    262144u  /* (Hexen II has some of 170 KB) */
 #define VK_ALIAS_SKIN_POOL_BYTES    (VK_ALIAS_SKIN_SLOTS * VK_ALIAS_SKIN_SLOT_BYTES)
-#define VK_ALIAS_CMAP_SLOTS         8u
+#define VK_ALIAS_CMAP_SLOTS         32u	/* (a skin of Half-Life's has one) */
 #define VK_ALIAS_CMAP_SLOT_BYTES    16384u   /* 64 * 256, host_colormap size */
 #define VK_ALIAS_CMAP_POOL_BYTES    (VK_ALIAS_CMAP_SLOTS * VK_ALIAS_CMAP_SLOT_BYTES)
 
@@ -1782,12 +1783,13 @@ backend_vk_stage_pic(uint8_t *dst, const uint8_t *data, size_t bytes,
                      const byte *translation)
 {
     size_t i;
-    if (!translation) {
+    /* (and into the palette that the view has) */
+    if (!translation && view_palette == host_basepal) {
         memcpy(dst, data, bytes);
         return;
     }
     for (i = 0; i < bytes; i++)
-        dst[i] = translation[data[i]];
+        dst[i] = view_map[translation ? translation[data[i]] : data[i]];
 }
 
 static qboolean
@@ -8588,7 +8590,7 @@ backend_vk_dispatch_3d_particles_impl(struct particle_s *head)
         /* (one of Hexen II's that shines through: as over a dark grey) */
         dst[count].color = p->color >= 256 && r_tinttab
             ? (uint32_t)r_tinttab[(((int)p->color & 255) << 8) + 36]
-            : (uint32_t)(uint8_t)p->color;
+            : (uint32_t)view_map[(int)p->color & 255];
         count++;
     }
 
@@ -10739,6 +10741,18 @@ backend_vk_notify_cache_invalidate(const void *data, int size)
     const byte *base, *end;
     unsigned    si;
 
+    if (!data && size < 0) {	/* all: their colours are others now */
+        unsigned ri;
+        for (si = 0; si < OVERLAY_SLOT_MAX; si++)
+            vk_overlay_slots[si].key = NULL;
+        for (ri = 0; ri < VK_FRAME_RING_DEPTH; ri++) {
+            for (si = 0; si < VK_ALIAS_SKIN_SLOTS; si++)
+                vk_alias_skin_cache[ri][si].ptr = NULL;
+            for (si = 0; si < VK_ALIAS_CMAP_SLOTS; si++)
+                vk_alias_cmap_cache[ri][si].ptr = NULL;
+        }
+        return;
+    }
     if (!data || size <= 0)
         return;
 

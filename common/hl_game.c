@@ -57,6 +57,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "compat/strl.h"
 
 #include "quakedef.h"
+#include "halflife.h"
 #include "sound.h"
 #include "client.h"
 #include "cmd.h"
@@ -1740,6 +1741,8 @@ HL_ConsoleCommand(void)
     }
     if (!hls.active || hls.loading || !EV1(HL_PLAYER)->data)
 	return false;
+    if (Cvar_FindVar(Cmd_Argv(0)))
+	return false;		/* (one of ours) */
     if (HL_EngineCommand(Cmd_Argv(0)))
 	return true;
     hl_command_ent = HL_PLAYER;
@@ -2172,6 +2175,7 @@ HL_LoadWorld(const char *map, const char *spot)
     snprintf(hls.mapfile, sizeof(hls.mapfile), "maps/%.50s.bsp", map);
     HL_ClearStrings();
 
+    hl_owncolours = true;
     hls.worldmodel = Mod_ForName(hls.mapfile, false);
     if (!hls.worldmodel || !hls.worldmodel->halflife) {
 	Con_Printf("There is no level %s of Half-Life's\n", map);

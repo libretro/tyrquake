@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "input.h"
 #include "quakedef.h"
+#include "halflife.h"
 #include "rhi.h"
 #include "screen.h"
 #include "view.h"
@@ -562,7 +563,7 @@ void V_ResetPalette(void)
 {
    int i;
 
-   VID_SetPalette(host_basepal);
+   VID_SetPalette((byte *)view_palette);
    for (i = 0; i < NUM_CSHIFTS; i++)
       v_shown[i].percent = -1;
 }
@@ -576,7 +577,8 @@ void V_UpdatePalette(void)
 {
    int i, j;
    qboolean newobj;
-   byte *basepal, *newpal;
+   const byte *basepal;
+   byte *newpal;
    byte pal[768];
    qboolean force;
 
@@ -607,7 +609,7 @@ void V_UpdatePalette(void)
    if (!newobj && !force)
       return;
 
-   basepal = host_basepal;
+   basepal = view_palette;
    newpal  = pal;
 
    for (i = 0; i < 256; i++)

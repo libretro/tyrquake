@@ -213,8 +213,13 @@ The draw path is everything `retro_run` reaches while a level plays.
   instruction that is added is used there too.
 - **Its pictures keep their colours on the GPU.** `HL_KeepOwn` holds a
   picture's own palette under the pointer to its Quake-coloured bytes and
-  the hardware renderers ask `HL_Own` for it. The software renderer has the
-  one palette, which Quake's 2D and particles index too.
+  the hardware renderers ask `HL_Own` for it.
+- **In software a level has its own 256 colours** (`hl_palette.c`), made at
+  its load of what is seen in it. A byte of the picture is a colour of
+  `view_palette`; what is a colour of the game's palette (2D, particles) goes
+  through `view_map`, and what blends asks `palmap2`. A texture and a skin
+  keep their own bytes there and have a table to the palette for each light
+  (`HL_Lights`), in the place of the colormap.
 - **Its light is its own.** A texture is lit up to its own colours and no
   further, by the curves in `halflife.c` (`hl_light`, `HL_ModelLight`,
   `HL_BendPalette`): what makes a surface's light, a model's or a picture's

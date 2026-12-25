@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "quakedef.h"
+#include "draw.h"
 #include "halflife.h"
 #include "hl_api.h"
 #include "hl_client.h"
@@ -449,6 +450,7 @@ R_NewMap(void)
     int i;
 
     HL_UseLight(cl.worldmodel->halflife);
+    Draw_ColourTables();
     r_ownwater = false;
     for (i = 0; r_tinttab && i < cl.worldmodel->numtextures; i++)
 	if (R_IsWaterSeenThrough(cl.worldmodel->textures[i]))

@@ -195,7 +195,7 @@ def main():
         name = e[:56].split(b"\0")[0].decode()
         if name == "test.wad":
             inside.append((name, src[at:at + n]))
-    for name in ("hltest1", "hltest2", "hltest3"):
+    for name in ("hltest1", "hltest2", "hltest3", "hltest4"):
         inside.append(("maps/%s.bsp" % name, open("%s/game/maps/%s.bsp" % (levels, name), "rb").read()))
     for where in ("sprites/", "gfx/env/"):
         for name in sorted(os.listdir(levels + "/game/" + where)):

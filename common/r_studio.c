@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <string.h>
 
 #include "quakedef.h"
+#include "halflife.h"
 #include "d_local.h"
 #include "hl_client.h"
 #include "hl_studio.h"
@@ -79,6 +80,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 {
     const entity_t *e = (const entity_t *)arg;
     const float smax = (float)(mesh->width - 1), tmax = (float)(mesh->height - 1);
+    const byte *own, *raw, *rgba;
     int i, batch = 0;
 
     r_affinetridesc.pskin = (void *)mesh->skin;
@@ -86,7 +88,9 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     r_affinetridesc.skinheight = mesh->height;
     r_affinetridesc.seamfixupX16 = 0;
     r_affinetridesc.drawtype = 0;
-    acolormap = (void *)vid.colormap;
+    own = HL_Lights(mesh->skin, &raw, &rgba);
+    acolormap = own ? (void *)own : (void *)vid.colormap;
+    d_polyset_own = own != NULL;
     ziscale = (float)0x8000 * (float)0x10000 * (e == &cl.viewent ? 3.0f : 1.0f);
 
     for (i = 0; i < mesh->numverts; i++) {
@@ -148,6 +152,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	D_PolysetDraw();
     }
     d_polyset_holes = 0;
+    d_polyset_own = false;
 }
 
 static void

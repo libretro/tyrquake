@@ -569,6 +569,30 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
     hl_ok $? "a saved game in a new core"
     KEEP_SAVE=""
 fi
+# A level whose colours are none of Quake's has a palette of its own where
+# there is one for the picture: it is as on the GPU, which has them all.  And
+# a variable of ours is heard while the game's library is asked for the rest.
+SCENE="scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest4\n"
+hl_run "${CORE}" open.iso pale_gl "${SCENE}" --frames 151 --near 2 --dump 140 \
+        --expect opengl --glcore --opt tyrquake_renderer=opengl
+hl_ok $? "colours of its own, opengl"
+for how in software "vulkan compute"; do
+    if [ "${how}" = software ]; then set --; else set -- ${VK} --opt tyrquake_compute_rendering=enabled; fi
+    hl_run "${CORE}" open.iso pale_sw "${SCENE}" --frames 151 --near 2 --dump 140 --expect "${how}" "$@"
+    status=$?
+    python3 -c "
+import sys
+a, b = (open(p, 'rb').read().split(b'\\n', 3)[3] for p in sys.argv[1:])
+off = sum(abs(p - q) for p, q in zip(a, b)) / len(a)
+print('%.2f off' % off)
+sys.exit(not off < 5)
+" "${OUT}/play/pale_gl_00140.ppm" "${OUT}/play/pale_sw_00140.ppm" >> "${OUT}/log" 2>&1 || status=1
+    hl_ok ${status} "colours of its own, ${how}"
+done
+hl_run "${CORE}" open.iso heard "${SCENE}${W10}r_fullbright 1\n" --frames 151 --near 2 --dump 140 \
+    --opt tyrquake_renderer=software \
+    && ! cmp -s "${OUT}/play/pale_sw_00140.ppm" "${OUT}/play/heard_00140.ppm"
+hl_ok $? "a variable of ours in the middle of a level"
 # The model on its bones, with holes in its skin, and a grate that is seen
 # through: the same in every renderer.
 SCENE="r_drawviewmodel 0\nmap hltest2\n"
@@ -580,7 +604,7 @@ hl_near() {
     hl_run "${CORE}" open.iso hw "${SCENE}" --frames 151 --near 2 --dump 150 \
         --expect "${what%%,*}" "$@" \
         && python3 tools/frames_near.py "${OUT}/play/sw_00150.ppm" "${OUT}/play/hw_00150.ppm" \
-            > "${OUT}/log" 2>&1
+            1.5 > "${OUT}/log" 2>&1
     hl_ok $? "drawn by ${what}"
 }
 hl_near "vulkan rasteriser" ${VK}
