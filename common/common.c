@@ -1125,10 +1125,31 @@ char com_savedir[MAX_OSPATH];
 typedef struct searchpath_s {
     char filename[MAX_OSPATH];
     pack_t *pack;		/* only one of filename / pack will be used */
+    qboolean halflife;		/* of a Half-Life directory */
     struct searchpath_s *next;
 } searchpath_t;
 
 static searchpath_t *com_searchpaths;
+
+/*
+================
+COM_NotHere
+
+A Half-Life directory, put over Quake's, is there for its levels.  Its
+pictures, its settings and what else has the same name in both games are
+Quake's.
+================
+*/
+static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
+{
+   if (!search->halflife)
+      return false;
+   if (!strncmp(filename, "maps/", 5) || !strncmp(filename, "sound/", 6)
+         || !strncmp(filename, "gfx/env/", 8))
+      return false;
+   return strchr(filename, '/') || !strcmp(filename, "gfx.wad")
+      || !COM_CheckExtension(filename, ".wad");
+}
 
 /*
 ================
@@ -1244,6 +1265,8 @@ int COM_FOpenFile(const char *filename, RFILE **file)
    /* search through the path, one element at a time */
    for (search = com_searchpaths; search; search = search->next)
    {
+      if (COM_NotHere(search, filename))
+         continue;
       /* is the element a pak file? */
       if (search->pack)
       {
@@ -1305,6 +1328,8 @@ qboolean COM_FileExists (const char *filename)
    /* search through the path, one element at a time */
    for (search = com_searchpaths; search; search = search->next)
    {
+      if (COM_NotHere(search, filename))
+         continue;
       /* is the element a pak file? */
       if (search->pack)
       {
@@ -1472,6 +1497,8 @@ static int COM_FindPakFile(const char *filename, pack_t **pak_out)
 
    for (search = com_searchpaths; search; search = search->next)
    {
+      if (COM_NotHere(search, filename))
+         continue;
       if (search->pack)
       {
          pack_t *pak = search->pack;
@@ -1798,6 +1825,7 @@ static void COM_AddGameDirectory(const char *base, const char *dir)
    searchpath_t *search;
    char pakfile[MAX_OSPATH];
    pack_t *pak = NULL;
+   qboolean halflife;
 #ifdef _WIN32
    const char slash = '\\';
 #else
@@ -1814,8 +1842,13 @@ static void COM_AddGameDirectory(const char *base, const char *dir)
 #endif
       strlcpy(com_gamedir, va("%s%c%s", base, slash, dir), sizeof(com_gamedir));
 
+   /* (the list of what a Half-Life game consists of) */
+   halflife = COM_JoinPath(pakfile, sizeof(pakfile), com_gamedir, slash,
+         "liblist.gam") >= 0 && path_is_valid(pakfile);
+
    /* add the directory to the search path */
    search = (searchpath_t*)Hunk_Alloc(sizeof(searchpath_t));
+   search->halflife = halflife;
    strlcpy(search->filename, com_gamedir, sizeof(search->filename));
    search->next = com_searchpaths;
    com_searchpaths = search;
@@ -1842,6 +1875,7 @@ static void COM_AddGameDirectory(const char *base, const char *dir)
       }
       search = (searchpath_t*)Hunk_Alloc(sizeof(searchpath_t));
       search->pack = pak;
+      search->halflife = halflife;
       search->next = com_searchpaths;
       com_searchpaths = search;
    }

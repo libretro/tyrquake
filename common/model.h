@@ -128,6 +128,7 @@ typedef struct texture_s {
 #define SURF_DRAWTURB		(1 << 4)
 #define SURF_DRAWTILED		(1 << 5)
 #define SURF_DRAWBACKGROUND	(1 << 6)
+#define SURF_DRAWFENCE		(1 << 7)	/* its texture has holes */
 
 /* !!! if this is changed, it must be changed in asm_draw.h too !!! */
 typedef struct {
@@ -438,6 +439,8 @@ typedef struct model_s {
     byte *lightdata;
     int lightdatasize;
     char *entities;
+    qboolean halflife;		/* a level of Half-Life's */
+    qboolean fences;		/* some surface is SURF_DRAWFENCE */
 
 /**/
 /* additional model data */

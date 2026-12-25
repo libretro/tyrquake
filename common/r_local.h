@@ -72,6 +72,7 @@ float R_LiquidAlphaForTexture(const struct texture_s *tex);
 qboolean R_LiquidsAreTransparent(void);
 extern int r_renderpass;
 extern int r_renderpass_seen_liquid;
+extern int r_renderpass_seen_fence;
 extern int r_nocull_active;
 extern cvar_t r_phongshading;
 extern cvar_t r_coloredlight;

@@ -59,6 +59,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* ============================================================================= */
 
 #define BSPVERSION	29
+#define BSPVERSION_HL	30	/* Half-Life */
 #define BSP2VERSION	(('B' << 24) | ('S' << 16) | ('P' << 8) | '2')
 
 typedef struct {

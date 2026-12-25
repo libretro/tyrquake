@@ -1085,6 +1085,88 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
 
 /*
 =============
+D_DrawFenceSpans
+
+A surface with holes, over the finished world: D_DrawSpans16 with each
+pixel left out that is a hole or lies behind what is there, and with the
+depth of the others.
+=============
+*/
+void
+D_DrawFenceSpans(espan_t *pspan)
+{
+   const uint8_t *pbase = (const uint8_t *)cacheblock;
+   const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
+
+   do
+   {
+      uint8_t *pdest = (uint8_t *)d_viewbuffer
+         + screenwidth * pspan->v + pspan->u;
+      int16_t *pz = d_pzbuffer + (d_zwidth * pspan->v) + pspan->u;
+      int count   = pspan->count;
+      float du    = (float)pspan->u;
+      float dv    = (float)pspan->v;
+      float sdivz = d_sdivzorigin + dv * d_sdivzstepv + du * d_sdivzstepu;
+      float tdivz = d_tdivzorigin + dv * d_tdivzstepv + du * d_tdivzstepu;
+      float zi    = d_ziorigin + dv * d_zistepv + du * d_zistepu;
+      float z     = (float)0x10000 / zi;
+      fixed16_t s = (int)(sdivz * z) + sadjust;
+      fixed16_t t = (int)(tdivz * z) + tadjust;
+      double dzi  = d_ziorigin + dv * d_zistepv + du * d_zistepu;
+      unsigned izi = (unsigned)(int)(dzi * 0x8000 * 0x10000);
+
+      s = s > bbextents ? bbextents : s < 0 ? 0 : s;
+      t = t > bbextentt ? bbextentt : t < 0 ? 0 : t;
+
+      do
+      {
+         fixed16_t snext, tnext, sstep = 0, tstep = 0;
+         int spancount = count > 16 ? 16 : count;
+         /* the next span's first pixel, or this one's last */
+         int ahead     = count > 16 ? 16 : spancount - 1;
+
+         count -= spancount;
+         sdivz += d_sdivzstepu * ahead;
+         tdivz += d_tdivzstepu * ahead;
+         zi    += d_zistepu * ahead;
+         z      = (float)0x10000 / zi;
+         snext  = (int)(sdivz * z) + sadjust;
+         tnext  = (int)(tdivz * z) + tadjust;
+         snext  = snext > bbextents ? bbextents : snext < 16 ? 16 : snext;
+         tnext  = tnext > bbextentt ? bbextentt : tnext < 16 ? 16 : tnext;
+         if (ahead)
+         {
+            sstep = (snext - s) / ahead;
+            tstep = (tnext - t) / ahead;
+         }
+
+         do
+         {
+            const int depth = (int)izi >> 16;
+            if (depth >= *pz)
+            {
+               const uint8_t c = pbase[(s >> 16) + (t >> 16) * cachewidth];
+               if (c != TRANSPARENT_COLOR)
+               {
+                  *pdest = c;
+                  *pz    = (int16_t)depth;
+               }
+            }
+            pdest++;
+            pz++;
+            izi += izistep;
+            s   += sstep;
+            t   += tstep;
+         } while (--spancount > 0);
+
+         s = snext;
+         t = tnext;
+      } while (count > 0);
+   } while ((pspan = pspan->pnext) != NULL);
+}
+
+/*
+=============
 D_DrawZSpans
 
 The z-buffer holds (1/z * 2^31) values, truncated to int16

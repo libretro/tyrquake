@@ -26,6 +26,24 @@ Loading content
   so total conversions and standalone mods work by loading their pak
   from inside their own directory.
 - Shareware, registered and mod paks are all supported.
+- A level's own file can be loaded too (maps/name.bsp inside a game
+  directory): the game starts in that level.
+
+
+Half-Life levels
+----------------
+Levels of Half-Life and its mods (BSP version 30, Blue Shift's as well)
+load, with their textures from the level or from WAD3 archives and their
+colored lighting. Put Half-Life's "valve" directory beside Quake's "id1",
+and load valve/maps/name.bsp or valve/pak0.pak. Loose files need the
+registered version of Quake, as with any mod.
+
+They are played with Quake's rules, weapons and monsters' code, not
+Half-Life's: doors, buttons, platforms, trains, teleporters, triggers and
+level changes work as far as the two games agree. Half-Life's monsters,
+weapons, scripts and sprites are not there; what would break, turn or be
+pushed is seen and passed through. Textures are shown in Quake's palette,
+and the sky is Half-Life's picture straight up on Quake's dome.
 
 
 Renderer backends

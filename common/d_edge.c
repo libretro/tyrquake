@@ -202,7 +202,9 @@ void D_DrawSurfaces(void)
           * vk_zbuffer and costs only the SIMD memset
           * bandwidth -- far cheaper than D_DrawZSpans'
           * per-pixel float-fma + cast + 16-bit store. */
-         if (g_rhi && g_rhi->dispatch_3d_sky_span)
+         /* (and what is seen through holes stays where the holes are
+          * cut, on the CPU: the GPU's sky would cover the bars) */
+         if (g_rhi && g_rhi->dispatch_3d_sky_span && !cl.worldmodel->fences)
          {
             const espan_t *p;
             for (p = s->spans; p; p = p->pnext)
@@ -228,7 +230,7 @@ void D_DrawSurfaces(void)
           * world rendering, which we want to keep visible behind
           * the stippled liquid.  Drawing the background here would
           * paint solid r_clearcolor over the whole opaque world. */
-         if (r_renderpass == 2)
+         if (r_renderpass >= 2)
             continue;
 
          /* Set up a gradient for the background surface that places it
@@ -380,7 +382,7 @@ void D_DrawSurfaces(void)
           * unaffected -- the else-branch runs Turbulent8 +
           * D_DrawZSpans exactly as before. */
          if (g_rhi && g_rhi->dispatch_3d_turb_surface
-             && ((r_renderpass != 2
+             && ((r_renderpass != 2 && !cl.worldmodel->fences
                   && r_turb_alpha == 255
                   && r_turb_blendmode == 0)
                  || r_renderpass == 2))
@@ -532,8 +534,13 @@ void D_DrawSurfaces(void)
          cachewidth = pcurrentcache->width;
 
          D_CalcGradients(pface);
-         D_DrawSpans(s->spans);
-         D_DrawZSpans(s->spans);
+         if (s->flags & SURF_DRAWFENCE)
+            D_DrawFenceSpans(s->spans);
+         else
+         {
+            D_DrawSpans(s->spans);
+            D_DrawZSpans(s->spans);
+         }
 
          if (s->insubmodel)
          {

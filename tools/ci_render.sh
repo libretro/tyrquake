@@ -336,6 +336,70 @@ else
 fi
 CFG='playdemo demo1\n'
 
+# A Half-Life level (BSP version 30): e1m1 made into one, textures with
+# palettes of their own, half of them in a WAD3 archive, a door with holes
+# in it (tools/halflife_level.py), drawn as the same level in Quake's own
+# format is, by every renderer; and the core started with the level's file.
+half_run() {        # <quake|hl> <content> <name> <commands> <arguments...>
+    side="$1"; content="$2"; name="$3"; cmds="$4"; shift 4
+    rm -rf "${OUT}/save"
+    printf '%b' "${cmds}" > "${OUT}/half/${side}/id1/autoexec.cfg"
+    "${HL}" "${CORE}" "${OUT}/half/${side}/${content}" --quiet --save "${OUT}/save" \
+        --opt tyrquake_resolution=320x240 --out "${OUT}/half/${name}" "$@" \
+        > "${OUT}/log" 2>&1
+}
+rm -rf "${OUT}/half"
+python3 tools/halflife_level.py "${DATA}/id1/pak0.pak" "${OUT}/half" > "${OUT}/log" 2>&1
+n=0
+for at in "370 560 60 0 180 0" "300 1250 -120 -25 200 0" "950 530 -200 60 0 0"; do
+    n=$((n+1))
+    for light in 0 1; do
+        # (coloured light has no picture of its own but where the door is)
+        [ ${light}${n} -gt 11 ] && continue
+        LOOK="r_coloredlight ${light}\nr_drawviewmodel 0\nmap hltest\n${W10}${W10}${W10}god\nnoclip\nsetpos ${at}\n"
+        for how in "software" "vulkan rasteriser" "vulkan compute" "opengl"; do
+            case "${how}" in
+                software) args="--opt tyrquake_renderer=software" ;;
+                "vulkan rasteriser") args="${VK}" ;;
+                "vulkan compute") args="${VK} --opt tyrquake_compute_rendering=enabled" ;;
+                opengl) args="--gl --opt tyrquake_renderer=opengl" ;;
+            esac
+            args="${args} --frames 71 --near 2 --dump 70"
+            rm -f "${OUT}/half/a_"* "${OUT}/half/b_"*
+            if half_run quake id1/pak0.pak a "${LOOK}" ${args} \
+               && half_run hl valve/pak0.pak b "${LOOK}" ${args} --expect "${how}" \
+               && python3 tools/frames_same.py "${OUT}/half/a" "${OUT}/half/b" > "${OUT}/log" 2>&1; then
+                same=0
+            else
+                same=1
+            fi
+            # and the two that draw the same pixels do so through the holes
+            case "${how}" in
+                software) cp "${OUT}/half/b_00070.ppm" "${OUT}/half/sw_00070.ppm" ;;
+                "vulkan compute")
+                    [ ${same} = 0 ] && { python3 tools/frames_same.py "${OUT}/half/sw" \
+                        "${OUT}/half/b" > "${OUT}/log" 2>&1 || same=1; } ;;
+            esac
+            if [ ${same} = 0 ]; then
+                echo "ok    half-life level, view ${n}, light ${light}, ${how}"
+            else
+                echo "FAIL  half-life level, view ${n}, light ${light}, ${how}"
+                tail -n 5 "${OUT}/log"
+                fail=1
+            fi
+        done
+    done
+done
+if half_run hl valve/maps/hltest.bsp walk "+forward\n" --frames 200 --dump 60,190 --state-check 20 \
+   && ! cmp -s "${OUT}/half/walk_00060.ppm" "${OUT}/half/walk_00190.ppm" \
+   && [ -s "${OUT}/half/walk_00190.ppm" ]; then
+    echo "ok    half-life level, started from its file"
+else
+    echo "FAIL  half-life level, started from its file"
+    tail -n 5 "${OUT}/log"
+    fail=1
+fi
+
 # Sound.  A battle's worth of effects must come out audible and under
 # full scale, through both callbacks; and the mixer's vector loops must
 # agree with its plain one.
@@ -509,14 +573,23 @@ rm -rf "${OUT}/badpak"
 # (which is what a server sends), some forty ways each.  What a loader finds wrong ends that load, or the
 # game, or the start; none of it ends the core.  (Each loader's checks
 # were there, and each was gone on past: Sys_Error returns.)
-for name in maps/e1m1.bsp progs/player.mdl progs/s_explod.spr progs.dat gfx.wad demo1.dem; do
+for name in maps/e1m1.bsp progs/player.mdl progs/s_explod.spr progs.dat gfx.wad demo1.dem \
+            maps/hltest.bsp test.wad; do
     rm -rf "${OUT}/damaged"
     bad=""
     count=40
     [ "${name}" = demo1.dem ] && count=160
-    python3 tools/damaged_files.py "${DATA}/id1/pak0.pak" "${name}" "${count}" \
-        "${OUT}/damaged" > "${OUT}/log" 2>&1 || bad="(none made)"
-    if [ "${name}" = demo1.dem ]; then play='playdemo demo1'; else play='map e1m1'; fi
+    play='map e1m1'
+    pack="${DATA}/id1/pak0.pak"
+    base=""
+    case "${name}" in
+        demo1.dem) play='playdemo demo1' ;;
+        maps/hltest.bsp|test.wad)
+            play='map hltest'; pack="${OUT}/half/level.pak"
+            base="1234 ${DATA}/id1/pak0.pak" ;;
+    esac
+    python3 tools/damaged_files.py "${pack}" "${name}" "${count}" \
+        "${OUT}/damaged" ${base} > "${OUT}/log" 2>&1 || bad="(none made)"
     # (as many at once as there are processors)
     bad="${bad}$(find "${OUT}/damaged" -mindepth 1 -maxdepth 1 -type d | sort \
         | PLAY="${play}" HL="${HL}" CORE="${CORE}" xargs -P "$(nproc)" -I '{}' sh -c '

@@ -329,7 +329,7 @@ static qboolean R_EmitCachedEdge(void)
     * R_BeginEdgeFrame reset edge_p back to r_edges so pass 2 can
     * refill the buffer.  Any cachededgeoffset stamped during pass 1
     * now points at a stale slot that pass 2 would misread. */
-   if (r_renderpass == 2)
+   if (r_renderpass >= 2)
       return false;
 
    /* If fully clipped, no action necessary */
@@ -357,6 +357,28 @@ static qboolean R_EmitCachedEdge(void)
 }
 
 
+/* Whether a surface is drawn in another pass than this one: liquid in the
+ * second of two, and what has holes in the third, which every frame has. */
+static qboolean R_OtherPass(const msurface_t *surf)
+{
+   if (surf->flags & SURF_DRAWFENCE)
+   {
+      if (r_renderpass == 3)
+         return false;
+      if (r_renderpass < 2)
+         r_renderpass_seen_fence = 1;
+      return true;
+   }
+   if (r_renderpass == 1 && (surf->flags & SURF_DRAWTURB))
+   {
+      r_renderpass_seen_liquid = 1;
+      return true;
+   }
+   if (r_renderpass == 2 && !(surf->flags & SURF_DRAWTURB))
+      return true;
+   return r_renderpass == 3;
+}
+
 /*
 ================
 R_RenderFace
@@ -376,11 +398,7 @@ void R_RenderFace(const entity_t *e, msurface_t *fa, int clipflags)
     * non-liquid surfaces.  In single-pass mode (r_renderpass == 0,
     * the common case with no liquid translucency) both branches
     * fall through to draw everything as before. */
-   if (r_renderpass == 1 && (fa->flags & SURF_DRAWTURB)) {
-      r_renderpass_seen_liquid = 1;
-      return;
-   }
-   if (r_renderpass == 2 && !(fa->flags & SURF_DRAWTURB))
+   if (R_OtherPass(fa))
       return;
 
    /* skip out if no more surfs */
@@ -429,7 +447,7 @@ void R_RenderFace(const entity_t *e, msurface_t *fa, int clipflags)
           * (opaque pre-pass).  Pass 2's edges live in a different
           * r_edges layout (post-R_BeginEdgeFrame reset), so caching
           * them would corrupt the next frame's pass 1 cache. */
-         if (r_renderpass != 2)
+         if (r_renderpass < 2)
             r_pedge->cachededgeoffset = cacheoffset;
 
          if (r_leftclipped)
@@ -451,7 +469,7 @@ void R_RenderFace(const entity_t *e, msurface_t *fa, int clipflags)
          r_leftclipped = r_rightclipped = false;
          R_ClipEdge(&r_pcurrentvertbase[r_pedge->v[1]],
                &r_pcurrentvertbase[r_pedge->v[0]], pclip);
-         if (r_renderpass != 2)
+         if (r_renderpass < 2)
             r_pedge->cachededgeoffset = cacheoffset;
 
          if (r_leftclipped)
@@ -529,11 +547,7 @@ void R_RenderBmodelFace(const entity_t *e, bedge_t *pedges, msurface_t *psurf)
    clipplane_t *pclip;
 
    /* See R_RenderFace for the pass filter rationale. */
-   if (r_renderpass == 1 && (psurf->flags & SURF_DRAWTURB)) {
-      r_renderpass_seen_liquid = 1;
-      return;
-   }
-   if (r_renderpass == 2 && !(psurf->flags & SURF_DRAWTURB))
+   if (R_OtherPass(psurf))
       return;
 
    /* skip out if no more surfs */

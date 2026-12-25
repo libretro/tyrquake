@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
+#include "halflife.h"
 #include "host.h"
 #include "model.h"
 
@@ -641,6 +642,7 @@ Mod_LoadModel(model_t *mod, qboolean crash)
     if (setjmp(mod_abort)) {
 	mod_abort_live = 0;
 	mod_borrowed = false;
+	HL_CloseWads();
 	if (Hunk_LowMark() > mark)
 	    Hunk_FreeToLowMark(mark);
 	if (mod->type == mod_alias && mod->cache.data)
@@ -795,6 +797,14 @@ Mod_LoadTextures(lump_t *l)
          SV_Error("%s: bad dataofs[%d] = %d (lump size %d)",
                   __func__, i, m->dataofs[i], l->filelen);
       mt = (miptex_t *)((byte *)m + m->dataofs[i]);
+      if (loadmodel->halflife)
+      {
+         tx = HL_LoadTexture(mt, l->filelen - m->dataofs[i]);
+         loadmodel->textures[i] = tx;
+         if (tx && !strncmp(tx->name, "sky", 3))
+            R_InitSky(tx);
+         continue;
+      }
       mt->width = (uint32_t)LittleLong(mt->width);
       mt->height = (uint32_t)LittleLong(mt->height);
       for (j = 0; j < MIPLEVELS; j++)
@@ -868,6 +878,9 @@ Mod_LoadTextures(lump_t *l)
       if (!strncmp(mt->name, "sky", 3))
          R_InitSky(tx);
    }
+
+   if (loadmodel->halflife)
+      HL_CheckAnimations(loadmodel->textures, m->nummiptex);
 
    /**/
    /* sequence the animations */
@@ -974,6 +987,27 @@ Mod_LoadLighting(lump_t *l)
 	if (!l->filelen) {
 		loadmodel->lightdata = NULL;
 		loadmodel->lightdatasize = 0;
+		return;
+	}
+
+	if (loadmodel->halflife)	/* red, green and blue already */
+	{
+		const byte *src = mod_base + l->fileofs;
+		int samples = l->filelen / 3;
+		if (coloredlights && mod_borrowed)
+			loadmodel->lightdata = mod_base + l->fileofs;
+		else if (coloredlights)
+		{
+			loadmodel->lightdata = (byte*)Hunk_Alloc(l->filelen);
+			memcpy(loadmodel->lightdata, src, l->filelen);
+		}
+		else
+		{
+			loadmodel->lightdata = (byte*)Hunk_Alloc(samples + 1);
+			for (i = 0; i < samples; i++, src += 3)
+				loadmodel->lightdata[i] = (src[0] + src[1] + src[2]) / 3;
+		}
+		loadmodel->lightdatasize = coloredlights ? samples * 3 : samples;
 		return;
 	}
 
@@ -1248,6 +1282,9 @@ Mod_LoadSubmodels(lump_t *l)
           * hulls.  An unused hull slot is conventionally 0;
           * accept that.  Any other negative value, or anything
           * past numclipnodes, is corrupt. */
+         if (loadmodel->halflife && out->headnode[j] < 0
+             && out->headnode[j] >= -16)
+            continue;		/* all of one kind: no hull */
          if (out->headnode[j] < 0 || out->headnode[j] >= loadmodel->numclipnodes)
             SV_Error("%s: bad submodel headnode[%i] %i (numclipnodes=%i) in %s",
                      __func__, j, out->headnode[j], loadmodel->numclipnodes,
@@ -1507,6 +1544,10 @@ Mod_BoundSurfaceExtents(msurface_t *s)
 
     if (s->flags & (SURF_DRAWSKY | SURF_DRAWTURB))
 	return;
+    if (s->texinfo->texture->name[0] == '{') {
+	s->flags |= SURF_DRAWFENCE;
+	loadmodel->fences = true;
+    }
     for (i = 0; i < 2; i++) {
 	if (s->extents[i] >= 0 && s->extents[i] <= 256)
 	    continue;
@@ -1627,6 +1668,9 @@ Mod_LoadFaces_BSP29(lump_t *l)
       for (i = 0; i < MAXLIGHTMAPS; i++)
          out->styles[i] = in->styles[i];
       i = LittleLong(in->lightofs);
+      /* (counted there in bytes of red, green and blue) */
+      if (loadmodel->halflife && i > 0)
+         i /= 3;
       /* lightofs is an int byte-offset into loadmodel->lightdata,
        * or -1 if the surface has no lighting.  Any other
        * out-of-range value would make out->samples point
@@ -1946,6 +1990,16 @@ static void Mod_LoadNodes_BSP2(lump_t *l)
    Mod_SetParent(loadmodel->nodes, NULL);	/* sets nodes and leafs */
 }
 
+/* Half-Life has kinds of space past Quake's last, for ladders and glass:
+ * open space here, where they would be taken for liquid. */
+static int
+Mod_LeafContents(int contents)
+{
+    if (loadmodel->halflife && contents < CONTENTS_CURRENT_DOWN)
+	return CONTENTS_EMPTY;
+    return contents;
+}
+
 /*
 =================
 Mod_LoadLeafs
@@ -1985,7 +2039,7 @@ Mod_LoadLeafs_BSP29(lump_t *l)
       }
 
       p = LittleLong(in->contents);
-      out->contents = p;
+      out->contents = Mod_LeafContents(p);
 
       {
          uint16_t fms = (uint16_t)LittleShort(in->firstmarksurface);
@@ -2147,6 +2201,19 @@ Mod_LoadClipnodes_BSP29(lump_t *l)
    hull->clip_maxs[1] = 32;
    hull->clip_maxs[2] = 64;
 
+   if (loadmodel->halflife)
+   {
+      /* a player whose origin is his middle, a big monster, and the
+       * player crouched */
+      hull->clip_mins[2] = -32;
+      hull->clip_maxs[2] = 32;
+      loadmodel->hulls[3] = loadmodel->hulls[1];
+      loadmodel->hulls[1].clip_mins[2] = -36;
+      loadmodel->hulls[1].clip_maxs[2] = 36;
+      loadmodel->hulls[3].clip_mins[2] = -18;
+      loadmodel->hulls[3].clip_maxs[2] = 18;
+   }
+
    for (i = 0; i < count; i++, out++, in++)
    {
       out->planenum = LittleLong(in->planenum);
@@ -2161,7 +2228,7 @@ Mod_LoadClipnodes_BSP29(lump_t *l)
       for (j = 0; j < 2; j++) {
          out->children[j] = (uint16_t)LittleShort(in->children[j]);
          if (out->children[j] > 0xfff0)
-            out->children[j] -= 0x10000;
+            out->children[j] = Mod_LeafContents(out->children[j] - 0x10000);
          if (out->children[j] >= count)
             SV_Error("%s: bad clipnode child number", __func__);
       }
@@ -2441,6 +2508,7 @@ Mod_LoadBrushModel
 static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
 {
    int i, j;
+   static dheader_t hl_header;
    dheader_t *header;
    dmodel_t *bm;
 
@@ -2473,11 +2541,21 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
 #endif
    }
 
-   if (header->version != BSPVERSION && header->version != BSP2VERSION)
-      SV_Error("%s: %s has wrong version number (%i should be %i or %i)",
-            __func__, mod->name, header->version, BSPVERSION, BSP2VERSION);
-
    mod_base = (byte *)header;
+
+   mod->halflife = (header->version == BSPVERSION_HL);
+   mod->fences = false;
+   if (mod->halflife)
+   {
+      /* The same but where it is asked.  (A copy: the file may be lent.) */
+      hl_header = *header;
+      header = &hl_header;
+      header->version = BSPVERSION;
+   }
+   if (header->version != BSPVERSION && header->version != BSP2VERSION)
+      SV_Error("%s: %s has wrong version number (%i should be %i, %i or %i)",
+            __func__, mod->name, header->version, BSPVERSION, BSP2VERSION,
+            BSPVERSION_HL);
 
    /*
     * Check the lump extents
@@ -2510,6 +2588,22 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
       }
    }
 
+   if (mod->halflife)
+   {
+      /* Blue Shift has the first two the other way round */
+      const lump_t *l = &header->lumps[LUMP_PLANES];
+      if (l->filelen > 0 && mod_base[l->fileofs] == '{')
+      {
+         lump_t planes = header->lumps[LUMP_ENTITIES];
+         header->lumps[LUMP_ENTITIES] = *l;
+         header->lumps[LUMP_PLANES] = planes;
+      }
+      /* (they say where the textures are) */
+      Mod_LoadEntities(&header->lumps[LUMP_ENTITIES]);
+      if (loadmodel->entities)
+         HL_OpenWads(loadmodel->entities);
+   }
+
    /* load into heap */
    Mod_LoadVertexes(&header->lumps[LUMP_VERTEXES]);
    if (header->version == BSPVERSION)
@@ -2518,6 +2612,7 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
       Mod_LoadEdges_BSP2(&header->lumps[LUMP_EDGES]);
    Mod_LoadSurfedges(&header->lumps[LUMP_SURFEDGES]);
    Mod_LoadTextures(&header->lumps[LUMP_TEXTURES]);
+   HL_CloseWads();
    Mod_LoadLighting(&header->lumps[LUMP_LIGHTING]);
    Mod_LoadPlanes(&header->lumps[LUMP_PLANES]);
    Mod_LoadTexinfo(&header->lumps[LUMP_TEXINFO]);
@@ -2538,7 +2633,8 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
       Mod_LoadNodes_BSP2(&header->lumps[LUMP_NODES]);
       Mod_LoadClipnodes_BSP2(&header->lumps[LUMP_CLIPNODES]);
    }
-   Mod_LoadEntities(&header->lumps[LUMP_ENTITIES]);
+   if (!mod->halflife)
+      Mod_LoadEntities(&header->lumps[LUMP_ENTITIES]);
    Mod_LoadSubmodels(&header->lumps[LUMP_MODELS]);
 
    Mod_MakeHull0();

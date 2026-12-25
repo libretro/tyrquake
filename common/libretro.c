@@ -543,7 +543,7 @@ void retro_get_system_info(struct retro_system_info *info)
 #endif
    info->library_version  = "v" stringify(TYR_VERSION) GIT_VERSION;
    info->need_fullpath    = true;
-   info->valid_extensions = "pak";
+   info->valid_extensions = "pak|bsp";
 }
 
 /* Aspect-ratio table indexed by the r_aspect cvar (0..R_ASPECT_MAX).
@@ -1265,6 +1265,7 @@ bool retro_load_game(const struct retro_game_info *info)
    char g_rom_dir[PATH_MAX_LENGTH];
    char g_save_dir[PATH_MAX_LENGTH];
    char cfg_file[PATH_MAX_LENGTH];
+   char map_name[64];
    char *path_lower = NULL;
    quakeparms_t parms;
    bool use_external_savedir = false;
@@ -1289,6 +1290,22 @@ bool retro_load_game(const struct retro_game_info *info)
 
    extract_directory(g_rom_dir, info->path, sizeof(g_rom_dir));
 
+   /* A level by itself is the game its "maps" directory lies in, started
+    * there. */
+   map_name[0] = '\0';
+   if (!strcmp(path_get_extension(path_lower), "bsp"))
+   {
+      char maps_dir[PATH_MAX_LENGTH];
+      strlcpy(maps_dir, g_rom_dir, sizeof(maps_dir));
+      extract_directory(g_rom_dir, maps_dir, sizeof(g_rom_dir));
+      strlcpy(map_name, path_basename(info->path), sizeof(map_name));
+      path_remove_extension(map_name);
+      /* (what decides the game below is its directory) */
+      strlcpy(path_lower, g_rom_dir, strlen(path_lower) + 1);
+      for (i=0; path_lower[i]; ++i)
+         path_lower[i] = tolower(path_lower[i]);
+   }
+
    if (environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &base_save_dir) && base_save_dir)
    {
 		if (!string_is_empty(base_save_dir))
@@ -1306,6 +1323,19 @@ bool retro_load_game(const struct retro_game_info *info)
 				use_external_savedir = path_mkdir(g_save_dir);
 			}
 		}
+   }
+   /* A Half-Life directory has a config.cfg of its own, which is not ours
+    * to write over */
+   if (!use_external_savedir)
+   {
+      char hl_file[PATH_MAX_LENGTH];
+      fill_pathname_join(hl_file, g_rom_dir, "liblist.gam", sizeof(hl_file));
+      if (path_is_valid(hl_file))
+      {
+         fill_pathname_join(g_save_dir, g_rom_dir, "tyrquake", sizeof(g_save_dir));
+         use_external_savedir = path_is_directory(g_save_dir)
+            || path_mkdir(g_save_dir);
+      }
    }
    /* > Error check */
    if (!use_external_savedir)
@@ -1399,14 +1429,16 @@ bool retro_load_game(const struct retro_game_info *info)
    }
    else if (!strstr(path_lower, "id1"))
    {
-      const char *basename = path_basename(g_rom_dir);
+      /* (asked for again when the start scripts run) */
+      static char game_name[MAX_OSPATH];
       char tmp_dir[PATH_MAX_LENGTH];
       tmp_dir[0] = '\0';
 
       parms.argc++;
       argv[1] = "-game";
       parms.argc++;
-      argv[2] = basename;
+      strlcpy(game_name, path_basename(g_rom_dir), sizeof(game_name));
+      argv[2] = game_name;
 
       extract_directory(tmp_dir, g_rom_dir, sizeof(tmp_dir));
       strlcpy(g_rom_dir, tmp_dir, sizeof(g_rom_dir));
@@ -1448,6 +1480,10 @@ bool retro_load_game(const struct retro_game_info *info)
          environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, (void*)&msg);
       return false;
    }
+
+   /* (behind the start scripts, which leave a demo playing) */
+   if (map_name[0])
+      Cbuf_AddText(va("map \"%s\"\n", map_name));
 
    /* Override some default binds with more modern ones if we are booting the 
     * game for the first time. */

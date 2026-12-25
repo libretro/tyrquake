@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""halflife_level.py <pak0.pak> <out dir>: a level of Quake's as Half-Life
+would have it, for a core to draw the same.
+
+  <out>/quake/id1/pak1.pak   maps/hltest.bsp, BSP version 29
+  <out>/hl/valve/pak0.pak    the same level, BSP version 30: every texture
+                             with a shuffled palette of its own, every other
+                             one in a WAD3 archive, liquids named '!', light
+                             in red, green and blue, and beside it what a
+                             Half-Life directory has that must not be taken
+                             for Quake's (gfx.wad, a palette, settings)
+  <out>/hl/valve/maps/hltest.bsp  to start the core with
+  <out>/level.pak            the level and its archive, for damaged_files.py
+
+pak0.pak is linked into both.  Both have the textures without the colours
+that ignore light, a sky of one colour, a door whose texture has holes, and
+of the entities only those that are part of the level: the hulls differ,
+and so where a monster stands.
+"""
+import os
+import random
+import re
+import struct
+import sys
+
+LUMPS = 15
+ENT, PLANES, TEX, VERT, VIS, NODES, TEXINFO, FACES, LIGHT = range(9)
+MODELS = 14
+FENCE = b"{hltest"
+
+
+def read_pack(path):
+    src = open(path, "rb").read()
+    dirofs, dirlen = struct.unpack("<ii", src[4:12])
+    files = {}
+    for i in range(dirlen // 64):
+        e = src[dirofs + i * 64:dirofs + (i + 1) * 64]
+        pos, length = struct.unpack("<ii", e[56:64])
+        files[e[:56].split(b"\0")[0].decode()] = src[pos:pos + length]
+    return files
+
+
+def write_pack(path, files):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    body, table = b"", b""
+    for name, data in files:
+        table += name.encode().ljust(56, b"\0")
+        table += struct.pack("<ii", 12 + len(body), len(data))
+        body += data + b"\0" * (-len(data) % 4)
+    with open(path, "wb") as f:
+        f.write(b"PACK" + struct.pack("<ii", 12 + len(body), len(table)) + body + table)
+
+
+def write_bsp(version, lumps):
+    ofs, head, body = 4 + LUMPS * 8, b"", b""
+    for l in lumps:
+        head += struct.pack("<ii", ofs + len(body), len(l))
+        body += l + b"\0" * (-len(l) % 4)
+    return struct.pack("<i", version) + head + body
+
+
+def canonical(pal):
+    """Each colour as the nearest of those that light acts on."""
+    out = []
+    for i in range(256):
+        c = pal[i * 3:i * 3 + 3]
+        out.append(min(range(224), key=lambda k: (sum(
+            (a - b) ** 2 for a, b in zip(pal[k * 3:k * 3 + 3], c)), k)))
+    return out
+
+
+def textures(lump, to):
+    """[name, width, height, picture by level], or None where there is none"""
+    out = []
+    n = struct.unpack("<i", lump[:4])[0]
+    for ofs in struct.unpack("<%di" % n, lump[4:4 + 4 * n]):
+        if ofs < 0:
+            out.append(None)
+            continue
+        name, w, h = struct.unpack("<16sII", lump[ofs:ofs + 24])
+        name = name.split(b"\0")[0]
+        mips = []
+        for k, o in enumerate(struct.unpack("<4I", lump[ofs + 24:ofs + 40])):
+            size = (w >> k) * (h >> k)
+            mips.append(bytes(lump[ofs + o:ofs + o + size]).translate(bytes(to)))
+        out.append([name, w, h, mips])
+    return out
+
+
+def miptex(name, w, h, mips, tail=b"", outside=False):
+    ofs, at = [], 40
+    for m in mips:
+        ofs.append(0 if outside else at)
+        at += len(m)
+    head = struct.pack("<16sII4I", name, w, h, *ofs)
+    return head if outside else head + b"".join(mips) + tail
+
+
+def texture_lump(entries):
+    n = len(entries)
+    at, table, body = 4 + 4 * n, b"", b""
+    for e in entries:
+        if e is None:
+            table += struct.pack("<i", -1)
+            continue
+        table += struct.pack("<i", at + len(body))
+        body += e + b"\0" * (-len(e) % 4)
+    return struct.pack("<i", n) + table + body
+
+
+def with_palette(tex, pal, rnd):
+    """The picture with its colours numbered another way, and the list"""
+    name, w, h, mips = tex
+    to = list(range(255))
+    rnd.shuffle(to)
+    to.append(255)                      # the hole keeps its number
+    mine = bytearray(768)
+    for c in range(256):
+        mine[to[c] * 3:to[c] * 3 + 3] = pal[c * 3:c * 3 + 3]
+    if name[:1] == b"{":
+        mine[765:768] = b"\0\0\xff"
+    mips = [m.translate(bytes(to)) for m in mips]
+    return miptex(name, w, h, mips, struct.pack("<H", 256) + bytes(mine) + b"\0\0")
+
+
+def wad3(items):
+    body, table = b"", b""
+    for name, data in items:
+        table += struct.pack("<iiibbbb16s", 12 + len(body), len(data), len(data),
+                             0x43, 0, 0, 0, name.upper())
+        body += data + b"\0" * (-len(data) % 4)
+    return b"WAD3" + struct.pack("<ii", len(items), 12 + len(body)) + body + table
+
+
+def main():
+    files = read_pack(sys.argv[1])
+    out = sys.argv[2]
+    rnd = random.Random(30)
+    pal = files["gfx/palette.lmp"]
+    to = canonical(pal)
+    src = files["maps/e1m1.bsp"]
+    lumps = []
+    for i in range(LUMPS):
+        o, n = struct.unpack("<ii", src[4 + i * 8:12 + i * 8])
+        lumps.append(src[o:o + n])
+
+    # the entities that are part of the level
+    ents = lumps[ENT].split(b"\0")[0].decode("latin-1")
+    keep = [e for e in re.findall(r"\{[^{}]*\}", ents) if re.search(
+        r'"classname" "(worldspawn|info_player|func_(door|wall|button|plat|illusionary)"|light)', e)]
+
+    # a door with holes: its faces get texture places of their own
+    texs = textures(lumps[TEX], to)
+    pic = bytearray(64 * 64)
+    for y in range(64):
+        for x in range(64):
+            pic[y * 64 + x] = 255 if x % 16 < 11 and y % 16 < 11 else to[20 + (x + y) % 12]
+    mips = [bytes(pic[((y << k) + (1 << k >> 1)) * 64 + (x << k) + (1 << k >> 1)]
+                  for y in range(64 >> k) for x in range(64 >> k)) for k in range(4)]
+    texs.append([FENCE, 64, 64, mips])
+    info, faces = bytearray(lumps[TEXINFO]), bytearray(lumps[FACES])
+    door = next(e for e in keep if '"func_door"' in e)
+    model = int(re.search(r'"model" "\*(\d+)"', door).group(1))
+    first, count = struct.unpack("<ii", lumps[MODELS][model * 64 + 56:model * 64 + 64])
+    for f in range(first, first + count):
+        t = struct.unpack("<h", faces[f * 20 + 10:f * 20 + 12])[0]
+        faces[f * 20 + 10:f * 20 + 12] = struct.pack("<h", len(info) // 40)
+        info += info[t * 40:t * 40 + 32] + struct.pack("<ii", len(texs) - 1, 0)
+    lumps[TEXINFO] = bytes(info)
+    print("door *%d of %d faces: %s" % (model, count, " ".join(
+        "%g" % v for v in struct.unpack("<6f", lumps[MODELS][model * 64:model * 64 + 24]))))
+
+    sky = to[245]
+    plain, theirs, archive = [], [], []
+    for i, t in enumerate(texs):
+        if t is None:
+            plain.append(None)
+            theirs.append(None)
+            continue
+        name, w, h, mips = t
+        if name.startswith(b"sky"):
+            row = b"\0" * 128 + bytes([sky]) * 128
+            plain.append(miptex(name, 256, 128, [
+                (b"\0" * (128 >> k) + bytes([sky]) * (128 >> k)) * (128 >> k) for k in range(4)]))
+            assert len(row) == 256
+            t = [b"sky", 16, 16, [bytes([sky]) * (256 >> 2 * k) for k in range(4)]]
+        else:
+            plain.append(miptex(name, w, h, mips))
+            if name[:1] == b"*":
+                t = [b"!" + name[1:], w, h, mips]
+        whole = with_palette(t, pal, rnd)
+        if i & 1:
+            archive.append((t[0], whole))
+            theirs.append(miptex(t[0], t[1], t[2], t[3], outside=True))
+        else:
+            theirs.append(whole)
+
+    lumps[TEX] = texture_lump(plain)
+    lumps[FACES] = bytes(faces)
+    lumps[ENT] = "\n".join(keep).encode("latin-1") + b"\0"
+    quake = write_bsp(29, lumps)
+
+    lumps[TEX] = texture_lump(theirs)
+    for f in range(len(faces) // 20):
+        o = struct.unpack("<i", faces[f * 20 + 16:f * 20 + 20])[0]
+        if o > 0:
+            faces[f * 20 + 16:f * 20 + 20] = struct.pack("<i", o * 3)
+    lumps[FACES] = bytes(faces)
+    lumps[LIGHT] = bytes(v for b in lumps[LIGHT] for v in (b, b, b))
+    # (a list longer than any one word of a script may be; and what only
+    # Half-Life's game knows)
+    away = "".join("\\sierra\\half-life\\valve\\none%02d.wad;" % i for i in range(40))
+    world = keep[0][:-1] + '"wad" "%s\\hl\\TEST.WAD"\n"skyname" "none"\n"MaxRange" "4096"\n}' % away
+    more = ['{\n"classname" "monster_scientist"\n"origin" "0 0 0"\n"renderamt" "255"\n}',
+            '{\n"classname" "env_sprite"\n"model" "sprites/x.spr"\n}']
+    lumps[ENT] = "\n".join([world] + keep[1:] + more).encode("latin-1") + b"\0"
+    theirs = write_bsp(30, lumps)
+
+    write_pack(out + "/quake/id1/pak1.pak", [("maps/hltest.bsp", quake)])
+    write_pack(out + "/level.pak", [("maps/hltest.bsp", theirs),
+                                    ("test.wad", wad3(archive))])
+    write_pack(out + "/hl/valve/pak0.pak", [
+        ("maps/hltest.bsp", theirs), ("test.wad", wad3(archive)),
+        ("gfx.wad", wad3([])), ("gfx/palette.lmp", b"\xff" * 768),
+        ("gfx/conback.lmp", b"\0" * 8), ("quake.rc", b"quit\n"),
+        ("default.cfg", b"unbindall\nhost_speeds 1\n"), ("config.cfg", b"quit\n")])
+    os.makedirs(out + "/hl/valve/maps", exist_ok=True)
+    os.makedirs(out + "/hl/id1", exist_ok=True)
+    open(out + "/hl/valve/liblist.gam", "w").write('game "Half-Life"\n')
+    open(out + "/hl/valve/maps/hltest.bsp", "wb").write(theirs)
+    for d in ("quake", "hl"):
+        link = out + "/" + d + "/id1/pak0.pak"
+        if not os.path.lexists(link):
+            os.symlink(os.path.abspath(sys.argv[1]), link)
+
+
+main()

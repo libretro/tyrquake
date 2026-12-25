@@ -134,6 +134,24 @@ The draw path is everything `retro_run` reaches while a level plays.
   before it.
 - **Core options are described in a sentence or two.**
 
+- **A texture with holes (`{`) is `SURF_DRAWFENCE`.** The software
+  renderer draws those surfaces in a pass of their own (`r_renderpass` 3)
+  after the opaque world, by texel and with the Z tested and written; in a
+  level that has one the compute renderer leaves sky and liquid to the
+  CPU, whose bars they would cover.
+
+## Half-Life levels
+
+- **Told apart once, at load.** `common/halflife.c` makes a version 30
+  level's textures, light and hulls into what Quake's are, so that no
+  renderer knows of them; `model_t.halflife` is asked by the server alone.
+- **A Half-Life directory gives levels, sounds and texture archives,
+  nothing else** (`COM_NotHere`): its `gfx.wad`, palette and settings have
+  Quake's names. Nothing is written into it but `tyrquake/`.
+- **Nothing from Half-Life's SDK.** Its licence does not go with the GPL.
+- `tools/halflife_level.py` makes a test level out of Quake's `e1m1`, to be
+  drawn as the original is.
+
 ## Sound
 
 - **Faster than the code it replaced, measured.** The sound is run once

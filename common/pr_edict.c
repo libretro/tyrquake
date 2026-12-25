@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "world.h"
 #include "zone.h"
 
+#include "halflife.h"
 #include "host.h"
 #include "quakedef.h"
 #include "sys.h"
@@ -899,6 +900,8 @@ ED_ParseEdict(const char *data, edict_t *ent)
 
 	key = ED_FindField(keyname);
 	if (!key) {
+	    if (sv.worldmodel && sv.worldmodel->halflife)
+		continue;	/* (Half-Life's things have many of their own) */
 	    Con_Printf("'%s' is not a field\n", keyname);
 	    continue;
 	}
@@ -962,6 +965,8 @@ ED_LoadFromFile(const char *data)
 	else
 	    ent = ED_Alloc();
 	data = ED_ParseEdict(data, ent);
+	if (sv.worldmodel && sv.worldmodel->halflife)
+	    HL_FixEntity(ent);
 
 	/* remove things from different skill levels or deathmatch */
 	if (deathmatch.value) {
@@ -993,6 +998,12 @@ ED_LoadFromFile(const char *data)
 	}
 	/* look for the spawn function */
 	func = ED_FindFunction(PR_GetString(ent->v.classname));
+
+	if (!func && sv.worldmodel && sv.worldmodel->halflife) {
+	    Con_DPrintf("No %s in Quake\n", PR_GetString(ent->v.classname));
+	    ED_Free(ent);
+	    continue;
+	}
 
 	if (!func) {
 	    Con_Printf("No spawn function for:\n");

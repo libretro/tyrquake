@@ -80,6 +80,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/keys.c \
 	$(CORE_DIR)/common/mathlib.c \
 	$(CORE_DIR)/common/menu.c \
+	$(CORE_DIR)/common/halflife.c \
 	$(CORE_DIR)/common/model.c \
 	$(CORE_DIR)/common/net_common.c \
 	$(CORE_DIR)/common/net_loop.c \

@@ -129,6 +129,10 @@ int r_renderpass;
  * perform. */
 int r_renderpass_seen_liquid;
 
+/* Likewise for a surface whose texture has holes ('{'): pass 3 draws
+ * those after the opaque world and before the entities, by texel. */
+int r_renderpass_seen_fence;
+
 /* Set by R_MarkSurfaces during its PVS walk: true iff liquids are
  * configured translucent AND the camera's PVS contains a liquid
  * surface.  When false, R_MarkSurfaces skips the no-cull marking
@@ -1380,6 +1384,8 @@ static void R_EdgeDrawing(void)
       r_renderpass = 0;
    }
 
+   r_renderpass_seen_fence = 0;
+
    R_BeginEdgeFrame();
 
    R_RenderWorld();
@@ -1398,6 +1404,14 @@ static void R_EdgeDrawing(void)
     * stipple.  Big perf win on land-only sections of e1m1, e1m4,
     * e2m2, etc. */
    r_liquid_pass_pending = (r_renderpass == 1 && r_renderpass_seen_liquid);
+   if (r_renderpass_seen_fence)
+   {
+      r_renderpass = 3;
+      R_BeginEdgeFrame();
+      R_RenderWorld();
+      R_DrawBEntitiesOnList();
+      R_ScanEdges();
+   }
    r_renderpass = 0;
 }
 

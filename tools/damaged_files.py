@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """damaged_files.py: a game's own files, damaged, for the core to refuse.
 
-  damaged_files.py <pak0.pak> <name in the pack> <count> <out dir> [seed]
+  damaged_files.py <pak0.pak> <name in the pack> <count> <out dir> [seed [base pak]]
 
 Writes <out dir>/NNN/id1/pak1.pak for each variant, holding the one
 damaged file (a later pack overrides an earlier one), and links pak0.pak
-beside it.  The damage: the file cut short three ways, then in turn a
+beside it.  With a base pak, that one is pak0.pak, the other is linked as
+pak1.pak and the damaged file goes into pak2.pak.  The damage: the file cut short three ways, then in turn a
 few bytes changed in its header, a header number set to an extreme,
 bytes changed anywhere, and a run of 0xff.  The same seed gives the same
 files.  progs.dat gets three more: a function that runs past the last
@@ -85,6 +86,7 @@ def main():
         return 2
     pak, name, count, outdir = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
     rnd = random.Random(int(sys.argv[5]) if len(sys.argv) > 5 else 1234)
+    packs = ([sys.argv[6]] if len(sys.argv) > 6 else []) + [pak]
     files = read_pack(pak)
     if name not in files:
         print("%s is not in %s" % (name, pak))
@@ -95,13 +97,14 @@ def main():
     for i, v in enumerate(made):
         d = os.path.join(outdir, "%03d" % i, "id1")
         os.makedirs(d, exist_ok=True)
-        base = os.path.join(d, "pak0.pak")
-        if not os.path.exists(base):
-            try:
-                os.link(pak, base)
-            except OSError:
-                os.symlink(os.path.abspath(pak), base)
-        write_pack(os.path.join(d, "pak1.pak"), name, v)
+        for k, p in enumerate(packs):
+            base = os.path.join(d, "pak%d.pak" % k)
+            if not os.path.exists(base):
+                try:
+                    os.link(p, base)
+                except OSError:
+                    os.symlink(os.path.abspath(p), base)
+        write_pack(os.path.join(d, "pak%d.pak" % len(packs)), name, v)
     return 0
 
 
