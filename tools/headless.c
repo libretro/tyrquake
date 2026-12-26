@@ -61,6 +61,7 @@
  * and on, one every GAP frames from frame N, whether they are refused or
  * not.  --state-times prints what they cost.
  *
+ * HL_UPSCALE_RESIZE=N with --upscale asks for another size every N frames.
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
  * touches each frame's depth and motion vectors a frame late.  A
@@ -151,6 +152,7 @@ static unsigned up_w, up_h, up_calls, up_bad;
  * thread that has not come to them yet would. */
 static struct retro_hw_upscaler_inputs up_cur, up_prev;
 static int up_have_cur, up_have_prev, up_cur_frame, up_prev_frame;
+static unsigned up_ask;       /* the width that was asked for */
 static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
 {
    const char *t = getenv("HL_UPSCALE_TOGGLE");
@@ -158,7 +160,10 @@ static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
    if (t && atoi(t) > 0 && ((frame_no / atoi(t)) & 1) == 0)
       return false;
    rq->output_width = up_w * 2; rq->output_height = up_h * 2;
-   rq->render_width = up_w; rq->render_height = up_h;
+   /* HL_UPSCALE_RESIZE=N: another size every N frames, of five */
+   t = getenv("HL_UPSCALE_RESIZE");
+   up_ask = t && atoi(t) > 0 ? up_w - (unsigned)(frame_no / atoi(t) % 5) * 32 : up_w;
+   rq->render_width = up_ask; rq->render_height = up_h;
    rq->min_render_width = 16; rq->min_render_height = 16;
    rq->max_render_width = 8192; rq->max_render_height = 8192;
    return true;
@@ -193,7 +198,7 @@ static void up_take_inputs(void)
       return;
    up_scribble();
    if (!in->motion_vectors.image || !in->depth.image
-         || in->motion_vectors.width != up_w || in->depth.height != up_h
+         || in->motion_vectors.width != up_ask || in->depth.height != up_h
          || in->jitter_x < -0.5f || in->jitter_x > 0.5f || in->jitter_y < -0.5f || in->jitter_y > 0.5f)
    {
       up_bad++;

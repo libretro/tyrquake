@@ -283,8 +283,8 @@ static void vk_tex_free(vk_tex_t *t)
 /* The frontend may be using the queue on its video thread, and waiting
  * for the device needs the queues to itself: the wait is taken under
  * the frontend's queue lock.  It is for the rare places that have to
- * destroy what the GPU may still be using (the context going away, the
- * frame changing size), never for a frame. */
+ * destroy what the GPU may still be using (the context going away), never
+ * for a frame. */
 static void vk_wait_idle_locked(void)
 {
     if (!vk_dev || !vkf.DeviceWaitIdle)
@@ -750,16 +750,24 @@ static void vk_slot_take_targets(vk_slot_t *s, vk_target_set_t *t)
     s->mem = s->mv_mem = s->depth_mem = VK_NULL_HANDLE;
 }
 
-/* Destroys the targets now: for the context going away, after a wait. */
-static void vk_targets_destroy(void)
+/* Destroys the slots' targets now: such as nothing was drawn to. */
+static void vk_targets_drop(void)
 {
-    unsigned i, k;
+    unsigned i;
     for (i = 0; i < vk_num_slots; i++)
     {
         vk_target_set_t t;
         vk_slot_take_targets(&vk_slots[i], &t);
         vk_target_set_destroy(&t);
     }
+    vk_w = vk_h = 0;
+}
+
+/* And those set aside too: for the context going away, after a wait. */
+static void vk_targets_destroy(void)
+{
+    unsigned i, k;
+    vk_targets_drop();
     for (k = 0; k < VK_MAX_RETIRED; k++)
     {
         for (i = 0; i < VK_FRAME_SLOTS; i++)
@@ -769,28 +777,23 @@ static void vk_targets_destroy(void)
     vk_w = vk_h = 0;
 }
 
-/* Sets the targets aside for a change of size.  With no room left to
- * keep them, the oldest set kept goes first, after a wait. */
-static void vk_targets_retire(void)
+/* Sets the targets aside for a change of size.  False: as many are kept as
+ * there is room for, and the size stays. */
+static qboolean vk_targets_retire(void)
 {
-    unsigned i, k, pick = 0;
+    unsigned i, k;
+    if (!vk_w)
+        return true;            /* (there are none yet) */
     for (k = 0; k < VK_MAX_RETIRED; k++)
         if (vk_retired[k].frames_left <= 0)
             break;
     if (k == VK_MAX_RETIRED)
-    {
-        for (k = 1; k < VK_MAX_RETIRED; k++)
-            if (vk_retired[k].frames_left < vk_retired[pick].frames_left)
-                pick = k;
-        vk_wait_idle_locked();
-        for (i = 0; i < VK_FRAME_SLOTS; i++)
-            vk_target_set_destroy(&vk_retired[pick].set[i]);
-        k = pick;
-    }
+        return false;
     for (i = 0; i < vk_num_slots && i < VK_FRAME_SLOTS; i++)
         vk_slot_take_targets(&vk_slots[i], &vk_retired[k].set[i]);
     vk_retired[k].frames_left = VK_RETIRE_FRAMES;
     vk_w = vk_h = 0;
+    return true;
 }
 
 /* A frame has gone out: the sets kept are one frame nearer their end. */
@@ -901,11 +904,17 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     if (w != vk_w || h != vk_h)
     {
         /* The old targets are set aside, not destroyed and not waited
-         * for: the frontend may still be showing a frame made in them. */
-        vk_targets_retire();
+         * for: the frontend may still be showing a frame made in them.
+         * Where the size keeps changing and there is no room for more, the
+         * frame is left out, until the oldest are done with. */
+        if (!vk_targets_retire())
+        {
+            vk_retired_tick();
+            return false;
+        }
         if (!vk_targets_create(w, h))
         {
-            vk_targets_retire();
+            vk_targets_drop();
             return false;
         }
     }

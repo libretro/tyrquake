@@ -43,6 +43,8 @@ static struct retro_hw_render_callback hld_hw;
 static int hld_hw_active;
 static const char *hld_v1;    /* the first version of the interface is asked for */
 static unsigned hld_shaders;
+static int hld_running;       /* in retro_run */
+static unsigned hld_up_w, hld_up_h;   /* --upscale: what a temporal upscaler asks for */
 static int hld_lock;          /* how often the core has the context */
 
 static void hld_error(const char *fmt, ...)
@@ -143,7 +145,7 @@ static void hld_bytecode(const void *code, SIZE_T size)
       hld_error("bytecode with a wrong checksum, which Windows refuses");
 }
 
-static int hld_looked_at(void);
+static int hld_looked_at(void), hld_wanted(void);
 static void hld_picture(const void *data, unsigned w, unsigned h, size_t pitch, int red_first);
 
 #else
@@ -325,6 +327,13 @@ static bool hld_env(unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_CAN_DUPE:
          *(bool *)data = true;
          return true;
+#ifdef HLD_UPSCALER
+      case RETRO_ENVIRONMENT_GET_HW_RENDER_UPSCALER_INTERFACE:
+         if (!hld_up_w || !hld_hw_active)
+            return false;
+         *(const struct retro_hw_render_upscaler_interface **)data = &HLD_UPSCALER;
+         return true;
+#endif
       default:
          return false;
    }
@@ -359,6 +368,7 @@ int main(int argc, char **argv)
          if      (!strcmp(a, "--frames")) hld_frames = atoi(b);
          else if (!strcmp(a, "--every"))  hld_every  = atoi(b);
          else if (!strcmp(a, "--near"))   hld_near   = atoi(b);
+         else if (!strcmp(a, "--upscale")) sscanf(b, "%ux%u", &hld_up_w, &hld_up_h);
          else if (!strcmp(a, "--out"))    hld_out    = b;
          else if (!strcmp(a, "--save"))   hld_save   = b;
          else if (!strcmp(a, "--sys"))    hld_sys    = b;
@@ -430,7 +440,11 @@ int main(int argc, char **argv)
    if (hld_hw_active && hld_hw.context_reset)
       hld_hw.context_reset();
    for (hld_frame = 0; hld_frame < hld_frames; hld_frame++)
+   {
+      hld_running = 1;
       hld_core.run();
+      hld_running = 0;
+   }
    if (hld_hw_active && hld_hw.context_destroy)
       hld_hw.context_destroy();
    if (hld_hashes)
@@ -445,6 +459,13 @@ int main(int argc, char **argv)
       fprintf(stderr, "expected the %s backend, it did not come up\n", hld_expect);
       return 4;
    }
+#ifdef HLD_UPSCALER
+   if (hld_up_w && !hld_up_calls)
+   {
+      fprintf(stderr, "the upscaler was given nothing\n");
+      return 5;
+   }
+#endif
    if (!hld_pictures || hld_lit < hld_pixels / 8)
    {
       fprintf(stderr, "no picture: %u frames read, %u of %u pixels lit in the last\n",

@@ -80,6 +80,10 @@ run "vulkan rasteriser, upscaler"       "" ${VK} ${UP} --expect "vulkan rasteris
 # frontend must outlive the change of size.
 run "vulkan rasteriser, upscaler switched" "HL_UPSCALE_TOGGLE=7" \
     ${VK} ${UP} --expect "vulkan rasteriser"
+# And a new size every frame, as by dynamic resolution or a window that
+# is being dragged: nothing may be waited for to make room.
+run "vulkan rasteriser, upscaler resized" "HL_UPSCALE_RESIZE=1" \
+    ${VK} ${UP} --expect "vulkan rasteriser"
 # The frontend's sync index standing still, as with threaded video.
 run "vulkan rasteriser, sync index held" "HL_STUCK_SYNC=1" \
     ${VK} ${UP} --expect "vulkan rasteriser"
@@ -468,6 +472,28 @@ for f in 305 310; do
         fail=1
     fi
 done
+
+# The same of Direct3D 12, whose upscaler is another; and its sizes.
+dx12_motion() {
+    run "d3d12, upscaler switched" "HL_UPSCALE_TOGGLE=7" ${UP} "$@"
+    run "d3d12, upscaler resized" "HL_UPSCALE_RESIZE=1" ${UP} "$@"
+    CFG='playdemo demo1\n'
+    run "motion, d3d12" "HL_SHOW_MOTION_RAW=1" ${UP} --opt tyrquake_resolution=640x480 \
+        --frames 311 --near 12 --dump 304,305,309,310 --out "${OUT}/dx" "$@"
+    for f in 305 310; do
+        python3 tools/motion_check.py "${OUT}/dx_00$((f-1)).ppm" "${OUT}/dx_00${f}.ppm" \
+            "${OUT}/dx_00${f}.mv" > "${OUT}/log" 2>&1
+        if [ $? -eq 0 ]; then
+            echo "ok    motion, where things were, d3d12, frame ${f}"
+        else
+            echo "FAIL  motion, where things were, d3d12, frame ${f}"
+            cat "${OUT}/log"
+            fail=1
+        fi
+    done
+    rm -f "${OUT}"/dx_*
+}
+on_d3d12 dx12_motion
 
 # A light that flickers (e1m1, style 10), filmed from one place by the
 # software renderer and by the rasteriser: the lightmaps must be rebuilt

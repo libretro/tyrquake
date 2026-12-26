@@ -45,8 +45,9 @@ The draw path is everything `retro_run` reaches while a level plays.
 - **What was handed to the frontend outlives the frame.** It may still
   be showing a frame, or feeding its depth and motion vectors to an
   upscaler, when the next one starts. Targets replaced on a change of
-  size are set aside for a number of frames, not destroyed at once.
-  `HL_UPSCALE_TOGGLE=N` with `tools/headless.c --upscale` checks it.
+  size are set aside for a number of frames, not destroyed at once; with no
+  room for more the frame is left out. `HL_UPSCALE_TOGGLE=N` and
+  `HL_UPSCALE_RESIZE=N` with `tools/headless.c --upscale` check it.
 - **No clock on the wall.** The core asks no clock for the time, not
   the system's and not the frontend's: no `time()`, `clock()`,
   `gettimeofday`, performance counters or `get_time_usec`. The only

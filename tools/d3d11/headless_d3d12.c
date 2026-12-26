@@ -5,9 +5,12 @@
  *
  * HL_D3D12_V1=1 gives the core version 1 of RetroArch's interface, else it
  * is version 2, with a fence that says when the frame is done.
+ * --upscale WxH stands in for the frontend's temporal upscaler and checks
+ * what the core gives it; HL_SHOW_MOTION_RAW=1 writes the motion vectors of
+ * the frames that are dumped as PREFIX_NNNNN.mv.
  *
  * It holds the core to what a real one would: a call that fails, a list that
- * cannot be closed, shader bytecode whose checksum is wrong or missing (which
+ * cannot be closed, a wait for the device in retro_run, shader bytecode whose checksum is wrong or missing (which
  * Windows refuses), a barrier from a state a target or a texture is not in.
  * The exit code is headless.c's: 3 for an error, 4 where --expect was not
  * seen, 6 with no picture.
@@ -38,6 +41,7 @@ static ID3D12GraphicsCommandList *hld_list;
 static ID3D12Fence *hld_fence;
 static ID3D12DeviceVtbl hld_real, hld_held;
 static ID3D12GraphicsCommandListVtbl hld_lreal, hld_lheld;
+static ID3D12FenceVtbl hld_freal, hld_fheld;
 static ID3D12Resource *hld_shown;
 static ID3D12Fence *hld_shown_fence;
 static UINT64 hld_shown_value, hld_value;
@@ -102,6 +106,13 @@ static HRESULT WINAPI hld_CreateGraphicsPipelineState(ID3D12Device *d,
 static HRESULT WINAPI hld_CreateRootSignature(ID3D12Device *d, UINT mask, const void *blob, SIZE_T n, REFIID iid, void **to)
 {
    return hld_result(hld_real.CreateRootSignature(d, mask, blob, n, iid, to), "CreateRootSignature");
+}
+
+static HRESULT WINAPI hld_SetEventOnCompletion(ID3D12Fence *f, UINT64 value, HANDLE event)
+{
+   if (hld_running)
+      hld_error("the core waits for the device in retro_run");
+   return hld_freal.SetEventOnCompletion(f, value, event);
 }
 
 static void WINAPI hld_ResourceBarrier(ID3D12GraphicsCommandList *l, UINT n, const D3D12_RESOURCE_BARRIER *b)
@@ -190,6 +201,37 @@ static void hld_wait(ID3D12Fence *f, UINT64 value)
    }
 }
 
+/* A temporal upscaler that wants frames of --upscale's size.
+ * HL_UPSCALE_TOGGLE=N: it is off for N frames, on for N, and so on;
+ * HL_UPSCALE_RESIZE=N: another size every N frames, of five. */
+static const struct retro_hw_upscaler_inputs *hld_up_in;
+static unsigned hld_up_calls, hld_up_ask;
+static bool hld_up_request(void *h, struct retro_hw_upscaler_request *rq)
+{
+   const char *t = getenv("HL_UPSCALE_TOGGLE");
+   (void)h;
+   if (t && atoi(t) > 0 && !(hld_frame / atoi(t) & 1))
+      return false;
+   t = getenv("HL_UPSCALE_RESIZE");
+   hld_up_ask = t && atoi(t) > 0 ? hld_up_w - (unsigned)(hld_frame / atoi(t) % 5) * 32 : hld_up_w;
+   rq->render_width     = hld_up_ask;
+   rq->render_height    = hld_up_h;
+   rq->output_width     = hld_up_w * 2;
+   rq->output_height    = hld_up_h * 2;
+   rq->min_render_width = rq->min_render_height = 16;
+   rq->max_render_width = rq->max_render_height = 8192;
+   return true;
+}
+static void hld_up_inputs(void *h, const struct retro_hw_upscaler_inputs *in)
+{
+   (void)h;
+   if (!in)
+      hld_error("the upscaler was given NULL");
+   hld_up_in = in;
+}
+static struct retro_hw_render_upscaler_interface hld_up = { 1, NULL, hld_up_request, hld_up_inputs };
+#define HLD_UPSCALER hld_up
+
 static int hld_start(void)
 {
    D3D12_COMMAND_QUEUE_DESC qd;
@@ -216,6 +258,9 @@ static int hld_start(void)
    hld_held.CreateRootSignature         = hld_CreateRootSignature;
    hld_held.CreateCommandList           = hld_CreateCommandList;
    hld_table((void *)hld_dev->lpVtbl, &hld_held, sizeof(hld_held));
+   hld_freal = hld_fheld = *hld_fence->lpVtbl;
+   hld_fheld.SetEventOnCompletion = hld_SetEventOnCompletion;
+   hld_table((void *)hld_fence->lpVtbl, &hld_fheld, sizeof(hld_fheld));
    hld_if.interface_type    = RETRO_HW_RENDER_INTERFACE_D3D12;
    hld_if.interface_version = RETRO_HW_RENDER_INTERFACE_D3D12_VERSION;
    hld_if.device            = hld_dev;
@@ -248,39 +293,22 @@ static void hld_stop(void)
          hld_draws, hld_instanced, hld_shaders, hld_errors);
 }
 
-static void hld_frame_shown(unsigned w, unsigned h)
+/* What is in the first level of a texture, to be freed; NULL where it is not
+ * to be had */
+static void *hld_read(ID3D12Resource *res, D3D12_RESOURCE_STATES state, D3D12_RESOURCE_DESC *desc, size_t *pitch)
 {
    ID3D12Resource *to = NULL;
-   D3D12_RESOURCE_DESC desc, bd;
+   D3D12_RESOURCE_DESC bd;
    D3D12_HEAP_PROPERTIES hp;
    D3D12_PLACED_SUBRESOURCE_FOOTPRINT at;
    D3D12_TEXTURE_COPY_LOCATION src, dst;
    D3D12_RESOURCE_BARRIER b;
    ID3D12CommandList *lists[1];
    UINT64 size = 0;
-   void *data = NULL;
-   unsigned k;
+   void *data = NULL, *copy = NULL;
 
-   hld_sync = (hld_sync + 1) % HLD_SYNCS;
-   if (!hld_shown)
-   {
-      hld_error("a frame, and no texture for it");
-      return;
-   }
-   for (k = 0; k < hld_states_n; k++)
-      if (hld_states[k].res == hld_shown && hld_states[k].state != HLD_STATE)
-         hld_error("the frame is handed over in state 0x%x", (unsigned)hld_states[k].state);
-   ID3D12CommandQueue_Signal(hld_queue, hld_fence, ++hld_value);
-   hld_wait(hld_fence, hld_value);
-   if (hld_shown_fence && ID3D12Fence_GetCompletedValue(hld_shown_fence) < hld_shown_value)
-      hld_error("the fence of the frame says it is not done, and it is");
-   if (!hld_looked_at())
-      return;
-
-   desc = ID3D12Resource_GetDesc(hld_shown);
-   if (desc.Width != w || desc.Height != h)
-      hld_error("a texture of %ux%u for a frame of %ux%u", (unsigned)desc.Width, desc.Height, w, h);
-   ID3D12Device_GetCopyableFootprints(hld_dev, &desc, 0, 1, 0, &at, NULL, NULL, &size);
+   *desc = ID3D12Resource_GetDesc(res);
+   ID3D12Device_GetCopyableFootprints(hld_dev, desc, 0, 1, 0, &at, NULL, NULL, &size);
    memset(&hp, 0, sizeof(hp));
    hp.Type = D3D12_HEAP_TYPE_READBACK;
    memset(&bd, 0, sizeof(bd));
@@ -292,28 +320,28 @@ static void hld_frame_shown(unsigned w, unsigned h)
    if (FAILED(hld_real.CreateCommittedResource(hld_dev, &hp, D3D12_HEAP_FLAG_NONE, &bd,
          D3D12_RESOURCE_STATE_COPY_DEST, NULL, &IID_ID3D12Resource, (void **)&to)))
    {
-      hld_error("the frame could not be read back");
-      return;
+      hld_error("a texture could not be read back");
+      return NULL;
    }
    ID3D12CommandAllocator_Reset(hld_alloc);
    ID3D12GraphicsCommandList_Reset(hld_list, hld_alloc, NULL);
    memset(&b, 0, sizeof(b));
    b.Type                   = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
-   b.Transition.pResource   = hld_shown;
+   b.Transition.pResource   = res;
    b.Transition.Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES;
-   b.Transition.StateBefore = HLD_STATE;
+   b.Transition.StateBefore = state;
    b.Transition.StateAfter  = D3D12_RESOURCE_STATE_COPY_SOURCE;
    hld_lreal.ResourceBarrier(hld_list, 1, &b);
    memset(&src, 0, sizeof(src));
    memset(&dst, 0, sizeof(dst));
-   src.pResource       = hld_shown;
+   src.pResource       = res;
    src.Type            = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
    dst.pResource       = to;
    dst.Type            = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
    dst.PlacedFootprint = at;
    ID3D12GraphicsCommandList_CopyTextureRegion(hld_list, &dst, 0, 0, 0, &src, NULL);
    b.Transition.StateBefore = D3D12_RESOURCE_STATE_COPY_SOURCE;
-   b.Transition.StateAfter  = HLD_STATE;
+   b.Transition.StateAfter  = state;
    hld_lreal.ResourceBarrier(hld_list, 1, &b);
    ID3D12GraphicsCommandList_Close(hld_list);
    lists[0] = (ID3D12CommandList *)hld_list;
@@ -322,11 +350,128 @@ static void hld_frame_shown(unsigned w, unsigned h)
    hld_wait(hld_fence, hld_value);
    if (SUCCEEDED(ID3D12Resource_Map(to, 0, NULL, &data)))
    {
-      hld_picture(data, (unsigned)desc.Width, desc.Height, at.Footprint.RowPitch,
-            desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
+      copy = malloc((size_t)size);
+      if (copy)
+         memcpy(copy, data, (size_t)size);
       ID3D12Resource_Unmap(to, 0, NULL);
    }
    ID3D12Resource_Release(to);
+   *pitch = at.Footprint.RowPitch;
+   return copy;
+}
+
+static void hld_in_state(ID3D12Resource *res, D3D12_RESOURCE_STATES state, const char *what)
+{
+   unsigned k;
+   for (k = 0; k < hld_states_n; k++)
+      if (hld_states[k].res == res && hld_states[k].state != state)
+         hld_error("%s is handed over in state 0x%x and not 0x%x", what,
+               (unsigned)hld_states[k].state, (unsigned)state);
+}
+
+static float hld_half(unsigned v)
+{
+   const float sign = v & 0x8000 ? -1.0f : 1.0f;
+   int exp          = (int)(v >> 10 & 31);
+   float f          = (float)(v & 1023) / 1024.0f;
+   if (!exp)
+      exp = 1;
+   else
+      f += 1.0f;
+   for (; exp > 15; exp--)
+      f *= 2.0f;
+   for (; exp < 15; exp++)
+      f *= 0.5f;
+   return sign * f;
+}
+
+/* The upscaler has its inputs when the frame comes: what is not as
+ * libretro.h has it is an error.  The vectors of a frame that is wanted are
+ * written beside its picture, in pixels, two floats each.  And those of the
+ * frame before are read again, as by a video thread that is a frame late. */
+static void hld_upscale(void)
+{
+   static ID3D12Resource *late;
+   static D3D12_RESOURCE_STATES late_state;
+   const struct retro_hw_upscaler_inputs *in = hld_up_in;
+   ID3D12Resource *mv, *depth;
+   D3D12_RESOURCE_DESC desc;
+   size_t pitch, n;
+   unsigned x, y;
+   char name[600];
+   void *data;
+   FILE *f;
+
+   hld_up_in = NULL;
+   if (late)
+   {
+      free(hld_read(late, late_state, &desc, &pitch));
+      late = NULL;
+   }
+   if (!in)
+      return;
+   hld_up_calls++;
+   mv    = (ID3D12Resource *)(size_t)in->motion_vectors.image;
+   depth = (ID3D12Resource *)(size_t)in->depth.image;
+   if (     !mv || !depth || in->jitter_x < -0.5f || in->jitter_x > 0.5f
+         || in->jitter_y < -0.5f || in->jitter_y > 0.5f
+         || in->motion_vectors.width != hld_up_ask || in->motion_vectors.height != hld_up_h
+         || in->depth.width != hld_up_ask || in->depth.height != hld_up_h)
+   {
+      hld_error("the upscaler would refuse what it is given");
+      return;
+   }
+   hld_in_state(mv, (D3D12_RESOURCE_STATES)in->motion_vectors.state, "the motion vectors");
+   hld_in_state(depth, (D3D12_RESOURCE_STATES)in->depth.state, "the depth");
+   late       = mv;
+   late_state = (D3D12_RESOURCE_STATES)in->motion_vectors.state;
+   if (!getenv("HL_SHOW_MOTION_RAW") || !hld_wanted())
+      return;
+   data = hld_read(mv, late_state, &desc, &pitch);
+   sprintf(name, "%.500s_%05d.mv", hld_out, hld_frame);
+   f = data ? fopen(name, "wb") : NULL;
+   if (f)
+   {
+      for (y = 0; y < hld_up_h; y++)
+         for (x = 0; x < hld_up_ask * 2; x++)
+         {
+            const unsigned char *p = (const unsigned char *)data + y * pitch + x * 2;
+            const float v = hld_half(p[0] | (unsigned)p[1] << 8) * (x & 1 ? in->mv_scale_y : in->mv_scale_x);
+            n = fwrite(&v, 4, 1, f);
+            (void)n;
+         }
+      fclose(f);
+   }
+   free(data);
+}
+
+static void hld_frame_shown(unsigned w, unsigned h)
+{
+   D3D12_RESOURCE_DESC desc;
+   size_t pitch;
+   void *data;
+
+   hld_sync = (hld_sync + 1) % HLD_SYNCS;
+   if (!hld_shown)
+   {
+      hld_error("a frame, and no texture for it");
+      return;
+   }
+   hld_in_state(hld_shown, HLD_STATE, "the frame");
+   ID3D12CommandQueue_Signal(hld_queue, hld_fence, ++hld_value);
+   hld_wait(hld_fence, hld_value);
+   if (hld_shown_fence && ID3D12Fence_GetCompletedValue(hld_shown_fence) < hld_shown_value)
+      hld_error("the fence of the frame says it is not done, and it is");
+   if (hld_up_w)
+      hld_upscale();
+   if (!hld_looked_at())
+      return;
+   data = hld_read(hld_shown, HLD_STATE, &desc, &pitch);
+   if (desc.Width != w || desc.Height != h)
+      hld_error("a texture of %ux%u for a frame of %ux%u", (unsigned)desc.Width, desc.Height, w, h);
+   if (data)
+      hld_picture(data, (unsigned)desc.Width, desc.Height, pitch, desc.Format == DXGI_FORMAT_R8G8B8A8_UNORM);
+   free(data);
 }
 
 #include "headless_win.h"

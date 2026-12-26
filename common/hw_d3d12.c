@@ -438,7 +438,8 @@ static void d12_drain(void)
 #define D12_MAX_RETIRED   8
 static void d12_retired_release(unsigned k);
 
-static void d12_targets_destroy(void)
+/* The slots' targets now: such as nothing was drawn to */
+static void d12_targets_drop(void)
 {
     unsigned i;
     for (i = 0; i < D12_MAX_SLOTS; i++)
@@ -447,9 +448,15 @@ static void d12_targets_destroy(void)
         D12_RELEASE(d12_slots[i].depth);
         D12_RELEASE(d12_slots[i].mv);
     }
+    d12_w = d12_h = 0;
+}
+
+static void d12_targets_destroy(void)
+{
+    unsigned i;
+    d12_targets_drop();
     for (i = 0; i < D12_MAX_RETIRED; i++)
         d12_retired_release(i);
-    d12_w = d12_h = 0;
 }
 
 /* Targets of a size no longer drawn at.  The frontend may still hold
@@ -469,22 +476,16 @@ static void d12_retired_release(unsigned k)
     d12_retired[k].frames_left = 0;
 }
 
-static void d12_targets_retire(void)
+static qboolean d12_targets_retire(void)
 {
-    unsigned i, k, pick = 0;
+    unsigned i, k;
+    if (!d12_w)
+        return true;            /* (there are none yet) */
     for (k = 0; k < D12_MAX_RETIRED; k++)
         if (d12_retired[k].frames_left <= 0)
             break;
     if (k == D12_MAX_RETIRED)
-    {
-        /* No room: the oldest set kept goes first, after a wait. */
-        for (k = 1; k < D12_MAX_RETIRED; k++)
-            if (d12_retired[k].frames_left < d12_retired[pick].frames_left)
-                pick = k;
-        d12_drain();
-        d12_retired_release(pick);
-        k = pick;
-    }
+        return false;
     for (i = 0; i < D12_MAX_SLOTS; i++)
     {
         d12_retired[k].res[i * 3 + 0] = d12_slots[i].color;
@@ -496,6 +497,7 @@ static void d12_targets_retire(void)
     }
     d12_retired[k].frames_left = D12_RETIRE_FRAMES;
     d12_w = d12_h = 0;
+    return true;
 }
 
 static void d12_retired_tick(void)
@@ -593,11 +595,17 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     if (*pw != d12_w || *ph != d12_h)
     {
         /* The old targets are set aside, not released and not waited
-         * for: the frontend may still be showing a frame made in them. */
-        d12_targets_retire();
+         * for: the frontend may still be showing a frame made in them.
+         * Where the size keeps changing and there is no room for more, the
+         * frame is left out, until the oldest are done with. */
+        if (!d12_targets_retire())
+        {
+            d12_retired_tick();
+            return false;
+        }
         if (!d12_targets_create(*pw, *ph))
         {
-            d12_targets_retire();
+            d12_targets_drop();
             return false;
         }
     }
