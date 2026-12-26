@@ -1727,22 +1727,33 @@ rm -rf "${OUT}/damaged"
 # several and are put away in the middle of it.
 mkdir -p "${OUT}/turns/data1"
 printf 'none' > "${OUT}/turns/data1/pak0.pak"
+if ! python3 tools/mission_packs.py "${DATA}/id1/pak0.pak" "${OUT}/turns/packs" > "${OUT}/log" 2>&1; then
+    echo "FAIL  the mission packs' stand-ins are made"
+    cat "${OUT}/log"
+    fail=1
+fi
 turn_file() {
     case "$1" in
         quake) echo "${DATA}/id1/pak0.pak" ;;
         halflife) echo "${OUT}/play/installed/valve/pak0.pak" ;;
         halflife-disc) echo "${OUT}/play/disc.iso" ;;
         hexen2) echo "${OUT}/h2/data1/pak0.pak" ;;
+        hipnotic|rogue) echo "${OUT}/turns/packs/$1/pak0.pak" ;;
+        roguelikes) echo "${OUT}/turns/roguelikes/id1/pak0.pak" ;;
         none) echo "${OUT}/turns/data1/pak0.pak" ;;
     esac
 }
 turn_run() {        # <name> <game> <arguments...>
     name="$1"; game="$2"; shift 2
     rm -rf "${OUT}/turns/save" "${OUT}/turns/save_before"
-    for dir in id1 valve data1; do
+    for dir in id1 valve data1 hipnotic rogue; do
         mkdir -p "${OUT}/turns/save/${dir}" "${OUT}/turns/save_before/${dir}"
     done
     printf 'map start\n' > "${OUT}/turns/save/id1/autoexec.cfg"
+    for dir in hipnotic rogue; do   # (with all that is in the status bar)
+        printf "map start\n${W10}give 6\ngive 6a\ngive 7\ngive 9\ngive 0\ngive n 90\n" > "${OUT}/turns/save/${dir}/autoexec.cfg"
+        cp "${OUT}/turns/save/${dir}/autoexec.cfg" "${OUT}/turns/save_before/${dir}/"
+    done
     printf 'map hltest1\n' > "${OUT}/turns/save/valve/autoexec.cfg"
     printf 'map test1\n' > "${OUT}/turns/save/data1/autoexec.cfg"
     ODD="${W10}+left\n+attack\n+mlook\nimpulse 9\nchase_active 1\nv_idlescale 5\nr_fullbright 1\nscr_viewsize 60\nfov 120\ngamma 0.5\nsv_gravity 100\nbgmvolume 0.2\n${W10}menu_options\n"
@@ -1751,40 +1762,61 @@ turn_run() {        # <name> <game> <arguments...>
     printf "map test1\n${ODD}" > "${OUT}/turns/save_before/data1/autoexec.cfg"
     "${HL}" "${CORE}" "$(turn_file "${game}")" --quiet --save "${OUT}/turns/save" \
         --opt tyrquake_resolution=320x240 --out "${OUT}/turns/${name}" --frames 80 \
-        --hashes "${OUT}/turns/${name}.hash" --wav "${OUT}/turns/${name}.wav" "$@" \
+        --hashes "${OUT}/turns/${name}.hash" ${sound:+--wav "${OUT}/turns/${name}.wav"} "$@" \
         > "${OUT}/log" 2>&1
 }
-for how in "software" "software, float sound" "vulkan rasteriser" "vulkan compute" "opengl"; do
-    case "${how}" in
-        software) set -- --opt tyrquake_renderer=software ;;
-        "software, float sound") set -- --opt tyrquake_renderer=software --float-audio ;;
-        "vulkan rasteriser") set -- ${VK} ;;
-        "vulkan compute") set -- ${VK} --opt tyrquake_compute_rendering=enabled ;;
-        opengl) set -- --gl --opt tyrquake_renderer=opengl ;;
+turns() {           # <how> <arguments...>
+    how="$1"; shift
+    case "${HL}" in     # (those for Windows listen to nothing)
+        *_d3d*) sound="" ;;
+        *) sound=1 ;;
     esac
-    for game in quake halflife hexen2; do
+    for game in ${TURN_GAMES}; do
         bad=""
-        turn_run alone "${game}" "$@" --expect "${how%%,*}" || bad=" alone"
+        turn_run alone "${game}" "$@" || { bad=" alone"; cp "${OUT}/log" "${OUT}/turns/log"; }
         for turns in "quake:60" "halflife:60" "halflife-disc:60" "hexen2:60" \
-                     "none:0 quake:0 hexen2:1 halflife:2 quake:3"; do
+                     "hipnotic:60 rogue:60" "none:0 quake:0 hexen2:1 halflife:2 quake:3"; do
             before=""
             for t in ${turns}; do
                 before="${before} --before ${t#*:}:$(turn_file "${t%:*}")"
             done
             turn_run behind "${game}" "$@" ${before} --before-opt tyrquake_resolution=640x480 \
                 && cmp "${OUT}/turns/alone.hash" "${OUT}/turns/behind.hash" >> "${OUT}/log" 2>&1 \
-                && cmp "${OUT}/turns/alone.wav" "${OUT}/turns/behind.wav" >> "${OUT}/log" 2>&1 \
-                || bad="${bad} behind(${turns})"
+                && { [ -z "${sound}" ] \
+                    || cmp "${OUT}/turns/alone.wav" "${OUT}/turns/behind.wav" >> "${OUT}/log" 2>&1; } \
+                || { bad="${bad} behind(${turns})"; cp "${OUT}/log" "${OUT}/turns/log"; }
         done
         if [ -z "${bad}" ]; then
             echo "ok    one game behind another, ${game}, ${how}"
         else
             echo "FAIL  one game behind another, ${game}, ${how}:${bad}"
-            tail -n 8 "${OUT}/log"
+            tail -n 8 "${OUT}/turns/log"
             fail=1
         fi
     done
-done
+}
+TURN_GAMES="quake halflife hexen2 hipnotic rogue"
+turns "software" --opt tyrquake_renderer=software --expect software
+# Quake itself in a directory below one whose name has a mission pack's in it
+mkdir -p "${OUT}/turns/roguelikes"
+cp -r "${OUT}/turns/packs/id1" "${OUT}/turns/roguelikes/id1"
+if turn_run below roguelikes --opt tyrquake_renderer=software --expect software; then
+    echo "ok    Quake below a directory called roguelikes"
+else
+    echo "FAIL  Quake below a directory called roguelikes"
+    tail -n 5 "${OUT}/log"
+    fail=1
+fi
+TURN_GAMES="quake halflife hexen2"
+turns "software, float sound" --opt tyrquake_renderer=software --expect software --float-audio
+turns "vulkan rasteriser" ${VK} --expect "vulkan rasteriser"
+turns "vulkan compute" ${VK} --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+turns "opengl" --gl --opt tyrquake_renderer=opengl --expect opengl
+on_deko3d turns "deko3d"
+on_metal turns "metal"
+on_d3d9 turns "d3d9"
+on_d3d11 turns "d3d11"
+on_d3d12 turns "d3d12"
 rm -rf "${OUT}/turns" "${OUT}/play" "${OUT}/h2"
 
 # The heap and the cache with too little of them (see the test).

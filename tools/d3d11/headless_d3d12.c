@@ -65,6 +65,7 @@ static unsigned hld_states_n;
 static ID3D12CommandQueueVtbl hld_qreal, hld_qheld;
 static ID3D12ResourceVtbl hld_rreal, hld_rheld;
 static UINT64 hld_core_value;   /* what the core's fence was last told to say */
+#define HLD_CORE_VALUE hld_core_value
 static int hld_behind = 2;
 
 /* The heap of what shaders read, and the last frame that reads each */

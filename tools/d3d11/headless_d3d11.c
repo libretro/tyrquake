@@ -7,6 +7,7 @@
  *      [--dump a,b,c] [--every N] [--near N] [--out PREFIX] [--save DIR]
  *      [--sys DIR] [--opt key=value]... [--hold ID:FROM:TO]...
  *      [--expect BACKEND] [--hashes FILE] [--quiet]
+ *      [--before N:FILE]... [--before-opt key=value]
  *
  * HL_D3D11_V1=1 gives the core version 1 of RetroArch's interface, where the
  * frame is what it leaves at pixel shader slot 0; else it is version 2, with

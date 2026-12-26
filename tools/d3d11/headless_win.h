@@ -151,6 +151,14 @@ static void hld_picture(const void *data, unsigned w, unsigned h, size_t pitch, 
 #else
 /* --- the frontend ------------------------------------------------------ */
 
+static void hld_run(void)
+{
+   hld_running = 1;
+   hld_core.run();
+   hld_running = 0;
+}
+#include "headless_before.h"
+
 static void hld_log(enum retro_log_level level, const char *fmt, ...)
 {
    char line[1024];
@@ -178,7 +186,7 @@ static int hld_wanted(void)
 }
 /* and the last one, if only to see that there is a picture */
 static int hld_last_too(void) { return hld_wanted() || hld_frame == hld_frames - 1; }
-static int hld_looked_at(void) { return hld_hashes != NULL || hld_last_too(); }
+static int hld_looked_at(void) { return !hld_before_playing && (hld_hashes != NULL || hld_last_too()); }
 
 /* --near: only what leads to a frame that is looked at is drawn */
 static int hld_leads(void)
@@ -279,7 +287,7 @@ static bool hld_env(unsigned cmd, void *data)
          *(const char **)data = hld_sys;
          return true;
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-         *(const char **)data = hld_save;
+         *(const char **)data = hld_save_now();
          return true;
       case RETRO_ENVIRONMENT_GET_VARIABLE:
       {
@@ -288,6 +296,8 @@ static bool hld_env(unsigned cmd, void *data)
          for (i = 0; i < hld_opts; i++)
             if (!strcmp(hld_key[i], v->key))
                v->value = hld_val[i];
+         if (hld_before_value(v->key))
+            v->value = hld_before_value(v->key);
          return v->value != NULL;
       }
       case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
@@ -344,9 +354,7 @@ static bool hld_env(unsigned cmd, void *data)
 
 int main(int argc, char **argv)
 {
-   struct retro_game_info gi;
    const char *core = NULL, *content = NULL;
-   static char full[MAX_PATH];
    HMODULE dll;
    int i;
 
@@ -374,6 +382,8 @@ int main(int argc, char **argv)
          else if (!strcmp(a, "--sys"))    hld_sys    = b;
          else if (!strcmp(a, "--expect")) hld_expect = b;
          else if (!strcmp(a, "--hashes")) hld_hashes = fopen(b, "w");
+         else if (hld_before_arg(a, b))
+            ;
          else if (!strcmp(a, "--dump"))
          {
             char *s = argv[i];
@@ -428,29 +438,17 @@ int main(int argc, char **argv)
    hld_core.set_audio_sample_batch(hld_batch);
    hld_core.set_input_poll(hld_poll);
    hld_core.set_input_state(hld_state);
-   hld_core.init();
-   memset(&gi, 0, sizeof(gi));
-   /* with a drive and backslashes, as a Windows frontend has it */
-   gi.path = GetFullPathNameA(content, sizeof(full), full, NULL) ? full : content;
-   if (!hld_core.load_game(&gi))
+   hld_play_before();
+   if (!hld_load(content))
    {
       fprintf(stderr, "load_game failed\n");
       return 1;
    }
-   if (hld_hw_active && hld_hw.context_reset)
-      hld_hw.context_reset();
    for (hld_frame = 0; hld_frame < hld_frames; hld_frame++)
-   {
-      hld_running = 1;
-      hld_core.run();
-      hld_running = 0;
-   }
-   if (hld_hw_active && hld_hw.context_destroy)
-      hld_hw.context_destroy();
+      hld_run();
    if (hld_hashes)
       fclose(hld_hashes);
-   hld_core.unload_game();
-   hld_core.deinit();
+   hld_unload();
    hld_stop();
    if (hld_errors)
       return 3;
