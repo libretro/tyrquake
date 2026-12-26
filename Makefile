@@ -887,14 +887,22 @@ else
 	$(LD) $(fpic) $(SHARED) $(LINKOUT)$@ $(OBJECTS) $(LDFLAGS) $(WINSOCKS)
 endif
 
+# (-MMD writes the headers of each object beside it: one that changes has
+# what includes it built again, and not left with the layout it had)
+ifeq (,$(findstring msvc,$(platform))$(filter sncps3,$(platform)))
+DEPFLAGS = -MMD -MP
+endif
+
 %.o: %.c
-	$(CC) $(INCFLAGS) $(CFLAGS) -c $(OBJOUT)$@ $<
+	$(CC) $(INCFLAGS) $(CFLAGS) $(DEPFLAGS) -c $(OBJOUT)$@ $<
+
+-include $(OBJECTS:.o=.d)
 
 clean-objs:
-	rm -rf $(OBJECTS)
+	rm -rf $(OBJECTS) $(OBJECTS:.o=.d)
 
 clean:
-	rm -f $(OBJECTS) $(TARGET) $(TARGET_NRO)
+	rm -f $(OBJECTS) $(OBJECTS:.o=.d) $(TARGET) $(TARGET_NRO)
 
 .PHONY: clean
 endif
