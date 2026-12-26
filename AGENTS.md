@@ -125,6 +125,14 @@ The draw path is everything `retro_run` reaches while a level plays.
   others: a tenth of the time. A new check in `ci_render.sh` uses it unless
   every frame matters (validation of a whole demo, hashes, the upscaler's
   jitter).
+- **Direct3D 9 is two devices.** Shader model 3 where all of it is there,
+  else model 2 (`d9_shader_model`), never one of each. Model 2 has 64
+  arithmetic instructions to a pixel (`hw_light.frag` takes 58), no
+  instances, and may have 16-bit indices, no UBYTE4N and no repeating
+  texture of an odd size; what stands in for each is in `hw_d3d9.c`.
+  `sh tools/d3d9/build.sh` builds the Windows core and a frontend for it,
+  which `ci_render.sh` runs under Wine (`CORE_D3D9`) once for each model,
+  the second on a device that holds the core to all of that.
 - **An effect on the finished view is a draw with `HW_DRAW_GRAB`.** The
   device copies the picture into a texture and the shared file draws it
   back, as `hw_dispatch_warp` does under water; no device knows why. Not
@@ -139,7 +147,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   Switch and one for the Switch 2. Metal's is AIR, the Apple Intermediate
   Representation, made of the SPIR-V by `tools/gen_air.py`: no Metal
   shading language anywhere, and a construct the GLSL newly uses has to be
-  taught to that script. The core links no shader compiler
+  taught to that script. Direct3D 9's are made by `tools/gen_d3d9.py`,
+  for shader model 3 and for 2 in one header, and `--check` fails where one
+  is older than its GLSL. The core links no shader compiler
   and translates nothing at run time. Regenerate and commit the headers
   in the change that edits a source.
 - **The software renderer is the reference.** The Vulkan compute

@@ -1,11 +1,13 @@
 /*
  * Direct3D 9 device of the hardware rasteriser (hw_render.h).
  *
- * The shaders are shader model 2 and are compiled once, in
- * context_reset, with the compiler the frontend's interface carries;
- * nothing is compiled at a draw.  The source below is the one in
- * shaders/src/hw_d3d9.hlsl.  The device is shared with the frontend and
- * taken only around uploads and the frame's draws.
+ * The shaders are bytecode the tree carries (shaders/generated/d3d9), made
+ * of the GLSL the other devices' are by tools/shaders_regen.sh: nothing is
+ * compiled here, and the frontend's compiler is not asked for.  There is
+ * one set for shader model 3 and one for shader model 2, and a device gets
+ * the one or the other (d9_shader_model); Direct3D 9 does not draw with a
+ * pair of two models.  The device is shared with the frontend and taken
+ * only around uploads and the frame's draws.
  */
 
 #include "hw_render.h"
@@ -25,196 +27,37 @@
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
 
-static const char d9_source[] =
-    "float4 m0 : register(c0);\n"
-    "float4 m1 : register(c1);\n"
-    "float4 m2 : register(c2);\n"
-    "float4 m3 : register(c3);\n"
-    "float4 eye_time : register(c4);\n"
-    "float4 params : register(c5);\n"
-    "float4 tone : register(c6);\n"
-    "float4 tint : register(c7);\n"
-    "float4 halfpixel : register(c8);\n"
-    "sampler2D tex0 : register(s0);\n"
-    "sampler2D tex1 : register(s1);\n"
-    "struct VIN\n"
-    "{\n"
-    "   float3 pos : POSITION;\n"
-    "   float2 st : TEXCOORD0;\n"
-    "   float2 lm : TEXCOORD1;\n"
-    "   float4 color : COLOR0;\n"
-    "};\n"
-    "struct VOUT\n"
-    "{\n"
-    "   float4 pos : POSITION;\n"
-    "   float4 uv : TEXCOORD0;\n"
-    "   float4 color : TEXCOORD1;\n"
-    "   float4 wpos : TEXCOORD2;\n"
-    "};\n"
-    "VOUT vs_world(VIN i)\n"
-    "{\n"
-    "   VOUT o;\n"
-    "   o.uv    = float4(i.st, i.lm);\n"
-    "   o.color = i.color * tint;\n"
-    "   o.wpos  = float4(i.pos, 1.0);\n"
-    "   o.pos   = m0 * i.pos.x + m1 * i.pos.y + m2 * i.pos.z + m3;\n"
-    "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
-    "   return o;\n"
-    "}\n"
-    "struct PIN\n"
-    "{\n"
-    "   float2 st : TEXCOORD0;\n"
-    "   float4 pos0 : POSITION0;\n"
-    "   float4 normal0 : NORMAL0;\n"
-    "   float4 pos1 : POSITION1;\n"
-    "   float4 normal1 : NORMAL1;\n"
-    "};\n"
-    "VOUT vs_model(PIN i)\n"
-    "{\n"
-    "   VOUT o;\n"
-    "   float3 p  = lerp(i.pos0.xyz, i.pos1.xyz, params.y);\n"
-    "   float3 n  = lerp(i.normal0.xyz, i.normal1.xyz, step(0.5, params.y)) * 2.0 - 1.0;\n"
-    "   float row = max(eye_time.w + min(dot(n, eye_time.xyz), 0.0) * params.x, 0.0);\n"
-    "   float l   = saturate((16128.0 - row) / 32640.0);\n"
-    "   o.uv    = float4(i.st, 0.5, 0.5);\n"
-    "   o.color = float4(l, l, l, 1.0) * tint;\n"
-    "   o.wpos  = float4(n, 1.0);\n"
-    "   o.pos   = m0 * p.x + m1 * p.y + m2 * p.z + m3;\n"
-    "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
-    "   return o;\n"
-    "}\n"
-    "struct QIN\n"
-    "{\n"
-    "   float2 corner : TEXCOORD0;\n"
-    "   float3 pos : POSITION;\n"
-    "   float4 color : COLOR0;\n"
-    "};\n"
-    "VOUT vs_particle(QIN i)\n"
-    "{\n"
-    "   VOUT o;\n"
-    "   float4 c   = m0 * i.pos.x + m1 * i.pos.y + m2 * i.pos.z + m3;\n"
-    "   float size = max(min(c.w * 4.0, 256.0), c.w) * step(8.0, c.w);\n"
-    "   o.uv    = 0.5;\n"
-    "   o.color = i.color * tint;\n"
-    "   o.wpos  = float4(i.pos, 1.0);\n"
-    "   o.pos   = float4(c.xy + i.corner * params.xy * size, c.zw);\n"
-    "   o.pos.xy += halfpixel.xy * o.pos.w;\n"
-    "   return o;\n"
-    "}\n"
-    "float3 hw_tone(float3 c)\n"
-    "{\n"
-    "   c = (c + tone.z - 0.5) * tone.y + 0.5;\n"
-    "   return pow(saturate(c), tone.x);\n"
-    "}\n"
-    "float4 ps_lit(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float4 t = tex2D(tex0, i.uv.xy);\n"
-    "   float3 l = tex2D(tex1, i.uv.zw).rgb * i.color.rgb * 4.0;\n"
-    "   clip(t.a - 0.25);\n"
-    "   if (t.a < 0.75)\n"
-    "      l = float3(1.0, 1.0, 1.0);\n"
-    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
-    "}\n"
-    "float4 ps_world(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float4 t = tex2D(tex0, i.uv.xy);\n"
-    "   float3 l = tex2D(tex1, i.uv.zw).rgb * 2.0078431;\n"
-    "   clip(t.a - 0.25);\n"
-    "   if (t.a < 0.75)\n"
-    "      l = float3(1.0, 1.0, 1.0);\n"
-    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
-    "}\n"
-    "float4 light_pos[4] : register(c16);\n"
-    "float4 light_rgb[4] : register(c20);\n"
-    "float4 ps_light(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float4 t = tex2D(tex0, i.uv.xy);\n"
-    "   float3 l = tex2D(tex1, i.uv.zw).rgb;\n"
-    "   float3 n = i.color.rgb * 2.0078740 - 1.0078740;\n"
-    "   float3 a = light_pos[0].xyz - i.wpos.xyz;\n"
-    "   float3 b = light_pos[1].xyz - i.wpos.xyz;\n"
-    "   float3 c = light_pos[2].xyz - i.wpos.xyz;\n"
-    "   float3 d = light_pos[3].xyz - i.wpos.xyz;\n"
-    "   float4 h = float4(dot(a, n), dot(b, n), dot(c, n), dot(d, n));\n"
-    "   float4 q = float4(dot(a, a), dot(b, b), dot(c, c), dot(d, d));\n"
-    "   float4 v;\n"
-    "   q  = max(q - h * h, 0.01);\n"
-    "   v  = eye_time - abs(h) - q * rsqrt(q) * 1.0854;\n"
-    "   v  = max(v, 0.0) * saturate((v - params) * 0.0625 + 0.5);\n"
-    "   l += light_rgb[0].rgb * v.x + light_rgb[1].rgb * v.y\n"
-    "      + light_rgb[2].rgb * v.z + light_rgb[3].rgb * v.w;\n"
-    "   l  = saturate(l) * 2.0078431;\n"
-    "   clip(t.a - 0.25);\n"
-    "   if (t.a < 0.75)\n"
-    "      l = float3(1.0, 1.0, 1.0);\n"
-    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
-    "}\n"
-    "float4 ps_phong(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float4 t  = tex2D(tex0, i.uv.xy);\n"
-    "   float3 n  = normalize(i.wpos.xyz);\n"
-    "   float row = max(eye_time.w + min(dot(n, eye_time.xyz), 0.0) * params.x, 0.0);\n"
-    "   float s   = max(dot(n, float3(params.zw, tone.w)), 0.0);\n"
-    "   float3 l;\n"
-    "   s   = s * s;\n"
-    "   s   = s * s;\n"
-    "   s   = s * s;\n"
-    "   s   = s * s;\n"
-    "   row = max(row - s * 5120.0, 0.0);\n"
-    "   l   = tint.rgb * clamp((16128.0 - row) / 8160.0, 0.0, 4.0);\n"
-    "   clip(t.a - 0.25);\n"
-    "   if (t.a < 0.75)\n"
-    "      l = float3(1.0, 1.0, 1.0);\n"
-    "   return float4(hw_tone(t.rgb * l), 1.0);\n"
-    "}\n"
-    "float4 ps_turb(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float2 st = i.uv.xy + 0.125 * sin(i.uv.yx * 3.14159265 + eye_time.w * 0.98174770);\n"
-    "   float4 t  = tex2D(tex0, st);\n"
-    "   return float4(hw_tone(t.rgb), params.x);\n"
-    "}\n"
-    "float4 ps_sky(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float3 d = i.wpos.xyz - eye_time.xyz;\n"
-    "   float len;\n"
-    "   float2 st;\n"
-    "   float4 back;\n"
-    "   float4 front;\n"
-    "   d.z  *= 3.0;\n"
-    "   len   = 378.0 / length(d);\n"
-    "   st    = d.xy * len;\n"
-    "   back  = tex2D(tex0, (st + eye_time.w * 8.0) / 128.0);\n"
-    "   front = tex2D(tex1, (st + eye_time.w * 16.0) / 128.0);\n"
-    "   return float4(hw_tone(lerp(back.rgb, front.rgb, front.a)), 1.0);\n"
-    "}\n"
-    "float4 ps_flat(VOUT i) : COLOR0\n"
-    "{\n"
-    "   float4 t = tex2D(tex0, i.uv.xy) * i.color;\n"
-    "   clip(t.a - 0.004);\n"
-    "   return float4(hw_tone(t.rgb), t.a);\n"
-    "}\n"
-    /* Shader model 3 does not mix with 2: ps_flat for vs_particle */
-    "float4 ps_particle(float4 color : TEXCOORD1) : COLOR0\n"
-    "{\n"
-    "   return float4(hw_tone(color.rgb), color.a);\n"
-    "}\n";
+#include "shaders/generated/d3d9/hw_vs.h"
+#include "shaders/generated/d3d9/hw_model_vs.h"
+#include "shaders/generated/d3d9/hw_particle_vs.h"
+#include "shaders/generated/d3d9/hw_lit_fs.h"
+#include "shaders/generated/d3d9/hw_turb_fs.h"
+#include "shaders/generated/d3d9/hw_sky_fs.h"
+#include "shaders/generated/d3d9/hw_flat_fs.h"
+#include "shaders/generated/d3d9/hw_world_fs.h"
+#include "shaders/generated/d3d9/hw_light_fs.h"
+#include "shaders/generated/d3d9/hw_phong_fs.h"
+
+/* [0] shader model 2, [1] shader model 3 */
+static const unsigned int *const d9_vs_code[2][2] = {
+    { d3d9_sm2_hw_vs, d3d9_sm2_hw_model_vs },
+    { d3d9_sm3_hw_vs, d3d9_sm3_hw_model_vs }
+};
+static const unsigned int *const d9_fs_code[2][HW_FS_COUNT] = {
+    { d3d9_sm2_hw_lit_fs, d3d9_sm2_hw_turb_fs, d3d9_sm2_hw_sky_fs, d3d9_sm2_hw_flat_fs,
+      d3d9_sm2_hw_world_fs, d3d9_sm2_hw_light_fs, d3d9_sm2_hw_phong_fs },
+    { d3d9_sm3_hw_lit_fs, d3d9_sm3_hw_turb_fs, d3d9_sm3_hw_sky_fs, d3d9_sm3_hw_flat_fs,
+      d3d9_sm3_hw_world_fs, d3d9_sm3_hw_light_fs, d3d9_sm3_hw_phong_fs }
+};
 
 #define D9_MAX_SLOTS 8
 #define D9_MAX_VBS   16
 
-/* ID3DBlob, as far as it is used: <d3dcompiler.h> is not required. */
-typedef struct d9_blob_vtbl {
-    HRESULT (WINAPI *QueryInterface)(void *, REFIID, void **);
-    ULONG   (WINAPI *AddRef)(void *);
-    ULONG   (WINAPI *Release)(void *);
-    void   *(WINAPI *GetBufferPointer)(void *);
-    SIZE_T  (WINAPI *GetBufferSize)(void *);
-} d9_blob_vtbl;
-typedef struct d9_blob { const d9_blob_vtbl *vtbl; } d9_blob;
-
 typedef struct {
     IDirect3DTexture9 *tex;
-    unsigned char      used, linear, levels;
+    unsigned char      used, linear, levels, clamp;
+    unsigned short     w, h;       /* as the core has it */
+    unsigned short     tw, th;     /* as the device has it (d9_pot_repeat) */
 } d9_tex_t;
 
 static struct retro_hw_render_callback d9_hw;
@@ -223,7 +66,6 @@ static IDirect3DDevice9 *d9_dev;
 static unsigned          d9_generation, d9_counter;
 
 static IDirect3DVertexShader9      *d9_vs[HW_IN_COUNT];
-static IDirect3DPixelShader9       *d9_particle_fs;
 static IDirect3DPixelShader9       *d9_fs[HW_FS_COUNT];
 static IDirect3DVertexDeclaration9 *d9_decl[HW_IN_COUNT];
 static IDirect3DVertexBuffer9      *d9_stream_vb, *d9_vbs[D9_MAX_VBS];
@@ -236,6 +78,11 @@ static unsigned                     d9_num_slots, d9_slot;
 static unsigned d9_ring;
 static int                          d9_w, d9_h;
 static qboolean                     d9_in_frame;
+static int                          d9_model;       /* shader model, 3 or 2 */
+/* What an older device may lack: textures that repeat, or have levels, at a
+ * size that is no power of two, and 32-bit indices. */
+static qboolean                     d9_pot_repeat, d9_index_16bit;
+static unsigned                     d9_run_indices; /* the most a draw takes */
 
 static hw_vertex_t *d9_verts;
 static unsigned    *d9_indices;
@@ -243,18 +90,32 @@ static hw_consts_t *d9_consts;
 
 #define D9_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
+static unsigned d9_pot(unsigned v)
+{
+    unsigned p = 1;
+    while (p < v)
+        p <<= 1;
+    return p;
+}
+
 static int hwd9_tex_create(int w, int h, int levels, unsigned flags)
 {
     int i;
+    UINT tw = (UINT)w, th = (UINT)h;
     if (!d9_dev)
         return -1;
+    if (d9_pot_repeat && levels > 1)
+    {
+        tw = d9_pot(tw);
+        th = d9_pot(th);
+    }
     for (i = 0; i < HW_MAX_TEXTURES; i++)
         if (!d9_tex[i].used)
             break;
     if (i == HW_MAX_TEXTURES)
         return -1;
     d9_if->lock_context(d9_if->handle);
-    if (FAILED(IDirect3DDevice9_CreateTexture(d9_dev, (UINT)w, (UINT)h, (UINT)levels,
+    if (FAILED(IDirect3DDevice9_CreateTexture(d9_dev, tw, th, (UINT)levels,
                     (flags & HW_TEX_PICTURE) ? D3DUSAGE_RENDERTARGET : D3DUSAGE_DYNAMIC,
                     (flags & HW_TEX_PICTURE) ? D3DFMT_X8R8G8B8 : D3DFMT_A8R8G8B8,
                     D3DPOOL_DEFAULT, &d9_tex[i].tex, NULL)))
@@ -266,7 +127,62 @@ static int hwd9_tex_create(int w, int h, int levels, unsigned flags)
     d9_tex[i].used   = 1;
     d9_tex[i].linear = (flags & HW_TEX_LINEAR_CLAMP) ? 1 : 0;
     d9_tex[i].levels = (unsigned char)levels;
+    /* A skin or a picture, which has the one level, is whole at any size as
+     * long as it does not repeat, and none of those does. */
+    d9_tex[i].clamp  = (flags & HW_TEX_LINEAR_CLAMP)
+                    || (d9_pot_repeat && (d9_pot(tw) != tw || d9_pot(th) != th));
+    d9_tex[i].w      = (unsigned short)w;
+    d9_tex[i].h      = (unsigned short)h;
+    d9_tex[i].tw     = (unsigned short)tw;
+    d9_tex[i].th     = (unsigned short)th;
     return i;
+}
+
+/* Of a row or a column that is n texels long and tn on the device, where
+ * texel i of the device's comes from: a texel drawn as large as it is, or
+ * larger, is the one it would have been. */
+#define D9_FROM(i, n, tn) ((int)((2u * (unsigned)(i) + 1u) * (unsigned)(n) / (2u * (unsigned)(tn))))
+
+/* hwd9_tex_upload for a texture made a power of two, with the device held */
+static void d9_upload_pot(const d9_tex_t *t, int level, int x, int y, int w, int h,
+                          const unsigned char *rgba, int pitch)
+{
+    const int n  = t->w >> level > 1 ? t->w >> level : 1;
+    const int m  = t->h >> level > 1 ? t->h >> level : 1;
+    const int tn = t->tw >> level > 1 ? t->tw >> level : 1;
+    const int tm = t->th >> level > 1 ? t->th >> level : 1;
+    D3DLOCKED_RECT lr;
+    RECT rc;
+    int row, col, from;
+
+    rc.left = rc.top = 0;
+    while (rc.left < tn && D9_FROM(rc.left, n, tn) < x)
+        rc.left++;
+    while (rc.top < tm && D9_FROM(rc.top, m, tm) < y)
+        rc.top++;
+    rc.right  = rc.left;
+    rc.bottom = rc.top;
+    while (rc.right < tn && D9_FROM(rc.right, n, tn) < x + w)
+        rc.right++;
+    while (rc.bottom < tm && D9_FROM(rc.bottom, m, tm) < y + h)
+        rc.bottom++;
+    if (   rc.right <= rc.left || rc.bottom <= rc.top
+        || FAILED(IDirect3DTexture9_LockRect(t->tex, (UINT)level, &lr, &rc, 0)))
+        return;
+    for (row = rc.top; row < rc.bottom; row++)
+    {
+        const unsigned char *s = rgba + (size_t)(D9_FROM(row, m, tm) - y) * pitch;
+        unsigned char *d       = (unsigned char *)lr.pBits + (size_t)(row - rc.top) * lr.Pitch;
+        for (col = rc.left; col < rc.right; col++, d += 4)
+        {
+            from = (D9_FROM(col, n, tn) - x) * 4;
+            d[0] = s[from + 2];
+            d[1] = s[from + 1];
+            d[2] = s[from];
+            d[3] = s[from + 3];
+        }
+    }
+    IDirect3DTexture9_UnlockRect(t->tex, (UINT)level);
 }
 
 static void hwd9_tex_upload(int tex, int level, int x, int y, int w, int h,
@@ -283,7 +199,9 @@ static void hwd9_tex_upload(int tex, int level, int x, int y, int w, int h,
     rc.right  = x + w;
     rc.bottom = y + h;
     d9_if->lock_context(d9_if->handle);
-    if (SUCCEEDED(IDirect3DTexture9_LockRect(d9_tex[tex].tex, (UINT)level, &lr, &rc, 0)))
+    if (d9_tex[tex].tw != d9_tex[tex].w || d9_tex[tex].th != d9_tex[tex].h)
+        d9_upload_pot(&d9_tex[tex], level, x, y, w, h, rgba, pitch);
+    else if (SUCCEEDED(IDirect3DTexture9_LockRect(d9_tex[tex].tex, (UINT)level, &lr, &rc, 0)))
     {
         for (row = 0; row < h; row++)
         {
@@ -406,13 +324,81 @@ static void d9_sampler(DWORD stage, const d9_tex_t *t)
 {
     const int level = t->levels > 1 ? hw_level_filter : 0;
     DWORD filter = t->linear || (level & HW_FILTER_LINEAR) ? D3DTEXF_LINEAR : D3DTEXF_POINT;
-    DWORD addr   = t->linear ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP;
+    DWORD addr   = t->clamp ? D3DTADDRESS_CLAMP : D3DTADDRESS_WRAP;
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MINFILTER, filter);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MAGFILTER, filter);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_MIPFILTER,
                                      (level & HW_FILTER_NO_MIPS) ? D3DTEXF_NONE : D3DTEXF_POINT);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_ADDRESSU, addr);
     IDirect3DDevice9_SetSamplerState(d9_dev, stage, D3DSAMP_ADDRESSV, addr);
+}
+
+/* Of n indices, how many one draw with 16-bit ones takes: whole triangles
+ * whose vertices lie within 65535 of each other.  The lowest is the draw's
+ * base vertex, and span how many there are from it. */
+static unsigned d9_run(const unsigned *index, unsigned n, unsigned *base, unsigned *span)
+{
+    unsigned i, k, lo = index[0], hi = index[0];
+    if (n > d9_run_indices)
+        n = d9_run_indices;
+    for (i = 0; i + 3 <= n; i += 3)
+    {
+        unsigned low = lo, high = hi;
+        for (k = i; k < i + 3; k++)
+        {
+            if (index[k] < low)
+                low = index[k];
+            if (index[k] > high)
+                high = index[k];
+        }
+        if (high - low > 0xfffeu)
+            break;
+        lo = low;
+        hi = high;
+    }
+    *base = lo;
+    *span = i ? hi - lo + 1 : 0;
+    return i ? i : 3;       /* a triangle 16 bits do not hold is left out */
+}
+
+/* The frame's indices for a device with 16-bit ones, one draw's after the
+ * other's, as d9_index_draw takes them. */
+static void d9_index_write(const hw_draw_t *draws, unsigned num_draws)
+{
+    unsigned i, k, at, n, base, span, cursor = 0;
+    void *p;
+    WORD *to;
+    if (FAILED(IDirect3DIndexBuffer9_Lock(d9_stream_ib, 0, 0, &p, D3DLOCK_DISCARD)))
+        return;
+    to = (WORD *)p;
+    for (i = 0; i < num_draws; i++)
+    {
+        if (cursor + draws[i].count > 2u * HW_MAX_INDICES)
+            break;
+        for (at = 0; at + 3 <= draws[i].count; at += n)
+        {
+            const unsigned *from = d9_indices + draws[i].first + at;
+            n = d9_run(from, draws[i].count - at, &base, &span);
+            for (k = 0; span && k < n; k++)
+                to[cursor + at + k] = (WORD)(from[k] - base);
+        }
+        cursor += draws[i].count;
+    }
+    IDirect3DIndexBuffer9_Unlock(d9_stream_ib);
+}
+
+static void d9_index_draw(IDirect3DDevice9 *dev, const hw_draw_t *d, unsigned cursor)
+{
+    unsigned at, n, base, span;
+    if (cursor + d->count > 2u * HW_MAX_INDICES)
+        return;
+    for (at = 0; at + 3 <= d->count; at += n)
+    {
+        n = d9_run(d9_indices + d->first + at, d->count - at, &base, &span);
+        if (span)
+            IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, (INT)base, 0, span,
+                    cursor + at, n / 3);
+    }
 }
 
 static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
@@ -427,7 +413,7 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
     void *p;
     unsigned i;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
-    unsigned cur_consts = ~0u;
+    unsigned cur_consts = ~0u, cursor = 0;
 
     (void)num_consts;
     if (!d9_in_frame)
@@ -441,7 +427,9 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
         memcpy(p, d9_verts, (size_t)num_verts * sizeof(hw_vertex_t));
         IDirect3DVertexBuffer9_Unlock(d9_stream_vb);
     }
-    if (num_indices && SUCCEEDED(IDirect3DIndexBuffer9_Lock(d9_stream_ib, 0,
+    if (num_indices && d9_index_16bit)
+        d9_index_write(draws, num_draws);
+    else if (num_indices && SUCCEEDED(IDirect3DIndexBuffer9_Lock(d9_stream_ib, 0,
                     num_indices * (UINT)sizeof(unsigned), &p, D3DLOCK_DISCARD)))
     {
         memcpy(p, d9_indices, (size_t)num_indices * sizeof(unsigned));
@@ -488,7 +476,7 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
     IDirect3DDevice9_SetRenderState(dev, D3DRS_COLORWRITEENABLE, 0xf);
     IDirect3DDevice9_SetIndices(dev, d9_stream_ib);
     /* A pixel's centre is half a pixel off where the other APIs have it. */
-    half[0] = -1.0f / (float)d9_w;
+    half[0] = 1.0f / (float)d9_w;
     half[1] = 1.0f / (float)d9_h;
     half[2] = half[3] = 0.0f;
     IDirect3DDevice9_SetVertexShaderConstantF(dev, 8, half, 1);
@@ -498,8 +486,9 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
         const hw_draw_t *d = &draws[i];
         const hw_pipe_desc_t *pd = &hw_pipe_desc[d->pipe];
         int sc = (d->flags & HW_DRAW_SCISSOR) ? 1 : 0;
-        unsigned nverts;
+        unsigned nverts, index_at = cursor;
 
+        cursor += d->count;
         if (d->tex0 < 0 || d->tex1 < 0 || !d9_tex[d->tex0].used || !d9_tex[d->tex1].used)
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d9_vbs[d->vb]))
@@ -518,8 +507,7 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             IDirect3DDevice9_SetVertexDeclaration(dev, d9_decl[pd->input]);
             IDirect3DDevice9_SetVertexShader(dev, d9_vs[pd->input]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_CULLMODE, pd->cull ? D3DCULL_CCW : D3DCULL_NONE);
-            IDirect3DDevice9_SetPixelShader(dev, pd->input == HW_IN_PARTICLES
-                                            ? d9_particle_fs : d9_fs[pd->fs]);
+            IDirect3DDevice9_SetPixelShader(dev, d9_fs[pd->fs]);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_ALPHABLENDENABLE, pd->blend ? TRUE : FALSE);
             IDirect3DDevice9_SetRenderState(dev, D3DRS_DESTBLEND,
                                             pd->blend == 2 ? D3DBLEND_ONE : D3DBLEND_INVSRCALPHA);
@@ -557,10 +545,8 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->consts != cur_consts)
         {
             IDirect3DDevice9_SetVertexShaderConstantF(dev, 0, (const float *)&d9_consts[d->consts], 8);
-            IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, (const float *)&d9_consts[d->consts], 8);
-            if (d->pipe == HW_PIPE_LIGHT)
-                IDirect3DDevice9_SetPixelShaderConstantF(dev, 16,
-                        &d9_consts[d->consts].light_pos[0][0], 2 * HW_DRAW_LIGHTS);
+            IDirect3DDevice9_SetPixelShaderConstantF(dev, 0, (const float *)&d9_consts[d->consts],
+                    d->pipe == HW_PIPE_LIGHT ? 8 + 2 * HW_DRAW_LIGHTS : 8);
             cur_consts = d->consts;
         }
         if (d->tex0 != cur_t0)
@@ -576,8 +562,11 @@ static void hwd9_frame_end(const hw_draw_t *draws, unsigned num_draws,
             cur_t1 = d->tex1;
         }
         nverts = pd->input != HW_IN_VERTEX ? d->verts : d->vb == HW_VB_STREAM ? (num_verts ? num_verts : 1) : d9_vb_count[d->vb];
-        IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, nverts,
-                d->first, d->count / 3);
+        if (d9_index_16bit)
+            d9_index_draw(dev, d, index_at);
+        else
+            IDirect3DDevice9_DrawIndexedPrimitive(dev, D3DPT_TRIANGLELIST, 0, 0, nverts,
+                    d->first, d->count / 3);
         if (pd->input == HW_IN_PARTICLES)
         {
             IDirect3DDevice9_SetStreamSourceFreq(dev, 0, 1);
@@ -612,7 +601,6 @@ static void d9_resources_destroy(void)
         D9_RELEASE(d9_vs[i]);
         D9_RELEASE(d9_decl[i]);
     }
-    D9_RELEASE(d9_particle_fs);
     for (i = 0; i < HW_FS_COUNT; i++)
         D9_RELEASE(d9_fs[i]);
     D9_RELEASE(d9_stream_vb);
@@ -625,19 +613,19 @@ static void d9_resources_destroy(void)
     d9_consts  = NULL;
 }
 
-static d9_blob *d9_compile(const char *entry, const char *target)
+/* Shader model 3 where both kinds of shader and the vertex format are
+ * there, else 2, else 0.  A chip whose vertices the CPU does has vertex
+ * shader 3 beside pixel shader 2: that is a device of model 2. */
+static int d9_shader_model(const D3DCAPS9 *caps)
 {
-    d9_blob *code = NULL, *err = NULL;
-    HRESULT hr = d9_if->D3DCompile(d9_source, sizeof(d9_source) - 1, "hw_d3d9.hlsl",
-            NULL, NULL, entry, target, 1 << 15, 0, (void **)&code, (void **)&err);
-    if (err)
-    {
-        if (FAILED(hr) && log_cb)
-            log_cb(RETRO_LOG_ERROR, "hw-d3d9: %s: %s\n", entry,
-                   (const char *)err->vtbl->GetBufferPointer(err));
-        err->vtbl->Release(err);
-    }
-    return SUCCEEDED(hr) ? code : NULL;
+    if (   caps->VertexShaderVersion >= D3DVS_VERSION(3, 0)
+        && caps->PixelShaderVersion >= D3DPS_VERSION(3, 0)
+        && (caps->DeclTypes & D3DDTCAPS_UBYTE4N))
+        return 3;
+    if (   caps->VertexShaderVersion >= D3DVS_VERSION(2, 0)
+        && caps->PixelShaderVersion >= D3DPS_VERSION(2, 0))
+        return 2;
+    return 0;
 }
 
 /* Instances need shader model 3; a device without draws the particles
@@ -646,97 +634,78 @@ static qboolean d9_particles_create(const D3DCAPS9 *caps)
 {
     static const D3DVERTEXELEMENT9 elems[4] = {
         { 0, 0,  D3DDECLTYPE_FLOAT2,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
-        { 1, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
-        { 1, 12, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,    0 },
+        { 1, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 },
+        { 1, 12, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 2 },
         D3DDECL_END()
     };
-    d9_blob *vs, *fs;
-    qboolean ok;
-
-    if (   caps->VertexShaderVersion < D3DVS_VERSION(3, 0)
-        || caps->PixelShaderVersion < D3DPS_VERSION(3, 0)
-        || !(caps->DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) || caps->MaxStreams < 2)
+    if (d9_model < 3 || !(caps->DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) || caps->MaxStreams < 2)
         return false;
-    vs = d9_compile("vs_particle", "vs_3_0");
-    fs = d9_compile("ps_particle", "ps_3_0");
-    ok = vs && fs
-      && SUCCEEDED(IDirect3DDevice9_CreateVertexShader(d9_dev,
-                    (const DWORD *)vs->vtbl->GetBufferPointer(vs), &d9_vs[HW_IN_PARTICLES]))
-      && SUCCEEDED(IDirect3DDevice9_CreatePixelShader(d9_dev,
-                    (const DWORD *)fs->vtbl->GetBufferPointer(fs), &d9_particle_fs))
-      && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(d9_dev, elems,
+    return SUCCEEDED(IDirect3DDevice9_CreateVertexShader(d9_dev,
+                    (const DWORD *)(const void *)d3d9_sm3_hw_particle_vs, &d9_vs[HW_IN_PARTICLES]))
+        && SUCCEEDED(IDirect3DDevice9_CreateVertexDeclaration(d9_dev, elems,
                     &d9_decl[HW_IN_PARTICLES]));
-    if (vs)
-        vs->vtbl->Release(vs);
-    if (fs)
-        fs->vtbl->Release(fs);
-    return ok;
 }
 
 static qboolean d9_resources_create(void)
 {
-    static const D3DVERTEXELEMENT9 elems[5] = {
-        { 0, 0,  D3DDECLTYPE_FLOAT3,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
-        { 0, 12, D3DDECLTYPE_FLOAT2,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
-        { 0, 20, D3DDECLTYPE_FLOAT2,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 },
-        { 0, 28, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR,    0 },
-        D3DDECL_END()
+    /* The inputs are texture coordinates by their location in the GLSL,
+     * and shader model 2 has its bytes as D3DCOLOR, which is the one
+     * format of bytes every device reads (tools/gen_d3d9.py). */
+#define D9_ELEMS(bytes) { \
+        { 0, 0,  D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 }, \
+        { 0, 12, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 }, \
+        { 0, 20, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 2 }, \
+        { 0, 28, bytes,              D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 3 }, \
+        D3DDECL_END() }
+#define D9_POSED(bytes) { \
+        { 0, 0, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 }, \
+        { 1, 0, bytes,              D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 1 }, \
+        { 1, 4, bytes,              D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 2 }, \
+        { 2, 0, bytes,              D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 3 }, \
+        { 2, 4, bytes,              D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 4 }, \
+        D3DDECL_END() }
+    static const D3DVERTEXELEMENT9 elems[2][5] = {
+        D9_ELEMS(D3DDECLTYPE_D3DCOLOR), D9_ELEMS(D3DDECLTYPE_UBYTE4N)
     };
-    static const D3DVERTEXELEMENT9 posed[6] = {
-        { 0, 0, D3DDECLTYPE_FLOAT2,  D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0 },
-        { 1, 0, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0 },
-        { 1, 4, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL,   0 },
-        { 2, 0, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 1 },
-        { 2, 4, D3DDECLTYPE_UBYTE4N, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_NORMAL,   1 },
-        D3DDECL_END()
+    static const D3DVERTEXELEMENT9 posed[2][6] = {
+        D9_POSED(D3DDECLTYPE_D3DCOLOR), D9_POSED(D3DDECLTYPE_UBYTE4N)
     };
-    static const char *const vs_entry[2] = { "vs_world", "vs_model" };
-    static const char *const fs_entry[HW_FS_COUNT] = {
-        "ps_lit", "ps_turb", "ps_sky", "ps_flat", "ps_world", "ps_light",
-        "ps_phong"
-    };
+#undef D9_ELEMS
+#undef D9_POSED
     IDirect3DDevice9 *dev = d9_dev;
     D3DCAPS9 caps;
-    unsigned i, mask;
+    unsigned i, set;
 
-    if (!d9_if->D3DCompile)
+    memset(&caps, 0, sizeof(caps));
+    IDirect3DDevice9_GetDeviceCaps(dev, &caps);
+    d9_model       = d9_shader_model(&caps);
+    d9_pot_repeat  = (caps.TextureCaps & D3DPTEXTURECAPS_POW2) ? true : false;
+    d9_index_16bit = caps.MaxVertexIndex <= 0xffff ? true : false;
+    d9_run_indices = caps.MaxPrimitiveCount && caps.MaxPrimitiveCount < 0x100000
+                   ? (unsigned)caps.MaxPrimitiveCount * 3u : 0x300000u;
+    /* The frame is of any size, and it is a texture. */
+    if (!d9_model || (d9_pot_repeat && !(caps.TextureCaps & D3DPTEXTURECAPS_NONPOW2CONDITIONAL)))
     {
         if (log_cb)
-            log_cb(RETRO_LOG_ERROR, "hw-d3d9: the frontend has no shader compiler\n");
+            log_cb(RETRO_LOG_ERROR, "hw-d3d9: the device has no shader model 2, or no textures of any size\n");
         return false;
     }
+    set = d9_model == 3;
     for (i = 0; i < 2; i++)
-    {
-        d9_blob *b = d9_compile(vs_entry[i], "vs_2_0");
-        HRESULT hr;
-        if (!b)
+        if (FAILED(IDirect3DDevice9_CreateVertexShader(dev,
+                        (const DWORD *)(const void *)d9_vs_code[set][i], &d9_vs[i])))
             return false;
-        hr = IDirect3DDevice9_CreateVertexShader(dev, (const DWORD *)b->vtbl->GetBufferPointer(b), &d9_vs[i]);
-        b->vtbl->Release(b);
-        if (FAILED(hr))
-            return false;
-    }
     for (i = 0; i < HW_FS_COUNT; i++)
-    {
-        d9_blob *b = d9_compile(fs_entry[i], "ps_2_0");
-        HRESULT hr;
-        /* The light shader is close to what ps_2_0 may be long; the
-         * lights go into the lightmaps where it does not compile. */
-        if (!b && i == HW_FS_LIGHT)
-            continue;
-        if (!b)
+        if (FAILED(IDirect3DDevice9_CreatePixelShader(dev,
+                        (const DWORD *)(const void *)d9_fs_code[set][i], &d9_fs[i])))
             return false;
-        hr = IDirect3DDevice9_CreatePixelShader(dev, (const DWORD *)b->vtbl->GetBufferPointer(b), &d9_fs[i]);
-        b->vtbl->Release(b);
-        if (FAILED(hr))
-            return false;
-    }
-    if (   FAILED(IDirect3DDevice9_CreateVertexDeclaration(dev, elems, &d9_decl[0]))
-        || FAILED(IDirect3DDevice9_CreateVertexDeclaration(dev, posed, &d9_decl[1]))
+    if (   FAILED(IDirect3DDevice9_CreateVertexDeclaration(dev, elems[set], &d9_decl[0]))
+        || FAILED(IDirect3DDevice9_CreateVertexDeclaration(dev, posed[set], &d9_decl[1]))
         || FAILED(IDirect3DDevice9_CreateVertexBuffer(dev, sizeof(hw_vertex_t) * HW_MAX_VERTS,
                     D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, 0, D3DPOOL_DEFAULT, &d9_stream_vb, NULL))
         || FAILED(IDirect3DDevice9_CreateIndexBuffer(dev, sizeof(unsigned) * HW_MAX_INDICES,
-                    D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY, D3DFMT_INDEX32, D3DPOOL_DEFAULT,
+                    D3DUSAGE_DYNAMIC | D3DUSAGE_WRITEONLY,
+                    d9_index_16bit ? D3DFMT_INDEX16 : D3DFMT_INDEX32, D3DPOOL_DEFAULT,
                     &d9_stream_ib, NULL)))
         return false;
 
@@ -746,16 +715,12 @@ static qboolean d9_resources_create(void)
     if (!d9_verts || !d9_indices || !d9_consts)
         return false;
 
-    hw_gpu_lights = d9_fs[HW_FS_LIGHT] != NULL;
+    hw_gpu_lights = 1;
     /* A pose is found by its offset in a stream. */
-    memset(&caps, 0, sizeof(caps));
-    hw_gpu_poses = SUCCEEDED(IDirect3DDevice9_GetDeviceCaps(dev, &caps))
-                && (caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) && caps.MaxStreams >= 3;
+    hw_gpu_poses = (caps.DevCaps2 & D3DDEVCAPS2_STREAMOFFSET) && caps.MaxStreams >= 3;
     hw_gpu_particles = d9_particles_create(&caps);
     hw_can_grab      = 1;
 
-    (void)mask;
-    (void)i;
     d9_num_slots = 4;
     d9_ring      = 0;
     return true;
@@ -804,7 +769,9 @@ static void hwd9_context_reset(void)
     }
     d9_generation = ++d9_counter;
     if (log_cb)
-        log_cb(RETRO_LOG_INFO, "hw-d3d9: context up\n");
+        log_cb(RETRO_LOG_INFO, "hw-d3d9: context up, shader model %d%s%s\n", d9_model,
+               d9_index_16bit ? ", 16-bit indices" : "",
+               d9_pot_repeat ? ", powers of two" : "");
 }
 
 static qboolean hwd9_init(void)

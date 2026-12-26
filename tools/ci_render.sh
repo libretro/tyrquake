@@ -24,10 +24,13 @@
 # CORE_METAL=<core> HEADLESS_METAL=<headless_mtl>, both from
 # tools/metal/build.sh, run the Metal renderer on a stand-in for Metal that
 # holds it to Metal's rules and draws by running the shaders' AIR.
+# CORE_D3D9=<core> HEADLESS_D3D9=<headless_d3d9>, both from
+# tools/d3d9/build.sh, run the Windows core's Direct3D 9 renderer under
+# Wine, on a device of shader model 3 and on one held to shader model 2.
 #
 # Needs a software Vulkan driver (lavapipe), the Vulkan validation layer
 # and a software OpenGL driver (llvmpipe).  The sound checks and the link
-# cable check need neither.  The Direct3D devices are
+# cable check need neither.  Direct3D 11 and 12 are
 # compiled by the Windows build and not run here.
 set -u
 CORE="$1"
@@ -167,8 +170,22 @@ on_metal() {
     "$@" --metal --opt tyrquake_renderer=metal --expect metal
     CORE="${CORE_IS}"; HL="${HL_IS}"
 }
+# And for Direct3D 9, once for each shader model.
+on_d3d9() {
+    [ -n "${CORE_D3D9:-}" ] || return 0
+    for sm in ${D3D9_MODELS:-3 2}; do
+        echo "      Direct3D 9, shader model ${sm}:"
+        CORE_IS="${CORE}"; HL_IS="${HL}"
+        CORE="${CORE_D3D9}"; HL="${HEADLESS_D3D9}"
+        [ "${sm}" = 3 ] || export HL_D3D9_SM2=1
+        "$@" --d3d9 --opt tyrquake_renderer=d3d9 --expect direct3d9
+        unset HL_D3D9_SM2
+        CORE="${CORE_IS}"; HL="${HL_IS}"
+    done
+}
 on_deko3d model_light "deko3d"  dk
 on_metal model_light "metal"    mtl
+on_d3d9 model_light "d3d9"      d9
 model_light "opengl core"       core  --glcore --opt tyrquake_renderer=opengl
 model_light "opengl arb2"       arb2  --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 model_light "opengl fixed"      fixed --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -221,6 +238,7 @@ options "vulkan compute"    "" --vulkan --opt tyrquake_compute_rendering=enabled
 options "vulkan rasteriser" "" --vulkan --opt tyrquake_renderer=vulkan
 on_deko3d options "deko3d"  ""
 on_metal options "metal"    ""
+on_d3d9 options "d3d9"      ""
 options "opengl core"       "" --glcore --opt tyrquake_renderer=opengl
 options "opengl arb2"       "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 options "opengl fixed"      "brightness contrast r_phongshading" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -247,6 +265,7 @@ WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
 ripple "vulkan rasteriser" "${SYNCVAL}" ${VK}
 on_deko3d ripple "deko3d" ""
 on_metal ripple "metal" ""
+on_d3d9 ripple "d3d9" ""
 ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -281,6 +300,7 @@ sys.exit(white > 0 or box < 1000)
 box "vulkan rasteriser" "" ${VK}
 on_deko3d box "deko3d" ""
 on_metal box "metal" ""
+on_d3d9 box "d3d9" ""
 box "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 box "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 
@@ -322,6 +342,7 @@ on_deko3d run "deko3d"                 "" --opt tyrquake_resolution=320x240
 on_deko3d run "deko3d, GPU behind"     "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
 on_deko3d run "deko3d, sync index held" "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
 on_metal run "metal"                   "" --opt tyrquake_resolution=320x240
+on_d3d9 run "d3d9"                     "" --opt tyrquake_resolution=320x240
 on_metal run "metal, GPU behind"       "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
 on_metal run "metal, sync index held"  "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
 as_vulkan() {
@@ -330,8 +351,11 @@ as_vulkan() {
     run "$1, vulkan rasteriser" "" ${VK} ${SEEN} --out "${OUT}/dk_vk" --expect "vulkan rasteriser"
     on_deko3d run "$1, deko3d"  "" ${SEEN} --out "${OUT}/dk_dk"
     on_metal run "$1, metal"    "" ${SEEN} --out "${OUT}/dk_mtl"
+    D3D9_MODELS=3 on_d3d9 run "$1, d3d9" "" ${SEEN} --out "${OUT}/dk_d93"
+    D3D9_MODELS=2 on_d3d9 run "$1, d3d9" "" ${SEEN} --out "${OUT}/dk_d92"
     rm -f "${OUT}"/dk_*_00000.ppm
-    for other in ${CORE_DEKO3D:+dk:deko3d} ${CORE_METAL:+mtl:Metal}; do
+    for other in ${CORE_DEKO3D:+dk:deko3d} ${CORE_METAL:+mtl:Metal} \
+                 ${CORE_D3D9:+d93:D3D9 d92:D3D9-SM2}; do
         for f in "${OUT}"/dk_vk_*.ppm; do
             n="${f#"${OUT}"/dk_vk_}"
             if python3 tools/frames_near.py "$f" "${OUT}/dk_${other%%:*}_$n" 0.2 > "${OUT}/log" 2>&1; then
@@ -346,7 +370,7 @@ as_vulkan() {
     rm -f "${OUT}"/dk_*
     CFG='playdemo demo1\n'
 }
-if [ -n "${CORE_DEKO3D:-}${CORE_METAL:-}" ]; then
+if [ -n "${CORE_DEKO3D:-}${CORE_METAL:-}${CORE_D3D9:-}" ]; then
     as_vulkan "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
     as_vulkan "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
     as_vulkan "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
@@ -688,7 +712,9 @@ done
 on_deko3d hl_colours "deko3d"
 on_deko3d hl_sky "deko3d" own
 on_metal hl_colours "metal"
+on_d3d9 hl_colours "d3d9"
 on_metal hl_sky "metal" own
+on_d3d9 hl_sky "d3d9" own
 # What he has and is told, in the game's own pictures and in both their
 # sizes; and in letters where those are missing.
 W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
@@ -782,6 +808,7 @@ hl_mark "opengl, arb2"      "" --gl --opt tyrquake_renderer=opengl --opt tyrquak
 hl_mark "opengl, fixed"     "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_deko3d hl_mark "deko3d" ""
 on_metal hl_mark "metal" ""
+on_d3d9 hl_mark "d3d9" ""
 hl_mark "in a saved game"   "wait\nwait\nwait\nsave t2\nwait\nmap hltest1\nwait\nload t2\n" \
     --opt tyrquake_renderer=software
 mkdir -p "${OUT}/play/beside/valve/sprites"
@@ -1314,6 +1341,7 @@ h2_near "vulkan compute"    1 ${VK} --opt tyrquake_compute_rendering=enabled
 h2_near "opengl"            8 --glcore --opt tyrquake_renderer=opengl
 h2_near "opengl, fixed"     8 --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_metal h2_near "metal" 8
+on_d3d9 h2_near "d3d9" 8
 # What the program leaves to the level is seen through as it says there, and
 # one that goes round the eyes shows its outside alone
 H2STILL="scr_conspeed 9999\nr_drawviewmodel 0\nmap test3\n"
@@ -1343,6 +1371,7 @@ h2_still "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_still "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_still "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_metal h2_still "metal"
+on_d3d9 h2_still "d3d9"
 # Water of its own that is seen through: the floor is there under a third of
 # it (once: a level has both sides of it), and the rest stays as it was
 H2WATER="scr_conspeed 9999\nr_drawviewmodel 0\nmap test4\nwait\nwait\nnoclip\n+lookdown\n${W10}wait\nwait\n-lookdown\n"
@@ -1369,6 +1398,7 @@ h2_water "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_water "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_water "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_metal h2_water "metal"
+on_d3d9 h2_water "d3d9"
 H2TRIP="map test1\n${W10}invright\ninvright\ninvuse\n${W10}save a\n${W10}changelevel2 test2 there\n${W10}${W10}save b\n${W10}changelevel2 test1 here\n${W10}${W10}save c\n${W10}load b\n${W10}${W10}save d\n"
 { h2_run "${H2}" trip "${H2TRIP}" --frames 220 \
   && python3 - "${OUT}/save/data1" <<'EOF'

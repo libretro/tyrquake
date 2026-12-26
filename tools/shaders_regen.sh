@@ -14,9 +14,13 @@
 #
 #   RSLC_DIR=~/RetroArch/libretro-common sh tools/shaders_regen.sh
 #
-# The Direct3D 9 shaders are vs_3_0 / ps_3_0 bytecode compiled from
-# common/shaders/src/hw_d3d9.hlsl by tools/fxc9 (a small D3DCompile
-# front end, run natively on Windows or under wine); set FXC9 to it.
+# Direct3D 9's are shader model 3 and shader model 2 bytecode, both in one
+# header (generated/d3d9): tools/gen_d3d9.py makes them of the same GLSL with
+# glslang, spirv-cross and fxc of the Windows SDK.  Set FXC to fxc, or to a
+# script that starts it under Wine; not set, it leaves the headers as they
+# are:
+#
+#   FXC=~/bin/fxc sh tools/shaders_regen.sh
 #
 # deko3d's are DKSH, the machine code of the Switch's GPU (generated/dksh)
 # and of the Switch 2's (generated/dksh2), from the same GLSL, by uam
@@ -256,6 +260,29 @@ if [ -n "${LLVM35_OPT:-}" ] && [ "${HAVE_GLSLANG}" = 1 ] && [ -n "${OPT}" ]; the
     rm -rf "${AIR_TMP}"
 else
     echo "LLVM35_OPT not set, or no glslang or spirv-opt: generated/air left as it is"
+fi
+
+# ============================================================
+# Hardware rasteriser shaders for Direct3D 9 (glslang, spirv-cross, fxc).
+# ============================================================
+
+d3d9_shader() {
+    # $1 = stage, $2 = base name, $3 = suffix, $4 = 3 for that model alone
+    echo "gen_d3d9: common/shaders/src/$2.$1 -> generated/d3d9/$2_$3.h"
+    python3 tools/gen_d3d9.py "$2_$3" "common/shaders/src/$2.$1" \
+        "common/shaders/generated/d3d9/$2_$3.h" ${4:-}
+}
+
+if [ -n "${FXC:-}" ]; then
+    mkdir -p common/shaders/generated/d3d9
+    d3d9_shader vert hw vs
+    d3d9_shader vert hw_model vs
+    d3d9_shader vert hw_particle vs 3    # instances are shader model 3's
+    for f in hw_lit hw_world hw_light hw_phong hw_turb hw_sky hw_flat; do
+        d3d9_shader frag $f fs
+    done
+else
+    echo "FXC not set: generated/d3d9 left as it is"
 fi
 
 echo "done."

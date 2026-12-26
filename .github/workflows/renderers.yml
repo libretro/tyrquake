@@ -2,9 +2,9 @@ name: Renderers
 
 # Builds the core and runs every renderer that works without a GPU
 # (software, Vulkan on lavapipe under the validation layer, OpenGL on
-# llvmpipe; Metal on the stand-in of tools/metal) and the sound checks
-# through tools/ci_render.sh.  The Direct3D devices are
-# compiled by the Windows job.
+# llvmpipe; Direct3D 9 with the Windows core under Wine; Metal on the
+# stand-in of tools/metal) and the sound checks through
+# tools/ci_render.sh.  Direct3D 11 and 12 are compiled by the Windows job.
 
 on:
   push:
@@ -25,7 +25,11 @@ jobs:
             gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user-static \
             gcc-arm-linux-gnueabihf libc6-dev-armhf-cross \
             gcc-powerpc-linux-gnu libc6-dev-powerpc-cross \
-            gcc-mingw-w64-i686 clang llvm
+            gcc-mingw-w64-i686 clang llvm \
+            gcc-mingw-w64-x86-64 wine64 wine xvfb xauth
+
+      - name: Direct3D 9's bytecode is of the sources
+        run: python3 tools/gen_d3d9.py --check
 
       - name: Macros old MSVC would break
         run: python3 tools/msvc_macro_check.py common NQ include tools libretro-common
@@ -77,6 +81,9 @@ jobs:
           ! nm -D --undefined-only "$RUNNER_TEMP/metal/tyrquake_metal.so" \
             | grep -E ' (vk|gl[A-Z]|egl|dk)'
 
+      - name: Build for Windows, and a Direct3D 9 frontend for it
+        run: sh tools/d3d9/build.sh "$RUNNER_TEMP/d3d9"
+
       - name: Build
         run: make -j"$(nproc)"
 
@@ -98,7 +105,7 @@ jobs:
           test "$(wc -c < testdata/id1/pak0.pak)" = 18689235
 
       - name: Renderers
-        run: CORE_METAL="$RUNNER_TEMP/metal/tyrquake_metal.so" HEADLESS_METAL="$RUNNER_TEMP/metal/headless_mtl" CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" CORE_BIGENDIAN="$RUNNER_TEMP/tyrquake_bigendian.so" sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
+        run: CORE_D3D9="$RUNNER_TEMP/d3d9/tyrquake_d3d9.dll" HEADLESS_D3D9="$RUNNER_TEMP/d3d9/headless_d3d9" CORE_METAL="$RUNNER_TEMP/metal/tyrquake_metal.so" HEADLESS_METAL="$RUNNER_TEMP/metal/headless_mtl" CORE_NOSOCK="$RUNNER_TEMP/tyrquake_nosock.so" CORE_SMALLHEAP="$RUNNER_TEMP/tyrquake_smallheap.so" CORE_BIGENDIAN="$RUNNER_TEMP/tyrquake_bigendian.so" xvfb-run -a sh tools/ci_render.sh ./tyrquake_libretro.so "$PWD/testdata"
 
   windows-mingw:
     runs-on: ubuntu-24.04

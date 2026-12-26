@@ -158,6 +158,17 @@ RSLC_DIR=/path/to/RetroArch/libretro-common sh tools/shaders_regen.sh
 ```
 
 The OpenGL device carries its GLSL and ARB assembly as text
-(`common/hw_gl.c`), and the Direct3D 9 device compiles
-`src/hw_d3d9.hlsl` once at context creation with the compiler the
-frontend's Direct3D 9 interface provides.
+(`common/hw_gl.c`).
+
+Direct3D 9's bytecode (`generated/d3d9`) is made of the same GLSL by
+`tools/gen_d3d9.py`: glslang to SPIR-V, spirv-cross to HLSL in a temporary
+directory, and fxc of the Windows SDK to shader model 3 and to shader model
+2.  Both are in one header, and the device takes one set by what it can do.
+Regenerate with `FXC` naming fxc, or a script that starts it under Wine:
+
+```
+FXC=/path/to/fxc sh tools/shaders_regen.sh
+```
+
+`python3 tools/gen_d3d9.py --check` needs no tools and fails where a header
+is not of the source in the tree.
