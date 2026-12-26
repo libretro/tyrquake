@@ -48,6 +48,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   size are set aside for a number of frames, not destroyed at once; with no
   room for more the frame is left out. `HL_UPSCALE_TOGGLE=N` and
   `HL_UPSCALE_RESIZE=N` with `tools/headless.c --upscale` check it.
+- **A frame in flight still reads what it was given**, between frames as
+  well. A texture goes, and its place in the descriptors is written to,
+  only when the fence of the last frame that may read it has passed; what is
+  a slot's own is written when its turn comes. Drivers here are done at once,
+  so the test frontends count the GPU as a frame or two behind.
 - **No clock on the wall.** The core asks no clock for the time, not
   the system's and not the frontend's: no `time()`, `clock()`,
   `gettimeofday`, performance counters or `get_time_usec`. The only

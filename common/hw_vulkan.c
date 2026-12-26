@@ -86,7 +86,7 @@ static struct {
 #define VK_MAX_VBS      16
 #define VK_STAGING_SIZE (16u * 1024u * 1024u)
 #define VK_MAX_EXTRA    64
-#define VK_MAX_GARBAGE  1024
+#define VK_MAX_GARBAGE  HW_MAX_TEXTURES   /* a level has no more to let go of */
 
 typedef struct {
     VkBuffer       buf;
@@ -119,6 +119,7 @@ typedef struct {
     VkDeviceSize    staging_used, extra_size;
     VkDescriptorSet ubo_set;
     VkDescriptorSet depth_set;
+    qboolean        depth_new;  /* and the set has not got it yet */
     vk_tex_t        dead_tex[VK_MAX_GARBAGE];
     vk_buffer_t     dead_buf[VK_MAX_VBS];
     int             num_dead_tex, num_dead_buf;
@@ -852,8 +853,7 @@ static qboolean vk_targets_create(int w, int h)
         fi.pAttachments    = &s->mv_view;
         if (vkf.CreateFramebuffer(vk_dev, &fi, NULL, &s->mv_fb) != VK_SUCCESS)
             return false;
-        vk_write_sampler_set(s->depth_set, 1, s->depth_view, vk_sampler[0],
-                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        s->depth_new = true;
     }
     vk_w = w;
     vk_h = h;
@@ -919,6 +919,13 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         }
     }
     vk_slot_collect(s);
+    if (s->depth_new)
+    {
+        /* (now, as this slot's last frame is done, and not when it was made) */
+        vk_write_sampler_set(s->depth_set, 1, s->depth_view, vk_sampler[0],
+                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        s->depth_new = false;
+    }
     /* What was let go between frames retires with this slot. */
     while (vk_num_late_tex && s->num_dead_tex < VK_MAX_GARBAGE)
         s->dead_tex[s->num_dead_tex++] = vk_late_tex[--vk_num_late_tex];

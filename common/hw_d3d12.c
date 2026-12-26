@@ -55,11 +55,13 @@ static const GUID d12_iid_rootsig   = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5
 #define D12_MAX_VBS      16
 #define D12_STAGING_SIZE (16u * 1024u * 1024u)
 #define D12_MAX_EXTRA    64
-#define D12_MAX_GARBAGE  1024
+#define D12_VIEWS        (HW_MAX_TEXTURES * 2)  /* as many in use as let go of */
+#define D12_MAX_DEAD     (D12_VIEWS + 256)
 #define D12_CB_STRIDE    256
 
 typedef struct {
     ID3D12Resource *res;
+    unsigned        view;       /* its place in the heap */
     unsigned char   used, linear, levels;
 } d12_tex_t;
 
@@ -73,8 +75,7 @@ typedef struct {
     void           *extra_ptr;
     UINT64          staging_used, extra_size;
     int             num_extra;
-    ID3D12Resource *dead[D12_MAX_GARBAGE];
-    int             num_dead;
+    qboolean        depth_new;  /* the heap has not got it yet */
     UINT64          fence_value;
     /* What the upscaler was told about this slot's frame.  The
      * frontend keeps the pointer until the video callback returns, and
@@ -142,8 +143,27 @@ static D3D12_GPU_DESCRIPTOR_HANDLE d12_gpu(ID3D12DescriptorHeap *h, UINT size, u
     return r;
 }
 
-/* SRV heap: one per texture, then each slot's depth. */
-#define D12_SRV_DEPTH(slot) (HW_MAX_TEXTURES + (slot))
+/* What shaders read has its place in one heap: the textures', then the depth
+ * of each slot.  None is written to while a frame in flight may read it. */
+#define D12_SRV_DEPTH(slot) (D12_VIEWS + (slot))
+#define D12_NO_VIEW D12_VIEWS
+static unsigned short d12_free_views[D12_VIEWS];
+static unsigned       d12_num_free_views;
+
+static unsigned d12_view_take(void)
+{
+    return d12_num_free_views ? d12_free_views[--d12_num_free_views] : D12_NO_VIEW;
+}
+
+/* What was let go of, first to last, and the value of the fence with which
+ * the last frame that may read it is done: nothing else keeps it, neither
+ * the device nor the lists.  (A frame may be in flight between frames too.) */
+static struct {
+    ID3D12Resource *res;
+    unsigned        view;
+    UINT64          value;
+} d12_dead[D12_MAX_DEAD];
+static unsigned d12_dead_first, d12_num_dead;
 
 static ID3D12Resource *d12_buffer(UINT64 size, qboolean upload, void **ptr,
                                   D3D12_RESOURCE_STATES state)
@@ -243,24 +263,38 @@ static void *d12_stage(UINT64 size, ID3D12Resource **res, UINT64 *offset)
     return (char *)base + at;
 }
 
-static void d12_retire(ID3D12Resource *res)
+static void d12_retire(ID3D12Resource *res, unsigned view)
 {
+    unsigned i;
     if (!res)
         return;
-    if (d12_cur && d12_cur->num_dead < D12_MAX_GARBAGE)
-        d12_cur->dead[d12_cur->num_dead++] = res;
-    else
-        ID3D12Resource_Release(res);   /* no frame in flight uses it */
+    if (d12_num_dead == D12_MAX_DEAD)
+        return;                 /* (cannot be; and better kept than read when gone) */
+    i = (d12_dead_first + d12_num_dead++) % D12_MAX_DEAD;
+    d12_dead[i].res   = res;
+    d12_dead[i].view  = view;
+    d12_dead[i].value = d12_fence_next + (d12_cur ? 1 : 0);
+}
+
+/* Lets go of what the frames that are done were the last to read */
+static void d12_collect(UINT64 done)
+{
+    while (d12_num_dead && d12_dead[d12_dead_first].value <= done)
+    {
+        D12_RELEASE(d12_dead[d12_dead_first].res);
+        if (d12_dead[d12_dead_first].view != D12_NO_VIEW)
+            d12_free_views[d12_num_free_views++] = (unsigned short)d12_dead[d12_dead_first].view;
+        d12_dead_first = (d12_dead_first + 1) % D12_MAX_DEAD;
+        d12_num_dead--;
+    }
 }
 
 static void d12_slot_collect(d12_slot_t *s)
 {
     int i;
-    for (i = 0; i < s->num_dead; i++)
-        D12_RELEASE(s->dead[i]);
     for (i = 0; i < s->num_extra; i++)
         D12_RELEASE(s->extra[i]);
-    s->num_dead = s->num_extra = 0;
+    s->num_extra = 0;
     s->staging_used = 0;
 }
 
@@ -274,15 +308,16 @@ static int hwd12_tex_create(int w, int h, int levels, unsigned flags)
     for (i = 0; i < HW_MAX_TEXTURES; i++)
         if (!d12_tex[i].used)
             break;
-    if (i == HW_MAX_TEXTURES)
+    if (i == HW_MAX_TEXTURES || !d12_num_free_views)
         return -1;
     t      = &d12_tex[i];
     t->res = d12_texture(w, h, levels, DXGI_FORMAT_R8G8B8A8_UNORM, D3D12_RESOURCE_FLAG_NONE,
                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, NULL);
     if (!t->res)
         return -1;
+    t->view = d12_view_take();
     ID3D12Device_CreateShaderResourceView(d12_dev, t->res, NULL,
-            d12_cpu(d12_srv_heap, d12_srv_size, (unsigned)i));
+            d12_cpu(d12_srv_heap, d12_srv_size, t->view));
     t->used   = 1;
     t->linear = (flags & HW_TEX_LINEAR_CLAMP) ? 1 : 0;
     t->levels = (unsigned char)levels;
@@ -356,7 +391,7 @@ static void hwd12_tex_destroy(int tex)
 {
     if (tex < 0 || tex >= HW_MAX_TEXTURES || !d12_tex[tex].used)
         return;
-    d12_retire(d12_tex[tex].res);
+    d12_retire(d12_tex[tex].res, d12_tex[tex].view);
     d12_tex[tex].res  = NULL;
     d12_tex[tex].used = 0;
 }
@@ -415,7 +450,7 @@ static void hwd12_vb_destroy(int vb)
 {
     if (vb < 0 || vb >= D12_MAX_VBS || !d12_vbs[vb])
         return;
-    d12_retire(d12_vbs[vb]);
+    d12_retire(d12_vbs[vb], D12_NO_VIEW);
     d12_vbs[vb] = NULL;
 }
 
@@ -512,7 +547,6 @@ static qboolean d12_targets_create(int w, int h)
 {
     D3D12_CLEAR_VALUE cv;
     D3D12_DEPTH_STENCIL_VIEW_DESC dv;
-    D3D12_SHADER_RESOURCE_VIEW_DESC sv;
     unsigned i;
 
     for (i = 0; i < d12_num_slots; i++)
@@ -546,13 +580,7 @@ static qboolean d12_targets_create(int w, int h)
         dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
         ID3D12Device_CreateDepthStencilView(d12_dev, s->depth, &dv,
                 d12_cpu(d12_dsv_heap, d12_dsv_size, i));
-        memset(&sv, 0, sizeof(sv));
-        sv.Format                  = DXGI_FORMAT_R32_FLOAT;
-        sv.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
-        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-        sv.Texture2D.MipLevels     = 1;
-        ID3D12Device_CreateShaderResourceView(d12_dev, s->depth, &sv,
-                d12_cpu(d12_srv_heap, d12_srv_size, D12_SRV_DEPTH(i)));
+        s->depth_new = true;
     }
     d12_w = w;
     d12_h = h;
@@ -563,6 +591,7 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 {
     d12_slot_t *s;
     unsigned index;
+    UINT64 done;
 
     d12_cur = NULL;
     if (!d12_generation)
@@ -575,7 +604,9 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
      * finished is not touched: the frame is skipped, never waited for. */
     index = d12_ring % d12_num_slots;
     s     = &d12_slots[index];
-    if (ID3D12Fence_GetCompletedValue(d12_fence) < s->fence_value)
+    done  = ID3D12Fence_GetCompletedValue(d12_fence);
+    d12_collect(done);
+    if (done < s->fence_value)
         return false;
     d12_ring++;
 
@@ -610,6 +641,19 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         }
     }
     d12_slot_collect(s);
+    if (s->depth_new)
+    {
+        /* (now, as this slot's last frame is done, and not when it was made) */
+        D3D12_SHADER_RESOURCE_VIEW_DESC sv;
+        memset(&sv, 0, sizeof(sv));
+        sv.Format                  = DXGI_FORMAT_R32_FLOAT;
+        sv.ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+        sv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+        sv.Texture2D.MipLevels     = 1;
+        ID3D12Device_CreateShaderResourceView(d12_dev, s->depth, &sv,
+                d12_cpu(d12_srv_heap, d12_srv_size, D12_SRV_DEPTH(index)));
+        s->depth_new = false;
+    }
     if (   FAILED(ID3D12CommandAllocator_Reset(s->alloc))
         || FAILED(ID3D12GraphicsCommandList_Reset(s->list, s->alloc, NULL)))
         return false;
@@ -783,7 +827,7 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->tex0 != cur_t0)
         {
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1,
-                    d12_gpu(d12_srv_heap, d12_srv_size, (unsigned)d->tex0));
+                    d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[d->tex0].view));
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 3,
                     d12_gpu(d12_sampler_heap, d12_sampler_size, (unsigned)
                             HW_SAMPLER(d12_tex[d->tex0].levels, d12_tex[d->tex0].linear)));
@@ -792,7 +836,7 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         if (d->tex1 != cur_t1)
         {
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 2,
-                    d12_gpu(d12_srv_heap, d12_srv_size, (unsigned)d->tex1));
+                    d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[d->tex1].view));
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 4,
                     d12_gpu(d12_sampler_heap, d12_sampler_size, (unsigned)
                             HW_SAMPLER(d12_tex[d->tex1].levels, d12_tex[d->tex1].linear)));
@@ -918,6 +962,7 @@ static void d12_resources_destroy(void)
     for (i = 0; i < D12_MAX_VBS; i++)
         D12_RELEASE(d12_vbs[i]);
     d12_targets_destroy();
+    d12_collect(~(UINT64)0);
     for (i = 0; i < D12_MAX_SLOTS; i++)
     {
         d12_slot_t *s = &d12_slots[i];
@@ -1108,6 +1153,11 @@ static qboolean d12_resources_create(void)
     D3D12_SAMPLER_DESC sd;
     unsigned i, mask;
 
+    for (i = 0; i < D12_VIEWS; i++)
+        d12_free_views[i] = (unsigned short)(D12_VIEWS - 1 - i);
+    d12_num_free_views = D12_VIEWS;
+    d12_dead_first     = d12_num_dead = 0;
+
     fs[HW_FS_LIT]    = dxil_hw_lit_fs;    fs_len[HW_FS_LIT]    = sizeof(dxil_hw_lit_fs);
     fs[HW_FS_TURB]   = dxil_hw_turb_fs;   fs_len[HW_FS_TURB]   = sizeof(dxil_hw_turb_fs);
     fs[HW_FS_SKY]    = dxil_hw_sky_fs;    fs_len[HW_FS_SKY]    = sizeof(dxil_hw_sky_fs);
@@ -1120,7 +1170,7 @@ static qboolean d12_resources_create(void)
     d12_sampler_size = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     d12_rtv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     d12_dsv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, HW_MAX_TEXTURES + D12_MAX_SLOTS, true);
+    d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D12_VIEWS + D12_MAX_SLOTS, true);
     d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, HW_SAMPLER_COUNT, true);
     d12_rtv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D12_MAX_SLOTS * 2, false);
     d12_dsv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D12_MAX_SLOTS, false);

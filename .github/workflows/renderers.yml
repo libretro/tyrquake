@@ -10,6 +10,11 @@ on:
   push:
   pull_request:
 
+# One run at a time for a branch, and one that waits: the newest. Those in
+# between were superseded, and stood in the queue for hours.
+concurrency:
+  group: renderers-${{ github.ref }}
+
 jobs:
   linux:
     runs-on: ubuntu-24.04

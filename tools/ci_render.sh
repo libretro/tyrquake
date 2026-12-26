@@ -475,6 +475,10 @@ done
 
 # The same of Direct3D 12, whose upscaler is another; and its sizes.
 dx12_motion() {
+    # (each level's textures go while a frame in flight still reads them)
+    CFG="map e1m1\n${W10}${W10}map e1m2\n${W10}${W10}map e1m3\n${W10}${W10}map e1m1\n${W10}${W10}playdemo demo1\n"
+    run "d3d12, level after level" "" "$@"
+    CFG='playdemo demo1\n'
     run "d3d12, upscaler switched" "HL_UPSCALE_TOGGLE=7" ${UP} "$@"
     run "d3d12, upscaler resized" "HL_UPSCALE_RESIZE=1" ${UP} "$@"
     CFG='playdemo demo1\n'

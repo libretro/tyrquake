@@ -9,6 +9,11 @@
  * what the core gives it; HL_SHOW_MOTION_RAW=1 writes the motion vectors of
  * the frames that are dumped as PREFIX_NNNNN.mv.
  *
+ * The device is behind: what the core's fence says is two frames late
+ * (HL_BUSY_FENCE=N: N frames), however fast it is, and what a frame reads is
+ * noted as it is recorded.  So a resource that is let go of, or a descriptor
+ * that is written over, while a frame in flight reads it is an error.
+ *
  * It holds the core to what a real one would: a call that fails, a list that
  * cannot be closed, a wait for the device in retro_run, shader bytecode whose checksum is wrong or missing (which
  * Windows refuses), a barrier from a state a target or a texture is not in.
@@ -50,8 +55,43 @@ static unsigned hld_sync;
 
 /* What state each resource is in, by the lists as they are recorded: the
  * core records and submits in one order. */
-static struct { ID3D12Resource *res; D3D12_RESOURCE_STATES state; } hld_states[2048];
+static struct {
+   ID3D12Resource *res;
+   D3D12_RESOURCE_STATES state;
+   UINT64 at, size;           /* a buffer's address */
+   UINT64 used;               /* the last frame that reads or writes it */
+} hld_states[8192];
 static unsigned hld_states_n;
+static ID3D12CommandQueueVtbl hld_qreal, hld_qheld;
+static ID3D12ResourceVtbl hld_rreal, hld_rheld;
+static UINT64 hld_core_value;   /* what the core's fence was last told to say */
+static int hld_behind = 2;
+
+/* The heap of what shaders read, and the last frame that reads each */
+#define HLD_VIEWS 65536
+static D3D12_CPU_DESCRIPTOR_HANDLE hld_views_cpu;
+static D3D12_GPU_DESCRIPTOR_HANDLE hld_views_gpu;
+static unsigned hld_views_n, hld_views_step;
+static struct { ID3D12Resource *res; UINT64 used; } hld_views[HLD_VIEWS];
+
+static UINT64 hld_core_done(void)
+{
+   return hld_core_value > (UINT64)hld_behind ? hld_core_value - (UINT64)hld_behind : 0;
+}
+static int hld_find(const ID3D12Resource *res)
+{
+   unsigned i;
+   for (i = 0; i < hld_states_n; i++)
+      if (hld_states[i].res == res)
+         return (int)i;
+   return -1;
+}
+static void hld_use(const ID3D12Resource *res)
+{
+   const int i = hld_find(res);
+   if (i >= 0)
+      hld_states[i].used = hld_core_value + 1;
+}
 
 /* The table itself is written to: vkd3d-proton knows its own by where that is */
 static void hld_table(void *table, const void *of, size_t size)
@@ -72,16 +112,98 @@ static HRESULT hld_result(HRESULT hr, const char *what)
 
 static void hld_state_is(ID3D12Resource *res, D3D12_RESOURCE_STATES state)
 {
-   unsigned i;
-   for (i = 0; i < hld_states_n; i++)
-      if (hld_states[i].res == res)
-         break;
-   if (i == sizeof(hld_states) / sizeof(hld_states[0]))
-      return;
-   if (i == hld_states_n)
-      hld_states_n++;
+   int i = hld_find(res);
+   if (i < 0)
+   {
+      if (hld_states_n == sizeof(hld_states) / sizeof(hld_states[0]))
+      {
+         hld_error("too many resources for this frontend");
+         return;
+      }
+      i = (int)hld_states_n++;
+      memset(&hld_states[i], 0, sizeof(hld_states[i]));
+   }
    hld_states[i].res   = res;
    hld_states[i].state = state;
+}
+
+static ULONG WINAPI hld_Release(ID3D12Resource *res)
+{
+   const ULONG left = hld_rreal.Release(res);
+   const int i      = left ? -1 : hld_find(res);
+   if (i >= 0)
+   {
+      if (hld_running && hld_states[i].used > hld_core_done())
+         hld_error("a resource is let go of that frame %u reads, and %u are done",
+               (unsigned)hld_states[i].used, (unsigned)hld_core_done());
+      hld_states[i] = hld_states[--hld_states_n];
+   }
+   return left;
+}
+
+static HRESULT WINAPI hld_CreateDescriptorHeap(ID3D12Device *d, const D3D12_DESCRIPTOR_HEAP_DESC *desc, REFIID iid, void **to)
+{
+   HRESULT hr = hld_result(hld_real.CreateDescriptorHeap(d, desc, iid, to), "CreateDescriptorHeap");
+   if (     SUCCEEDED(hr) && desc->Type == D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV
+         && (desc->Flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE))
+   {
+      ID3D12DescriptorHeap *heap = (ID3D12DescriptorHeap *)*to;
+      hld_views_cpu  = ID3D12DescriptorHeap_GetCPUDescriptorHandleForHeapStart(heap);
+      hld_views_gpu  = ID3D12DescriptorHeap_GetGPUDescriptorHandleForHeapStart(heap);
+      hld_views_step = ID3D12Device_GetDescriptorHandleIncrementSize(d, desc->Type);
+      hld_views_n    = desc->NumDescriptors < HLD_VIEWS ? desc->NumDescriptors : HLD_VIEWS;
+      memset(hld_views, 0, sizeof(hld_views));
+   }
+   return hr;
+}
+
+static void WINAPI hld_CreateShaderResourceView(ID3D12Device *d, ID3D12Resource *res,
+      const D3D12_SHADER_RESOURCE_VIEW_DESC *desc, D3D12_CPU_DESCRIPTOR_HANDLE at)
+{
+   const SIZE_T i = hld_views_step ? (at.ptr - hld_views_cpu.ptr) / hld_views_step : HLD_VIEWS;
+   if (at.ptr >= hld_views_cpu.ptr && i < hld_views_n)
+   {
+      if (hld_running && hld_views[i].used > hld_core_done())
+         hld_error("a descriptor is written over that frame %u reads, and %u are done",
+               (unsigned)hld_views[i].used, (unsigned)hld_core_done());
+      hld_views[i].res = res;
+   }
+   hld_real.CreateShaderResourceView(d, res, desc, at);
+}
+
+static void WINAPI hld_SetGraphicsRootDescriptorTable(ID3D12GraphicsCommandList *l, UINT root, D3D12_GPU_DESCRIPTOR_HANDLE at)
+{
+   const UINT64 i = hld_views_step ? (at.ptr - hld_views_gpu.ptr) / hld_views_step : HLD_VIEWS;
+   if (at.ptr >= hld_views_gpu.ptr && i < hld_views_n && hld_views[i].res)
+   {
+      hld_views[i].used = hld_core_value + 1;
+      hld_use(hld_views[i].res);
+   }
+   hld_lreal.SetGraphicsRootDescriptorTable(l, root, at);
+}
+
+static void WINAPI hld_IASetVertexBuffers(ID3D12GraphicsCommandList *l, UINT slot, UINT n, const D3D12_VERTEX_BUFFER_VIEW *v)
+{
+   UINT i;
+   unsigned k;
+   for (i = 0; v && i < n; i++)
+      for (k = 0; k < hld_states_n; k++)
+         if (hld_states[k].at && v[i].BufferLocation >= hld_states[k].at
+               && v[i].BufferLocation < hld_states[k].at + hld_states[k].size)
+            hld_states[k].used = hld_core_value + 1;
+   hld_lreal.IASetVertexBuffers(l, slot, n, v);
+}
+
+static HRESULT WINAPI hld_Signal(ID3D12CommandQueue *q, ID3D12Fence *f, UINT64 value)
+{
+   if (f != hld_fence)
+      hld_core_value = value;
+   return hld_qreal.Signal(q, f, value);
+}
+static UINT64 WINAPI hld_GetCompletedValue(ID3D12Fence *f)
+{
+   const UINT64 real = hld_freal.GetCompletedValue(f);
+   return hld_running && f != hld_fence && real > hld_core_done() ? hld_core_done() : real;
 }
 
 static HRESULT WINAPI hld_CreateCommittedResource(ID3D12Device *d, const D3D12_HEAP_PROPERTIES *hp,
@@ -91,7 +213,23 @@ static HRESULT WINAPI hld_CreateCommittedResource(ID3D12Device *d, const D3D12_H
    HRESULT hr = hld_result(hld_real.CreateCommittedResource(d, hp, flags, desc, state, clear, iid, to),
          "CreateCommittedResource");
    if (SUCCEEDED(hr) && to)
-      hld_state_is((ID3D12Resource *)*to, state);
+   {
+      ID3D12Resource *res = (ID3D12Resource *)*to;
+      int i;
+      if (!hld_rreal.Release)
+      {
+         hld_rreal = hld_rheld = *res->lpVtbl;
+         hld_rheld.Release = hld_Release;
+         hld_table((void *)res->lpVtbl, &hld_rheld, sizeof(hld_rheld));
+      }
+      hld_state_is(res, state);
+      i = hld_find(res);
+      if (i >= 0 && desc->Dimension == D3D12_RESOURCE_DIMENSION_BUFFER)
+      {
+         hld_states[i].at   = ID3D12Resource_GetGPUVirtualAddress(res);
+         hld_states[i].size = desc->Width;
+      }
+   }
    return hr;
 }
 
@@ -134,6 +272,7 @@ static void WINAPI hld_ResourceBarrier(ID3D12GraphicsCommandList *l, UINT n, con
             hld_error("a barrier from state 0x%x of a resource in 0x%x", (unsigned)t->StateBefore,
                   (unsigned)hld_states[k].state);
       hld_state_is(t->pResource, t->StateAfter);
+      hld_use(t->pResource);
    }
    hld_lreal.ResourceBarrier(l, n, b);
 }
@@ -162,6 +301,8 @@ static HRESULT WINAPI hld_CreateCommandList(ID3D12Device *d, UINT mask, D3D12_CO
          hld_lheld.Close                = hld_Close;
          hld_lheld.ResourceBarrier      = hld_ResourceBarrier;
          hld_lheld.DrawIndexedInstanced = hld_DrawIndexedInstanced;
+         hld_lheld.IASetVertexBuffers   = hld_IASetVertexBuffers;
+         hld_lheld.SetGraphicsRootDescriptorTable = hld_SetGraphicsRootDescriptorTable;
          hld_table((void *)l->lpVtbl, &hld_lheld, sizeof(hld_lheld));
       }
    }
@@ -257,9 +398,17 @@ static int hld_start(void)
    hld_held.CreateGraphicsPipelineState = hld_CreateGraphicsPipelineState;
    hld_held.CreateRootSignature         = hld_CreateRootSignature;
    hld_held.CreateCommandList           = hld_CreateCommandList;
+   hld_held.CreateDescriptorHeap        = hld_CreateDescriptorHeap;
+   hld_held.CreateShaderResourceView    = hld_CreateShaderResourceView;
    hld_table((void *)hld_dev->lpVtbl, &hld_held, sizeof(hld_held));
    hld_freal = hld_fheld = *hld_fence->lpVtbl;
    hld_fheld.SetEventOnCompletion = hld_SetEventOnCompletion;
+   hld_fheld.GetCompletedValue    = hld_GetCompletedValue;
+   hld_qreal = hld_qheld = *hld_queue->lpVtbl;
+   hld_qheld.Signal = hld_Signal;
+   hld_table((void *)hld_queue->lpVtbl, &hld_qheld, sizeof(hld_qheld));
+   if (getenv("HL_BUSY_FENCE"))
+      hld_behind = atoi(getenv("HL_BUSY_FENCE"));
    hld_table((void *)hld_fence->lpVtbl, &hld_fheld, sizeof(hld_fheld));
    hld_if.interface_type    = RETRO_HW_RENDER_INTERFACE_D3D12;
    hld_if.interface_version = RETRO_HW_RENDER_INTERFACE_D3D12_VERSION;
@@ -460,7 +609,7 @@ static void hld_frame_shown(unsigned w, unsigned h)
    hld_in_state(hld_shown, HLD_STATE, "the frame");
    ID3D12CommandQueue_Signal(hld_queue, hld_fence, ++hld_value);
    hld_wait(hld_fence, hld_value);
-   if (hld_shown_fence && ID3D12Fence_GetCompletedValue(hld_shown_fence) < hld_shown_value)
+   if (hld_shown_fence && hld_freal.GetCompletedValue(hld_shown_fence) < hld_shown_value)
       hld_error("the fence of the frame says it is not done, and it is");
    if (hld_up_w)
       hld_upscale();

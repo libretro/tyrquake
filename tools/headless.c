@@ -407,6 +407,68 @@ static VKAPI_ATTR VkResult VKAPI_CALL hl_GetFenceStatus(VkDevice d, VkFence f)
    return vkGetFenceStatus(d, f);
 }
 
+/* A descriptor set may not be written to while a frame in flight reads it.
+ * The driver here is done with a frame at once, a GPU is not: the frame
+ * before counts as being drawn still, whatever its fence says. */
+#define HL_SETS 16384
+static struct { VkDescriptorSet set; int used; } hl_sets[HL_SETS];
+static unsigned sets_in_use;
+static int *hl_set_used(VkDescriptorSet set)
+{
+   unsigned i = (unsigned)(((uint64_t)(uintptr_t)set >> 4) * 2654435761u) % HL_SETS, n;
+   for (n = 0; n < HL_SETS; n++, i = (i + 1) % HL_SETS)
+      if (hl_sets[i].set == set || !hl_sets[i].set)
+         break;
+   if (n == HL_SETS)
+      return NULL;
+   if (!hl_sets[i].set)
+      hl_sets[i].used = -100;
+   hl_sets[i].set = set;
+   return &hl_sets[i].used;
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_CmdBindDescriptorSets(VkCommandBuffer cb,
+      VkPipelineBindPoint at, VkPipelineLayout layout, uint32_t first, uint32_t n,
+      const VkDescriptorSet *sets, uint32_t nd, const uint32_t *dyn)
+{
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      int *used = hl_set_used(sets[i]);
+      if (used)
+         *used = frame_no_for_fence;
+   }
+   vkCmdBindDescriptorSets(cb, at, layout, first, n, sets, nd, dyn);
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_UpdateDescriptorSets(VkDevice d, uint32_t n,
+      const VkWriteDescriptorSet *w, uint32_t nc, const VkCopyDescriptorSet *c)
+{
+   uint32_t i;
+   for (i = 0; i < n; i++)
+   {
+      const int *used = hl_set_used(w[i].dstSet);
+      if (in_run && used && frame_no_for_fence - *used < 2)
+         sets_in_use++;
+   }
+   vkUpdateDescriptorSets(d, n, w, nc, c);
+}
+
+/* (the same handle again is another set) */
+static VKAPI_ATTR VkResult VKAPI_CALL hl_AllocateDescriptorSets(VkDevice d,
+      const VkDescriptorSetAllocateInfo *ai, VkDescriptorSet *sets)
+{
+   VkResult r = vkAllocateDescriptorSets(d, ai, sets);
+   uint32_t i;
+   for (i = 0; r == VK_SUCCESS && i < ai->descriptorSetCount; i++)
+   {
+      int *used = hl_set_used(sets[i]);
+      if (used)
+         *used = -100;
+   }
+   return r;
+}
+
 static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hl_GetDeviceProcAddr(VkDevice d,
       const char *name)
 {
@@ -418,6 +480,12 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hl_GetDeviceProcAddr(VkDevice d,
       return (PFN_vkVoidFunction)hl_DeviceWaitIdle;
    if (!strcmp(name, "vkGetFenceStatus"))
       return (PFN_vkVoidFunction)hl_GetFenceStatus;
+   if (!strcmp(name, "vkCmdBindDescriptorSets"))
+      return (PFN_vkVoidFunction)hl_CmdBindDescriptorSets;
+   if (!strcmp(name, "vkUpdateDescriptorSets"))
+      return (PFN_vkVoidFunction)hl_UpdateDescriptorSets;
+   if (!strcmp(name, "vkAllocateDescriptorSets"))
+      return (PFN_vkVoidFunction)hl_AllocateDescriptorSets;
    return vkGetDeviceProcAddr(d, name);
 }
 
@@ -1656,6 +1724,12 @@ int main(int argc, char **argv)
          fprintf(stderr, "the core waited for the GPU %u times during play\n",
                waits_in_run);
          return 9;
+      }
+      if (sets_in_use)
+      {
+         fprintf(stderr, "a descriptor set was written to %u times while a frame could read it\n",
+               sets_in_use);
+         return 11;
       }
       if (getenv("HL_BUSY_FENCE") && !busy_answers)
       {
