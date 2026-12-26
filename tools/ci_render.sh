@@ -1775,12 +1775,15 @@ turns() {           # <how> <arguments...>
         bad=""
         turn_run alone "${game}" "$@" || { bad=" alone"; cp "${OUT}/log" "${OUT}/turns/log"; }
         for turns in "quake:60" "halflife:60" "halflife-disc:60" "hexen2:60" \
-                     "hipnotic:60 rogue:60" "none:0 quake:0 hexen2:1 halflife:2 quake:3"; do
-            before=""
+                     "hipnotic:60 rogue:60" "none:0 quake:0 hexen2:1 halflife:2 quake:3" \
+                     "other quake:30 hexen2:30"; do
+            before=""; opt=tyrquake_resolution=640x480
+            # (those on another renderer)
+            case "${turns}" in "other "*) turns="${turns#* }"; opt="tyrquake_renderer=${OTHER}" ;; esac
             for t in ${turns}; do
                 before="${before} --before ${t#*:}:$(turn_file "${t%:*}")"
             done
-            turn_run behind "${game}" "$@" ${before} --before-opt tyrquake_resolution=640x480 \
+            turn_run behind "${game}" "$@" ${before} --before-opt "${opt}" \
                 && cmp "${OUT}/turns/alone.hash" "${OUT}/turns/behind.hash" >> "${OUT}/log" 2>&1 \
                 && { [ -z "${sound}" ] \
                     || cmp "${OUT}/turns/alone.wav" "${OUT}/turns/behind.wav" >> "${OUT}/log" 2>&1; } \
@@ -1796,7 +1799,9 @@ turns() {           # <how> <arguments...>
     done
 }
 TURN_GAMES="quake halflife hexen2 hipnotic rogue"
-turns "software" --opt tyrquake_renderer=software --expect software
+OTHER=vulkan
+turns "software" --vulkan --opt tyrquake_renderer=software --expect software
+OTHER=software
 # Quake itself in a directory below one whose name has a mission pack's in it
 mkdir -p "${OUT}/turns/roguelikes"
 cp -r "${OUT}/turns/packs/id1" "${OUT}/turns/roguelikes/id1"
