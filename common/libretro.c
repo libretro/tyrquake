@@ -1450,6 +1450,7 @@ bool retro_load_game(const struct retro_game_info *info)
    static char cfg_file[PATH_MAX_LENGTH];
    char map_name[64];
    char *path_lower = NULL;
+   char dir_lower[MAX_OSPATH];
    int h2_dir = 0;	/* Hexen II's directory, or its mission pack's */
    quakeparms_t parms;
    bool use_external_savedir = false;
@@ -1581,11 +1582,17 @@ bool retro_load_game(const struct retro_game_info *info)
    }
 #endif
 
+   /* Which of Quake's it is, is in the name of the directory alone: one
+    * further up may well have these words in its own ("roguelikes") */
+   strlcpy(dir_lower, path_basename(g_rom_dir), sizeof(dir_lower));
+   for (i = 0; dir_lower[i]; i++)
+      dir_lower[i] = tolower((unsigned char)dir_lower[i]);
+
    if ( h2_dir ||
-        strstr(path_lower, "id1") ||
-        strstr(path_lower, "quoth") ||
-        strstr(path_lower, "hipnotic") ||
-        strstr(path_lower, "rogue") )
+        strstr(dir_lower, "id1") ||
+        strstr(dir_lower, "quoth") ||
+        strstr(dir_lower, "hipnotic") ||
+        strstr(dir_lower, "rogue") )
    {
       static char tmp_dir[PATH_MAX_LENGTH];
       tmp_dir[0] = '\0';
@@ -1642,22 +1649,22 @@ bool retro_load_game(const struct retro_game_info *info)
       parms.argc++;
       argv[1] = h2_dir == 2 ? "-portals" : "-hexen2";
    }
-   else if (strstr(path_lower, "rogue"))
+   else if (strstr(dir_lower, "rogue"))
    {
       parms.argc++;
       argv[1] = "-rogue";
    }
-   else if (strstr(path_lower, "hipnotic"))
+   else if (strstr(dir_lower, "hipnotic"))
    {
       parms.argc++;
       argv[1] = "-hipnotic";
    }
-   else if (strstr(path_lower, "quoth"))
+   else if (strstr(dir_lower, "quoth"))
    {
       parms.argc++;
       argv[1] = "-quoth";
    }
-   else if (!strstr(path_lower, "id1"))
+   else if (!strstr(dir_lower, "id1"))
    {
       /* (asked for again when the start scripts run) */
       static char game_name[MAX_OSPATH];
@@ -1700,6 +1707,11 @@ bool retro_load_game(const struct retro_game_info *info)
    /* Before the network starts: a port attached here is on its bus from
     * the first frame */
    Link_Setup(environ_cb, (unsigned)framerate);
+
+   /* No frame is shown until retro_run: the console draws one as it starts,
+    * when the frontend may have no video yet, over memory that is not
+    * cleared */
+   did_flip = true;
 
    if (!Host_Init(&parms))
    {
