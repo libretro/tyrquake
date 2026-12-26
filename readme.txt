@@ -226,6 +226,8 @@ Multiplayer
   Multiplayer menu, with cooperative and deathmatch game options
   (frag limits, time limits, skill, episode selection, including the
   mission-pack episode lists).
+- The same over RetroArch's link cable: New Game or Join a Game, then Link
+  Cable. Who joins may do so first, and waits until a game begins.
 - Local (loopback) games on all platforms.
 
 

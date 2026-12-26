@@ -30,6 +30,7 @@ int Datagram_Init(void);
 void Datagram_Listen(qboolean state);
 void Datagram_SearchForHosts(qboolean xmit);
 qsocket_t *Datagram_Connect(const char *host);
+qboolean Datagram_Connecting(void);	/* asked for, and not answered yet */
 qsocket_t *Datagram_CheckNewConnections(void);
 int Datagram_GetMessage(qsocket_t *sock);
 int Datagram_SendMessage(qsocket_t *sock, sizebuf_t *data);

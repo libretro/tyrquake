@@ -1731,6 +1731,16 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
         --replug 380 --frames 640
     printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
         > "${OUT}/link/join/id1/autoexec.cfg"
+    # Joined from the menu, with the pad alone, long before there is a game:
+    # it is waited for.
+    W100=$(i=0; while [ $i -lt 10 ]; do printf 'w10;'; i=$((i+1)); done)
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\n${W100}\n${W100}\n${W100}\n${W100}\n${W100}\n${W100}\n${W100}\n${W100}\n${W100}\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    printf 'name join\nmenu_multiplayer\n' > "${OUT}/link/join/id1/autoexec.cfg"
+    link_case "link cable, waited for in the menu" --frames 1200 \
+        --pad 1:30:8 --pad 1:80:8
+    printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
+        > "${OUT}/link/join/id1/autoexec.cfg"
     # Three consoles on the cable, two of them joining the first; and the
     # first one's end of the cable pulled, which ends the game for all.
     mkdir -p "${OUT}/link/third/id1"

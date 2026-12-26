@@ -136,6 +136,7 @@ enum m_state_enum {
 int m_state;
 
 #include "libretro.h"
+#include "net_dgrm.h"
 #include "net_link.h"
 extern retro_environment_t environ_cb;
 
@@ -2683,13 +2684,24 @@ M_Net_Draw(void)
     M_DrawCharacter(basex - 8, net_cursor_table[net_cursor],
 		    12 + ((int)(realtime * 4) & 1));
 
-    if (*m_return_reason)
+    if (Datagram_Connecting()) {
+	M_PrintWhite(basex, 124, "Waiting for a game to begin");
+	M_Print(basex, 136, "Back stops waiting");
+    } else if (*m_return_reason)
 	M_PrintWhite(basex, 148, m_return_reason);
 }
 
 static void
 M_Net_Key(int key)
 {
+    if (Datagram_Connecting()) {
+	if (key == K_JOY_B || key == K_ESCAPE) {
+	    S_LocalSound("misc/menu2.wav");
+	    m_return_onerror = false;
+	    Cbuf_AddText("disconnect\n");
+	}
+	return;
+    }
     switch (key) {
     case K_JOY_B:
     case K_ESCAPE:
@@ -2726,8 +2738,7 @@ M_Net_Key(int key)
 	}
 	m_return_state = m_state;
 	m_return_onerror = true;
-	key_dest = key_game;
-	m_state = m_none;
+	m_return_reason[0] = 0;
 	Cbuf_AddText("connect \"link\"\n");
 	break;
     }

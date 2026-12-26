@@ -36,6 +36,7 @@ extern int m_state;
 #include "menu.h"
 #include "net.h"
 #include "net_dgrm.h"
+#include "net_link.h"
 #include "quakedef.h"
 #include "hl_server.h"
 #include "server.h"
@@ -388,12 +389,17 @@ Datagram_ConnectPoll(qsocket_t *sock)
 	Con_Printf("Connection accepted\n");
 	sock->lastMessageTime = net_time;
 	m_return_onerror = false;
+	if (key_dest == key_menu && m_state == m_return_state) {
+	    key_dest = key_game;	/* (it was waited for there) */
+	    m_state = 0;
+	}
 	dg_connect.sock = NULL;
 	SZ_Clear(&net_message);
 	return 1;
     }
     SZ_Clear(&net_message);
-    if (net_time >= dg_connect.deadline) {
+    /* (over the cable a game is waited for as long as he likes) */
+    if (dg_connect.any ? Link_Peers() < 0 : net_time >= dg_connect.deadline) {
 	Datagram_ConnectFailed("No Response");
 	return -1;
     }
@@ -1392,6 +1398,12 @@ _Datagram_Connect(const char *host, net_landriver_t *driver)
     dg_connect.deadline = net_time + CONNECT_TIMEOUT;
     Datagram_ConnectRequest(sock);
     return sock;
+}
+
+qboolean
+Datagram_Connecting(void)
+{
+    return dg_connect.sock != NULL;
 }
 
 qsocket_t *
