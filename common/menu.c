@@ -3121,7 +3121,7 @@ static const char *const hllevels[][2] = {
     { "op4_rubble", "Rubble" }, { "op4_xendance", "Xendance" }
 };
 #define HL_LEVELS ((int)(sizeof(hllevels) / sizeof(hllevels[0])))
-#define HL_OPTIONS 5
+#define HL_OPTIONS 6
 static int hl_level = -1;
 
 /* The next that is there.  -1: none is. */
@@ -3143,7 +3143,7 @@ static void M_NetStart_Change(int dir);
 static void
 M_HalfLifeOptions_Draw(void)
 {
-    static const int rows[HL_OPTIONS] = { 40, 64, 80, 96, 120 };
+    static const int rows[HL_OPTIONS] = { 40, 64, 80, 96, 112, 136 };
 
     M_Title("gfx/p_multi.lmp");
     if (hl_level < 0)
@@ -3155,8 +3155,10 @@ M_HalfLifeOptions_Draw(void)
     M_Print(160, rows[2], fraglimit.value ? va("%i frags", (int)fraglimit.value) : "none");
     M_Print(0, rows[3], "       Time limit");
     M_Print(160, rows[3], timelimit.value ? va("%i minutes", (int)timelimit.value) : "none");
-    M_Print(0, rows[4], "            Level");
-    M_Print(160, rows[4], hl_level < 0 ? "none is here" : hllevels[hl_level][1]);
+    M_Print(0, rows[4], "        Team play");
+    M_Print(160, rows[4], teamplay.value ? "on" : "off");
+    M_Print(0, rows[5], "            Level");
+    M_Print(160, rows[5], hl_level < 0 ? "none is here" : hllevels[hl_level][1]);
     if (gameoptions_cursor >= HL_OPTIONS)
 	gameoptions_cursor = 0;
     M_DrawCharacter(144, rows[gameoptions_cursor], 12 + ((int)(realtime * 4) & 1));
@@ -3165,10 +3167,14 @@ M_HalfLifeOptions_Draw(void)
 static void
 M_HalfLifeOptions_Change(int dir)
 {
-    static const int same[HL_OPTIONS] = { 0, 1, 5, 6, -1 };
+    static const int same[HL_OPTIONS] = { 0, 1, 5, 6, -1, -1 };
 
     if (gameoptions_cursor == HL_OPTIONS - 1) {
 	hl_level = M_HalfLifeLevel(hl_level, dir);
+	return;
+    }
+    if (gameoptions_cursor == HL_OPTIONS - 2) {
+	Cvar_SetValue("teamplay", !teamplay.value);
 	return;
     }
     if (gameoptions_cursor) {

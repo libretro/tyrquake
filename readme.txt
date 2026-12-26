@@ -69,7 +69,8 @@ begins a game under Multiplayer, the others join it there, over the network
 or RetroArch's link cable. All need this core, the same game and the same
 level; Half-Life's own servers and programs speak another language.
 "mapcycle.txt" says which level follows, T is for talking, Tab shows the
-score. There are no saved games or save states in it.
+score. In team play the teams are who looks alike (Setup, "You look like"):
+soldiers and scientists, or what "mp_teamlist" names. There are no saved games or save states in it.
 
 Known limits: Opposing Force's disc has a library that looks for the original
 disc in a drive and ends the game without it.

@@ -2632,7 +2632,7 @@ static cvar_t hl_cheats = { "sv_cheats", "0" };
 static void
 HL_GameLimits(qboolean begins)
 {
-    static float frags, minutes, cheats;	/* as they were last given on */
+    static float frags, minutes, cheats, teams;	/* as they were last given on */
 
     if (hl_net.maxplayers == 1)
 	return;
@@ -2640,6 +2640,8 @@ HL_GameLimits(qboolean begins)
 	HL_CvarSetFloat("mp_fraglimit", frags = fraglimit.value);
     if (begins || minutes != timelimit.value)
 	HL_CvarSetFloat("mp_timelimit", minutes = timelimit.value);
+    if (begins || teams != teamplay.value)
+	HL_CvarSetFloat("mp_teamplay", (teams = teamplay.value) != 0);
     if (begins || cheats != hl_cheats.value)
 	HL_CvarSetFloat("sv_cheats", cheats = hl_cheats.value);
 }

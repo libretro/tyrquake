@@ -1804,6 +1804,14 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
                     END { exit bad || n != 2 }'
             hl_ok $? "shots go where the shooter saw the other, ${line}"
         done
+        # What the menu sets for a game is what the library reads.
+        lan 0 "teamplay 1\nfraglimit 7\nsv_cheats 1\nmaxplayers 2\nmap hltest2\nmp_teamplay\nmp_fraglimit\nsv_cheats\n"
+        lan 1 ""
+        lan_run "${CORE_NOSOCK}" 2 --frames 60 \
+            && grep -a -q '^0: "mp_teamplay" is "1"' "${OUT}/log" \
+            && grep -a -q '^0: "mp_fraglimit" is "7"' "${OUT}/log" \
+            && grep -a -q '^0: "sv_cheats" is "1"' "${OUT}/log"
+        hl_ok $? "team play and the limits reach the library"
         # The search for games finds one on the cable.
         lan 0 "hostname lantest\nmaxplayers 2\nlisten 1\nmap hltest2\n"
         lan 1 "w50\nslist\n"

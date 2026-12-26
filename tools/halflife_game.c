@@ -91,7 +91,15 @@ static own_t *Make(hl_edict_t *e, unsigned kind)
 
 static void Init(void)
 {
+    static hl_cvar_t limits[3];
+    static const char *const names[3] = { "mp_teamplay", "mp_fraglimit", "mp_timelimit" };
     unsigned a[2], b[2], c[2];
+    int i;
+    for (i = 0; i < 3; i++) {
+	limits[i].name = (hl_ref_t)names[i];
+	limits[i].string = (hl_ref_t)"0";
+	eng.cvar_register(&limits[i]);
+    }
     KernelOld(a);
     KernelNew(b);
     KernelSmall(c);
