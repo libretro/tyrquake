@@ -133,6 +133,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   `sh tools/d3d9/build.sh` builds the Windows core and a frontend for it,
   which `ci_render.sh` runs under Wine (`CORE_D3D9`) once for each model,
   the second on a device that holds the core to all of that.
+- **Direct3D 11 and 12 run here too**, under Wine and, for 12, vkd3d-proton
+  (`sh tools/d3d11/build.sh`, `CORE_D3D11`, `CORE_D3D12`). Those let pass
+  what Windows does not, so the frontends there check it: every shader's
+  checksum, calls on the context without having it, a target that the draw
+  reads, barriers from the state a resource is really in.
 - **An effect on the finished view is a draw with `HW_DRAW_GRAB`.** The
   device copies the picture into a texture and the shared file draws it
   back, as `hw_dispatch_warp` does under water; no device knows why. Not
