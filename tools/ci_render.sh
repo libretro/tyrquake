@@ -1183,6 +1183,13 @@ print("%d frames, %d differ: %s" % (len(seen), len(bad), bad[:8]))
 sys.exit(1 if bad or len(seen) < 30 else 0)
 EOF
 }
+same_sound() {
+    python3 -c "
+import sys
+a, b = (open(p, 'rb').read()[44:] for p in sys.argv[1:])
+sys.exit(0 if len(b) > 100000 and a[:len(b)] == b else 'the sound differs')
+" "$1" "$2"
+}
 state_run() {
     out="$1"; shift
     rm -rf "${OUT}/save"
@@ -1211,12 +1218,20 @@ for what in fight levels vulkan opengl; do
     { state_run plain --frames $((frames + ahead)) ${more} \
       && state_run ahead --frames ${frames} --run-ahead ${ahead} --state-check 7 ${more} \
       && same_hashes "${OUT}/plain.hash" "${OUT}/ahead.hash" \
-      && python3 -c "
-import sys
-a, b = (open(p, 'rb').read()[44:] for p in sys.argv[1:])
-sys.exit(0 if len(b) > 100000 and a[:len(b)] == b else 'the sound differs')
-" "${OUT}/plain.wav" "${OUT}/ahead.wav"; } > "${OUT}/log" 2>&1
+      && same_sound "${OUT}/plain.wav" "${OUT}/ahead.wav"; } > "${OUT}/log" 2>&1
     state_ok $? "run-ahead, ${what}"
+done
+# A frame that a busy GPU has skipped is missed by nobody: those after it,
+# and the sound, are what they would have been.
+CFG='playdemo demo2\n'
+for what in rasteriser compute; do
+    more="${VK}"
+    [ ${what} = compute ] && more="--vulkan --opt tyrquake_compute_rendering=enabled"
+    { state_run plain --frames 400 ${more} \
+      && (export HL_BUSY_FENCE=7; state_run behind --frames 400 ${more} --expect "vulkan ${what}") \
+      && same_hashes "${OUT}/plain.hash" "${OUT}/behind.hash" 3 \
+      && same_sound "${OUT}/plain.wav" "${OUT}/behind.wav"; } > "${OUT}/log" 2>&1
+    state_ok $? "vulkan ${what}, frames skipped"
 done
 # (CORE_NOSOCK is built with room for so little that the level's state has
 # to be packed)
@@ -1283,6 +1298,12 @@ HLSCENE="map hltest1\n+left\n${W100}${W100}test_show\ntest_mark\n"
   && same_hashes "${OUT}/plain.hash" "${OUT}/ahead.hash"; } > "${OUT}/log2" 2>&1
 status=$?; mv "${OUT}/log2" "${OUT}/log"
 state_ok ${status} "half-life, run-ahead"
+# (what stands on the screen there is drawn by the CPU, into memory that the
+# GPU copies from: not while it does)
+hl_run "${CORE}" open.iso st "map hltest1\n+left\n${W50}test_show\n+attack\n${W50}impulse 101\n${W50}say hello\n" \
+    --frames 262 --run-ahead 2 --vulkan --opt tyrquake_renderer=vulkan \
+    --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+state_ok $? "half-life, run-ahead, vulkan compute"
 for into in 'disconnect' 'map hltest1'; do
     { hl_run "${CORE}" open.iso st "${into}\n" --frames 90 --hashes "${OUT}/other.hash" \
           --load-state "50:${OUT}/state_hl" \

@@ -53,6 +53,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   only when the fence of the last frame that may read it has passed; what is
   a slot's own is written when its turn comes. Drivers here are done at once,
   so the test frontends count the GPU as a frame or two behind.
+- **A skipped frame is an unseen one** (`scr_unseen`): what drawing moves
+  on, the view on a stair or the console, is moved on, into the core's own
+  buffers. The frames after it are those of a run that skipped none.
 - **No clock on the wall.** The core asks no clock for the time, not
   the system's and not the frontend's: no `time()`, `clock()`,
   `gettimeofday`, performance counters or `get_time_usec`. The only

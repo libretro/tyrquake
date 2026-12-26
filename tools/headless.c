@@ -42,7 +42,9 @@
  * vkDeviceWaitIdle) made inside retro_run and fails the run on one.
  * HL_BUSY_FENCE=N has vkGetFenceStatus answer "not ready" for three
  * frames in every N, as a GPU that has fallen behind would: the core is
- * to skip those frames and carry on.
+ * to skip those frames and carry on.  The run fails as well when a
+ * descriptor set is written to that a frame in flight reads, or memory
+ * that it copies from.
  *
  * HL_AUDIO_LUMPY=1 has the frontend take no audio two frames in every
  * fifty: with --expect-audio the run fails unless the core still gets
@@ -395,6 +397,184 @@ static VKAPI_ATTR VkResult VKAPI_CALL hl_DeviceWaitIdle(VkDevice d)
    return vkDeviceWaitIdle(d);
 }
 
+/* Memory the GPU copies from may not change from the submit until the
+ * fence of it has passed.  What is copied is hashed at the submit, and
+ * again when the core is told that the fence has. */
+#define HL_MAPS   4096
+#define HL_CMDS   64
+#define HL_COPIES 8192
+static struct { VkDeviceMemory mem; const uint8_t *ptr; } hl_maps[HL_MAPS];
+static struct { VkBuffer buf; VkDeviceMemory mem; VkDeviceSize off; } hl_bufs[HL_MAPS];
+typedef struct { VkBuffer buf; const uint8_t *from; size_t size; uint64_t hash; } hl_copy_t;
+static struct hl_cmd { VkCommandBuffer cb; VkFence fence; unsigned n; hl_copy_t c[HL_COPIES]; }
+   *hl_cmds[HL_CMDS];
+static unsigned copies_changed, copies_seen;
+
+static struct hl_cmd *hl_cmd_of(VkCommandBuffer cb)
+{
+   unsigned i;
+   for (i = 0; i < HL_CMDS && hl_cmds[i]; i++)
+      if (hl_cmds[i]->cb == cb)
+         return hl_cmds[i];
+   if (i == HL_CMDS || !(hl_cmds[i] = (struct hl_cmd *)calloc(1, sizeof(*hl_cmds[i]))))
+      return NULL;
+   hl_cmds[i]->cb = cb;
+   return hl_cmds[i];
+}
+
+static uint64_t hl_hash(const uint8_t *p, size_t n)
+{
+   uint64_t h = 14695981039346656037ull, v;
+   for (; n >= 8; n -= 8, p += 8)
+   {
+      memcpy(&v, p, 8);
+      h = (h ^ v) * 1099511628211ull;
+      h ^= h >> 29;
+   }
+   while (n--)
+      h = (h ^ *p++) * 1099511628211ull;
+   return h;
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_MapMemory(VkDevice d, VkDeviceMemory m,
+      VkDeviceSize off, VkDeviceSize size, VkMemoryMapFlags fl, void **p)
+{
+   VkResult r = vkMapMemory(d, m, off, size, fl, p);
+   unsigned i;
+   for (i = 0; r == VK_SUCCESS && i < HL_MAPS; i++)
+      if (!hl_maps[i].mem || hl_maps[i].mem == m)
+      {
+         hl_maps[i].mem = m;
+         hl_maps[i].ptr = (const uint8_t *)*p - off;
+         break;
+      }
+   return r;
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_FreeMemory(VkDevice d, VkDeviceMemory m,
+      const VkAllocationCallbacks *a)
+{
+   unsigned i;
+   for (i = 0; m && i < HL_MAPS; i++)
+      if (hl_maps[i].mem == m)
+         hl_maps[i].mem = VK_NULL_HANDLE;
+   vkFreeMemory(d, m, a);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_BindBufferMemory(VkDevice d, VkBuffer b,
+      VkDeviceMemory m, VkDeviceSize off)
+{
+   unsigned i;
+   for (i = 0; i < HL_MAPS; i++)
+      if (!hl_bufs[i].buf || hl_bufs[i].buf == b)
+      {
+         hl_bufs[i].buf = b;
+         hl_bufs[i].mem = m;
+         hl_bufs[i].off = off;
+         break;
+      }
+   return vkBindBufferMemory(d, b, m, off);
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_DestroyBuffer(VkDevice d, VkBuffer b,
+      const VkAllocationCallbacks *a)
+{
+   unsigned i, k, n;
+   for (i = 0; b && i < HL_MAPS; i++)
+      if (hl_bufs[i].buf == b)
+         hl_bufs[i].buf = VK_NULL_HANDLE;
+   for (k = 0; b && k < HL_CMDS && hl_cmds[k]; k++)
+      for (n = 0; n < hl_cmds[k]->n; n++)
+         if (hl_cmds[k]->c[n].buf == b)
+            hl_cmds[k]->c[n].size = 0;
+   vkDestroyBuffer(d, b, a);
+}
+
+static void hl_copied(VkCommandBuffer cb, VkBuffer b, VkDeviceSize off, size_t size)
+{
+   struct hl_cmd *c = hl_cmd_of(cb);
+   unsigned i, k;
+   if (!c || c->n == HL_COPIES)
+      return;
+   for (i = 0; i < HL_MAPS && hl_bufs[i].buf != b; i++) { }
+   for (k = 0; i < HL_MAPS && k < HL_MAPS && hl_maps[k].mem != hl_bufs[i].mem; k++) { }
+   if (i == HL_MAPS || k == HL_MAPS)
+      return;
+   c->c[c->n].buf    = b;
+   c->c[c->n].from   = hl_maps[k].ptr + hl_bufs[i].off + off;
+   c->c[c->n++].size = size;
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_CmdCopyBufferToImage(VkCommandBuffer cb, VkBuffer b,
+      VkImage im, VkImageLayout l, uint32_t n, const VkBufferImageCopy *r)
+{
+   uint32_t i;
+   /* (a byte a pixel at the least: what the format is, is not known here) */
+   for (i = 0; i < n; i++)
+      hl_copied(cb, b, r[i].bufferOffset, (size_t)r[i].imageExtent.height
+            * (r[i].bufferRowLength ? r[i].bufferRowLength : r[i].imageExtent.width));
+   vkCmdCopyBufferToImage(cb, b, im, l, n, r);
+}
+
+static VKAPI_ATTR void VKAPI_CALL hl_CmdCopyBuffer(VkCommandBuffer cb, VkBuffer b,
+      VkBuffer to, uint32_t n, const VkBufferCopy *r)
+{
+   uint32_t i;
+   for (i = 0; i < n; i++)
+      hl_copied(cb, b, r[i].srcOffset, (size_t)r[i].size);
+   vkCmdCopyBuffer(cb, b, to, n, r);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_BeginCommandBuffer(VkCommandBuffer cb,
+      const VkCommandBufferBeginInfo *bi)
+{
+   struct hl_cmd *c = hl_cmd_of(cb);
+   if (c)
+   {
+      c->n     = 0;
+      c->fence = VK_NULL_HANDLE;
+   }
+   return vkBeginCommandBuffer(cb, bi);
+}
+
+static VKAPI_ATTR VkResult VKAPI_CALL hl_QueueSubmit(VkQueue q, uint32_t n,
+      const VkSubmitInfo *si, VkFence f)
+{
+   uint32_t i, k;
+   unsigned m;
+   for (i = 0; f && i < n; i++)
+      for (k = 0; k < si[i].commandBufferCount; k++)
+      {
+         struct hl_cmd *c = hl_cmd_of(si[i].pCommandBuffers[k]);
+         if (!c)
+            continue;
+         c->fence = f;
+         for (m = 0; m < c->n; m++)
+            c->c[m].hash = hl_hash(c->c[m].from, c->c[m].size);
+      }
+   return vkQueueSubmit(q, n, si, f);
+}
+
+static void hl_copies_check(VkFence f)
+{
+   unsigned i, m;
+   for (i = 0; i < HL_CMDS && hl_cmds[i]; i++)
+   {
+      if (!f || hl_cmds[i]->fence != f)
+         continue;
+      hl_cmds[i]->fence = VK_NULL_HANDLE;
+      for (m = 0; m < hl_cmds[i]->n; m++)
+      {
+         const hl_copy_t *c = &hl_cmds[i]->c[m];
+         if (!c->size)
+            continue;
+         copies_seen++;
+         if (hl_hash(c->from, c->size) != c->hash)
+            copies_changed++;
+      }
+   }
+}
+
 static VKAPI_ATTR VkResult VKAPI_CALL hl_GetFenceStatus(VkDevice d, VkFence f)
 {
    const char *e = getenv("HL_BUSY_FENCE");
@@ -404,7 +584,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL hl_GetFenceStatus(VkDevice d, VkFence f)
       busy_answers++;
       return VK_NOT_READY;
    }
-   return vkGetFenceStatus(d, f);
+   {
+      VkResult r = vkGetFenceStatus(d, f);
+      if (r == VK_SUCCESS)
+         hl_copies_check(f);
+      return r;
+   }
 }
 
 /* A descriptor set may not be written to while a frame in flight reads it.
@@ -480,6 +665,22 @@ static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL hl_GetDeviceProcAddr(VkDevice d,
       return (PFN_vkVoidFunction)hl_DeviceWaitIdle;
    if (!strcmp(name, "vkGetFenceStatus"))
       return (PFN_vkVoidFunction)hl_GetFenceStatus;
+   if (!strcmp(name, "vkMapMemory"))
+      return (PFN_vkVoidFunction)hl_MapMemory;
+   if (!strcmp(name, "vkFreeMemory"))
+      return (PFN_vkVoidFunction)hl_FreeMemory;
+   if (!strcmp(name, "vkBindBufferMemory"))
+      return (PFN_vkVoidFunction)hl_BindBufferMemory;
+   if (!strcmp(name, "vkDestroyBuffer"))
+      return (PFN_vkVoidFunction)hl_DestroyBuffer;
+   if (!strcmp(name, "vkCmdCopyBufferToImage"))
+      return (PFN_vkVoidFunction)hl_CmdCopyBufferToImage;
+   if (!strcmp(name, "vkCmdCopyBuffer"))
+      return (PFN_vkVoidFunction)hl_CmdCopyBuffer;
+   if (!strcmp(name, "vkBeginCommandBuffer"))
+      return (PFN_vkVoidFunction)hl_BeginCommandBuffer;
+   if (!strcmp(name, "vkQueueSubmit"))
+      return (PFN_vkVoidFunction)hl_QueueSubmit;
    if (!strcmp(name, "vkCmdBindDescriptorSets"))
       return (PFN_vkVoidFunction)hl_CmdBindDescriptorSets;
    if (!strcmp(name, "vkUpdateDescriptorSets"))
@@ -1730,6 +1931,12 @@ int main(int argc, char **argv)
          fprintf(stderr, "a descriptor set was written to %u times while a frame could read it\n",
                sets_in_use);
          return 11;
+      }
+      if (copies_changed)
+      {
+         fprintf(stderr, "%u of %u copies were from memory written to before the GPU was done\n",
+               copies_changed, copies_seen);
+         return 12;
       }
       if (getenv("HL_BUSY_FENCE") && !busy_answers)
       {

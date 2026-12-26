@@ -6323,6 +6323,16 @@ backend_vk_create_liquids(void)
     return true;
 }
 
+/* The SW renderer draws into its own buffers, and into no slot's staging */
+static void
+backend_vk_own_buffers(void)
+{
+    if (vid_buffer)
+        vid.buffer = vid.conbuffer = vid_buffer;
+    if (zbuffer)
+        D_SetZBuffer(zbuffer);
+}
+
 /*
  * Tear down everything backend_vk_create_resources built.  Safe
  * to call when resources are partially or fully constructed --
@@ -6346,13 +6356,8 @@ backend_vk_destroy_resources(void)
 
     backend_vk_destroy_zwiden();
 
-    /* The SW renderer goes back to its own buffers before the
-     * staging it drew into goes */
-    scr_skipupdate = false;
-    if (vid_buffer)
-        vid.buffer = vid.conbuffer = vid_buffer;
-    if (zbuffer)
-        D_SetZBuffer(zbuffer);
+    /* Before the staging goes that the SW renderer drew into */
+    backend_vk_own_buffers();
 
     /* Phase 5b-06 alias pipeline / resources teardown.
      * Reverse-create order.  Alias was created after
@@ -9137,21 +9142,16 @@ backend_vk_begin_frame(void)
      * the game carries on.  Nothing here waits for the GPU.  The fences
      * are created signaled and reset only right before the submit that
      * signals them, so a slot never submitted into reads as free. */
-    scr_skipupdate = false;
     if (vk_resources_ready) {
         unsigned next = (vk_active_slot + 1) % VK_FRAME_RING_DEPTH;
 
         vk_upload_open = false;
         if (vk_fn.GetFenceStatus(vk_device, vk_frame_ctx[next].done_fence)
                 != VK_SUCCESS) {
-            /* The SW renderer is kept off the staging the GPU may still
-             * be reading */
-            vk_in_frame    = false;
-            scr_skipupdate = true;
-            if (vid_buffer)
-                vid.buffer = vid.conbuffer = vid_buffer;
-            if (zbuffer)
-                D_SetZBuffer(zbuffer);
+            /* What a frame moves on is moved on all the same: the view,
+             * the console, where sound is heard from */
+            vk_in_frame = false;
+            scr_unseen  = true;
             return;
         }
         vk_active_slot           = next;
@@ -10574,7 +10574,7 @@ backend_vk_record_frame(void)
 #endif
 
 static void
-backend_vk_end_frame(void)
+backend_vk_submit_frame(void)
 {
 #ifdef RHI_HAVE_VULKAN
     VkSubmitInfo    si;
@@ -10734,6 +10734,17 @@ backend_vk_end_frame(void)
     if (video_cb)
         video_cb(RETRO_HW_FRAME_BUFFER_VALID, width, height, 0);
     did_flip = true;
+#endif
+}
+
+/* The staging is the GPU's from here on: a frame that is not seen begins
+ * none, and what it draws goes into the core's own buffers. */
+static void
+backend_vk_end_frame(void)
+{
+    backend_vk_submit_frame();
+#ifdef RHI_HAVE_VULKAN
+    backend_vk_own_buffers();
 #endif
 }
 

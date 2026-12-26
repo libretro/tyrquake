@@ -117,7 +117,6 @@ static cvar_t scr_conspeed = { "scr_conspeed", "300" };
  * Manual override values are clamped to 1..MAX_UI_SCALE. */
 cvar_t scr_uiscale = { "scr_uiscale", "0", true };
 static vrect_t *pconupdate;
-qboolean scr_skipupdate;
 qboolean scr_unseen;
 
 static const qpic_t *scr_ram;
@@ -726,8 +725,6 @@ SCR_UpdateScreen(void)
    static float old_viewsize, old_fov;
    vrect_t vrect;
 
-   if (scr_skipupdate)
-      return;
    if (scr_block_drawing)
       return;
 
