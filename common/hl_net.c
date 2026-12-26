@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdlib.h>
 #include <string.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "hl_local.h"
@@ -1827,4 +1828,14 @@ HL_NetShutdown(void)
     net_bases = NULL;
     net_seen = NULL;
     HL_NetForget();
+}
+
+/* (forget.h) */
+void HL_NetGameForget(void)
+{
+   FORGET(net_strings);
+   FORGET(net_levelsum);
+   FORGET(net_level);
+   FORGET(net_mine);
+   FORGET(net_silent);
 }

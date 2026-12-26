@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <stdint.h>
 
+#include "forget.h"
 #include "cmd.h"
 #include "console.h"
 #include "quakedef.h"
@@ -1643,4 +1644,34 @@ R_RenderViewHW(void (*draw_world)(void))
     R_DrawParticles();
 
     V_SetContentsColor(r_viewleaf->contents);
+}
+
+/* (forget.h) */
+void R_Forget(void)
+{
+   FORGET(colormap);
+   FORGET(r_viewchanged);
+   FORGET(r_dowarp);
+   FORGET(r_dowarpold);
+   FORGET(r_maxedgesseen);
+   FORGET(r_maxsurfsseen);
+   FORGET(r_worldentity);
+   FORGET(r_refdef);
+   FORGET(r_visframecount);
+   FORGET(r_oldviewleaf);
+   FORGET(r_viewleaf);
+   FORGET(r_notexture_mip);
+   FORGET(d_lightstylevalue);
+   FORGET(r_glass_pass_pending);
+   FORGET(r_liquid_pass_pending);
+   FORGET(r_ownwater);
+   FORGET(r_ownwater_active);
+   FORGET(r_renderpass);
+   FORGET(r_renderpass_seen_liquid);
+   FORGET(r_renderpass_seen_fence);
+   FORGET(r_nocull_active);
+   FORGET(r_surfsonstack);
+   FORGET(r_cnumsurfs);
+   FORGET(r_numallocatededges);
+   r_framecount = 1;
 }

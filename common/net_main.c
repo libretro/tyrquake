@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <arpa/inet.h>
 #endif
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "cmd.h"
@@ -861,12 +862,14 @@ void
 NET_Shutdown(void)
 {
     int i;
-    qsocket_t *sock;
+    qsocket_t *sock, *next;
 
     SetNetTime();
 
-    for (sock = net_activeSockets; sock; sock = sock->next)
+    for (sock = net_activeSockets; sock; sock = next) {
+	next = sock->next;	/* (closing it moves it to the free ones) */
 	NET_Close(sock);
+    }
 
     /*
      * shutdown the drivers
@@ -942,4 +945,30 @@ SchedulePollProcedure(PollProcedure *proc, double timeOffset)
 
     proc->next = pp;
     prev->next = proc;
+}
+
+/* (forget.h) */
+void NET_Forget(void)
+{
+   FORGET(net_numsockets);
+   FORGET(tcpipAvailable);
+   FORGET(net_hostport);
+   FORGET(my_tcpip_address);
+   FORGET(listening);
+   FORGET(slistInProgress);
+   FORGET(slistSilent);
+   FORGET(slistStartTime);
+   FORGET(slistLastShown);
+   FORGET(net_message);
+   FORGET(net_activeconnections);
+   FORGET(messagesSent);
+   FORGET(messagesReceived);
+   FORGET(unreliableMessagesSent);
+   FORGET(unreliableMessagesReceived);
+   FORGET(net_driver);
+   FORGET(net_time);
+   FORGET(hostCacheCount);
+   FORGET(hostcache);
+   FORGET(pollProcedureList);
+   slistLocal = true;
 }

@@ -14,6 +14,7 @@ See the GNU General Public License for more details.
 /* h2_hud.c -- Hexen II's bar, inventory, plaques and what is told between
  * its chapters */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
 #include "h2_server.h"
@@ -821,4 +822,19 @@ H2_HudState(state_t *st)
     State_Word(st, &h2_showinfo);
     State_Word(st, &h2_showpuzzles);
     State_Word(st, &h2_showtasks);
+}
+
+/* (forget.h) */
+void H2_HudForget(void)
+{
+   FORGET(h2_small);
+   FORGET(h2_big);
+   FORGET(h2_bigwidth);
+   FORGET(h2_showinfo);
+   FORGET(h2_showpuzzles);
+   FORGET(h2_showtasks);
+   FORGET(h2_impulse);
+   FORGET(h2_puzzles);
+   FORGET(h2_tasks);
+   h2_bar = BAR_TOP;
 }

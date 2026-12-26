@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include "net_link.h"
 #include "libretro.h"
@@ -551,9 +552,11 @@ void retro_init(void)
 static struct retro_vfs_interface_info frontend_vfs;
 static bool have_vfs;
 
+static void retro_forget(void);
+
 void retro_deinit(void)
 {
-   if (!shutdown_core)
+   if (!shutdown_core && heap)
    {
       CL_Disconnect();
       Host_ShutdownServer(false);
@@ -561,8 +564,9 @@ void retro_deinit(void)
 
    Sys_Quit();
    Disc_Shutdown();
-   if (heap)
-      free(heap);
+   free(heap);
+   heap = NULL;
+   retro_forget();
 
    libretro_supports_bitmasks = false;
 
@@ -1704,6 +1708,8 @@ bool retro_load_game(const struct retro_game_info *info)
       const bool alone = h2_dir == 2 && !COM_FileExists("gfx.wad");
 
       Host_Shutdown();
+      free(heap);
+      heap = NULL;
 
       if (alone)
          strlcpy(msg_local, "Portal of Praevus needs Hexen II's disc, or its"
@@ -2513,3 +2519,25 @@ IN_Move(usercmd_t *cmd)
    }
 }
 
+/* What the game that was played leaves in this file (forget.h) */
+static void retro_forget(void)
+{
+   FORGET(vid);
+   FORGET(kb_down);
+   FORGET(kb_compare);
+   FORGET(did_flip);
+   FORGET(av_enable);
+   FORGET(hl_base);
+   FORGET(argv);
+   FORGET(quake_devices);
+   FORGET(audio_frames_owed);
+   FORGET(audio_going);
+   FORGET(audio_rested);
+   FORGET(audio_ahead);
+   FORGET(audio_carry_frames);
+   FORGET(audio_carry_float);
+   FORGET(d_8to16table);
+   FORGET(d_8to24table);
+   FORGET(d_8to24table_shifted);
+   gp_layoutp = NULL;
+}

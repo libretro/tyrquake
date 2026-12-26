@@ -42,6 +42,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <compat/posix_string.h>
 #include <streams/file_stream.h>
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -852,4 +853,16 @@ HL_FixEntity(edict_t *ent)
     if (!strcmp(name, "trigger_changelevel") && ((int)ent->v.spawnflags & 2))
 	ent->v.classname = PR_SetString("info_null");
     ent->v.spawnflags = (float)((int)ent->v.spawnflags & keep);
+}
+
+/* (forget.h) */
+void HL_TexturesForget(void)
+{
+   FORGET(hl_skyname);
+   FORGET(hl_owns);
+   FORGET(hl_numowns);
+   FORGET(hl_light);
+   FORGET(hl_surflight);
+   FORGET(hl_modellight);
+   FORGET(hl_sky);
 }

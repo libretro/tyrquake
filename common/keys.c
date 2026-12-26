@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include "client.h"
 #include "cmd.h"
@@ -364,6 +365,9 @@ EnterCommand(const char *buf)
     Cbuf_AddText("\n");
 }
 
+/* a second press of tab in a row lists what there is */
+static qboolean key_tab_once;
+
 /*
 ====================
 Key_Console
@@ -374,11 +378,8 @@ Interactive line editing and console scrollback
 static void
 Key_Console(int key)
 {
-    /* detect double presses of tab key */
-    static qboolean tab_once = false;
-
     if (key != K_TAB)
-	tab_once = false;
+	key_tab_once = false;
 
     if (key == K_ENTER) {
 	EnterCommand(key_lines[edit_line] + 1);
@@ -395,13 +396,13 @@ Key_Console(int key)
     }
 
     if (key == K_TAB) {		/* command completion */
-	if (tab_once) {
+	if (key_tab_once) {
 	    /* double tab */
 	    ShowCompletions();
-	    tab_once = false;
+	    key_tab_once = false;
 	    return;
 	}
-	tab_once = true;
+	key_tab_once = true;
 	CompleteCommand();
 	return;
     }
@@ -990,4 +991,27 @@ Key_State(state_t *st)
     State_Word(st, &chat_team);
     State_Range(st, &chat_bufferlen, 0, MAXCMDLINE - 1);
     State_String(st, chat_buffer, sizeof(chat_buffer));
+}
+
+/* (forget.h) */
+void Key_Forget(void)
+{
+   FORGET(key_lines);
+   FORGET(key_linepos);
+   FORGET(key_lastpress);
+   FORGET(lshift_down);
+   FORGET(rshift_down);
+   FORGET(edit_line);
+   FORGET(history_line);
+   FORGET(keybindings);
+   FORGET(consolekeys);
+   FORGET(menubound);
+   FORGET(keyshift);
+   FORGET(key_repeats);
+   FORGET(keydown);
+   FORGET(key_tab_once);
+   FORGET(chat_team);
+   FORGET(chat_buffer);
+   FORGET(chat_bufferlen);
+   key_dest = key_game;
 }

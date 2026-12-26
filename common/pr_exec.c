@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "console.h"
 #include "pr_comp.h"
 #include "progs.h"
@@ -898,4 +899,19 @@ PR_State(state_t *st)
     }
     if (st->loading && !st->failed)
 	num_prstr = count;
+}
+
+/* (forget.h) */
+void PR_Forget(void)
+{
+   FORGET(pr_stack);
+   FORGET(pr_depth);
+   FORGET(localstack_used);
+   FORGET(pr_xfunction);
+   FORGET(pr_xstatement);
+   FORGET(pr_argc);
+   FORGET(pr_strtbl);
+   FORGET(pr_strtbl_size);
+   FORGET(num_prstr);
+   FORGET(pr_kept_used);
 }

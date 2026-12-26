@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <compat/posix_string.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -434,4 +435,15 @@ HL_PaintDecals(void)
 	    }
 	}
     }
+}
+
+/* (forget.h) */
+void HL_DecalForget(void)
+{
+   FORGET(decal_marks);
+   FORGET(decal_nummarks);
+   FORGET(decals);
+   FORGET(decal_count);
+   FORGET(decal_first);
+   FORGET(decal_world);
 }

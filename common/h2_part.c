@@ -13,6 +13,7 @@ See the GNU General Public License for more details.
 */
 /* h2_part.c -- the particles of Hexen II */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
 #include "r_local.h"
@@ -1758,4 +1759,13 @@ H2_PartState(state_t *st)
 	p->count = (byte)(bits >> 16);
 	p = p->next;
     }
+}
+
+/* (forget.h) */
+void H2_PartForget(void)
+{
+   FORGET(h2_active_particles);
+   FORGET(h2_free_particles);
+   FORGET(h2_particles);
+   FORGET(h2_drops);
 }

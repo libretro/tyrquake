@@ -1330,7 +1330,6 @@ for i in 0 1 2; do      # (for the link cable, below)
     cp -r "${OUT}/play/installed/valve" "${OUT}/lan/${i}/valve"
     mkdir -p "${OUT}/lan/${i}/valve/valve"
 done
-rm -rf "${OUT}/play"
 # A saved game of a level with a space in its name ("the Slipgate
 # Complex") loads: the state says what is being played after it.
 CFG="map e1m1\n${W50}save st1\n${W50}map e1m2\n${W50}load st1\n"
@@ -1712,7 +1711,74 @@ h2_damaged "game program" progs.dat 80 "${H2DMG}"
 h2_damaged "level"        maps/test1.bsp 40 "${H2DMG}"
 h2_damaged "model"        models/test.mdl 40 "${H2DMG}"
 h2_damaged "saved game"   b.sav 60 "load b\n"
-rm -rf "${OUT}/damaged" "${OUT}/h2"
+rm -rf "${OUT}/damaged"
+
+# One game behind another in a core that stays loaded, as one does that is
+# linked into its frontend: each is played alone and behind each of the
+# others (and behind packs that are none), and is the same in every frame
+# and sample.  Those before it have settings of their own, play among
+# several and are put away in the middle of it.
+mkdir -p "${OUT}/turns/data1"
+printf 'none' > "${OUT}/turns/data1/pak0.pak"
+turn_file() {
+    case "$1" in
+        quake) echo "${DATA}/id1/pak0.pak" ;;
+        halflife) echo "${OUT}/play/installed/valve/pak0.pak" ;;
+        halflife-disc) echo "${OUT}/play/disc.iso" ;;
+        hexen2) echo "${OUT}/h2/data1/pak0.pak" ;;
+        none) echo "${OUT}/turns/data1/pak0.pak" ;;
+    esac
+}
+turn_run() {        # <name> <game> <arguments...>
+    name="$1"; game="$2"; shift 2
+    rm -rf "${OUT}/turns/save" "${OUT}/turns/save_before"
+    for dir in id1 valve data1; do
+        mkdir -p "${OUT}/turns/save/${dir}" "${OUT}/turns/save_before/${dir}"
+    done
+    printf 'map start\n' > "${OUT}/turns/save/id1/autoexec.cfg"
+    printf 'map hltest1\n' > "${OUT}/turns/save/valve/autoexec.cfg"
+    printf 'map test1\n' > "${OUT}/turns/save/data1/autoexec.cfg"
+    ODD="${W10}+left\n+attack\n+mlook\nimpulse 9\nchase_active 1\nv_idlescale 5\nr_fullbright 1\nscr_viewsize 60\nfov 120\ngamma 0.5\nsv_gravity 100\nbgmvolume 0.2\n${W10}menu_options\n"
+    printf "maxplayers 4\nlisten 1\ndeathmatch 1\nmap start\n${ODD}" > "${OUT}/turns/save_before/id1/autoexec.cfg"
+    printf "map hltest1\n${ODD}" > "${OUT}/turns/save_before/valve/autoexec.cfg"
+    printf "map test1\n${ODD}" > "${OUT}/turns/save_before/data1/autoexec.cfg"
+    "${HL}" "${CORE}" "$(turn_file "${game}")" --quiet --save "${OUT}/turns/save" \
+        --opt tyrquake_resolution=320x240 --out "${OUT}/turns/${name}" --frames 80 \
+        --hashes "${OUT}/turns/${name}.hash" --wav "${OUT}/turns/${name}.wav" "$@" \
+        > "${OUT}/log" 2>&1
+}
+for how in "software" "software, float sound" "vulkan rasteriser" "vulkan compute" "opengl"; do
+    case "${how}" in
+        software) set -- --opt tyrquake_renderer=software ;;
+        "software, float sound") set -- --opt tyrquake_renderer=software --float-audio ;;
+        "vulkan rasteriser") set -- ${VK} ;;
+        "vulkan compute") set -- ${VK} --opt tyrquake_compute_rendering=enabled ;;
+        opengl) set -- --gl --opt tyrquake_renderer=opengl ;;
+    esac
+    for game in quake halflife hexen2; do
+        bad=""
+        turn_run alone "${game}" "$@" --expect "${how%%,*}" || bad=" alone"
+        for turns in "quake:60" "halflife:60" "halflife-disc:60" "hexen2:60" \
+                     "none:0 quake:0 hexen2:1 halflife:2 quake:3"; do
+            before=""
+            for t in ${turns}; do
+                before="${before} --before ${t#*:}:$(turn_file "${t%:*}")"
+            done
+            turn_run behind "${game}" "$@" ${before} --before-opt tyrquake_resolution=640x480 \
+                && cmp "${OUT}/turns/alone.hash" "${OUT}/turns/behind.hash" >> "${OUT}/log" 2>&1 \
+                && cmp "${OUT}/turns/alone.wav" "${OUT}/turns/behind.wav" >> "${OUT}/log" 2>&1 \
+                || bad="${bad} behind(${turns})"
+        done
+        if [ -z "${bad}" ]; then
+            echo "ok    one game behind another, ${game}, ${how}"
+        else
+            echo "FAIL  one game behind another, ${game}, ${how}:${bad}"
+            tail -n 8 "${OUT}/log"
+            fail=1
+        fi
+    done
+done
+rm -rf "${OUT}/turns" "${OUT}/play" "${OUT}/h2"
 
 # The heap and the cache with too little of them (see the test).
 if ${CC:-cc} -O1 -o "${OUT}/zone_test" tools/zone_test.c common/zone.c \

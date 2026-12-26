@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* models are the only shared resource between a client and server running */
 /* on the same machine. */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include <float.h>
 #include <setjmp.h>
@@ -2810,3 +2811,21 @@ void Mod_TouchModel(char *name)
    }
 }
 
+/* (forget.h) */
+void Mod_Forget(void)
+{
+   FORGET(loadmodel);
+   FORGET(mod_loader);
+   FORGET(coloredlights);
+   FORGET(pvscache);
+   FORGET(fatpvs);
+   FORGET(pvscache_numleafs);
+   FORGET(pvscache_bytes);
+   FORGET(pvscache_blocks);
+   FORGET(c_cachehit);
+   FORGET(c_cachemiss);
+   FORGET(mod_borrowed);
+   FORGET(mod_abort_live);
+   FORGET(mod_converted);
+   FORGET(mod_base);
+}

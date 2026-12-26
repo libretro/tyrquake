@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
  * Out of Hammer of Thyrion (uHexen2), for this core.
  */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "savestate.h"
 
@@ -1726,4 +1727,11 @@ void H2_SV_LoadEffects (h2_file_t *FH)
 			break;
 		}
 	}
+}
+
+/* (forget.h) */
+void H2_ServerForget(void)
+{
+   FORGET(h2_localmodels);
+   FORGET(h2_sv_kingofhill);
 }

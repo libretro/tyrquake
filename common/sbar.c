@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* sbar.c -- status bar code */
 
+#include "forget.h"
 #include "client.h"
 #include "cmd.h"
 #include "common.h"
@@ -1254,4 +1255,31 @@ Sbar_FinaleOverlay(void)
     pic = Draw_CachePic("gfx/finale.lmp");
     Draw_TransPicScaled((vid.width - pic->width * scale) / 2,
 			16 * scale, pic, scale);
+}
+
+/* (forget.h) */
+void Sbar_Forget(void)
+{
+   FORGET(sb_updates);
+   FORGET(sb_showscores);
+   FORGET(sb_lines);
+   FORGET(sb_nums);
+   FORGET(sb_weapons);
+   FORGET(sb_ammo);
+   FORGET(sb_sigil);
+   FORGET(sb_armor);
+   FORGET(sb_items);
+   FORGET(sb_faces);
+   FORGET(rsb_invbar);
+   FORGET(rsb_weapons);
+   FORGET(rsb_items);
+   FORGET(rsb_ammo);
+   FORGET(hsb_weapons);
+   FORGET(hsb_items);
+   FORGET(fragsort);
+   FORGET(scoreboardtext);
+   FORGET(scoreboardtop);
+   FORGET(scoreboardbottom);
+   FORGET(scoreboardcount);
+   FORGET(scoreboardlines);
 }

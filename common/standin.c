@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <compat/posix_string.h>
 #include <file/file_path.h>
 
+#include "forget.h"
 #include "quakedef.h"
 #include "common.h"
 #include "h2_server.h"
@@ -387,23 +388,24 @@ Standin_Name(const char *path)
     return other;
 }
 
+static byte *standin_chars, *standin_none, *standin_tile;
+
 /* A picture by its name out of gfx.wad */
 void *
 Standin_Lump(const char *name)
 {
-    static byte *chars, *none, *tile;
     int i, x, y, size;
 
     if (!standin)
 	return NULL;
     if (!strcmp(name, "conchars")) {
-	if (!chars) {
-	    chars = (byte *)calloc(1, 128 * 128);
-	    if (!chars)
+	if (!standin_chars) {
+	    standin_chars = (byte *)calloc(1, 128 * 128);
+	    if (!standin_chars)
 		return NULL;
 	    for (i = 0; i < 256; i++) {
 		const int n = i & 127;
-		byte *to = chars + (i >> 4) * 1024 + (i & 15) * 8;
+		byte *to = standin_chars + (i >> 4) * 1024 + (i & 15) * 8;
 		char s[2];
 		const int light = i & 128 ? 0xc0 : 0x0f, dark = i & 128 ? 0xc7 : 0x0a;
 		s[0] = n >= 0x12 && n < 0x1c ? (char)(n - 0x12 + '0')
@@ -424,19 +426,19 @@ Standin_Lump(const char *name)
 				to[y * 128 + x + 1] = (byte)(light + (dark - light) * y / 6);
 	    }
 	}
-	return chars;
+	return standin_chars;
     }
     if (!strcmp(name, "backtile")) {
-	if (!tile) {
-	    tile = Standin_Pic(64, 64, 2, &size);
-	    for (i = 0; tile && i < 4096; i++)
-		tile[8 + i] = (byte)(2 + ((i ^ (i >> 6)) & 1));
+	if (!standin_tile) {
+	    standin_tile = Standin_Pic(64, 64, 2, &size);
+	    for (i = 0; standin_tile && i < 4096; i++)
+		standin_tile[8 + i] = (byte)(2 + ((i ^ (i >> 6)) & 1));
 	}
-	return tile;
+	return standin_tile;
     }
-    if (!none)
-	none = Standin_Pic(24, 24, 255, &size);
-    return none;
+    if (!standin_none)
+	standin_none = Standin_Pic(24, 24, 255, &size);
+    return standin_none;
 }
 
 qboolean
@@ -453,4 +455,14 @@ Standin_Init(void)
     if (COM_HalfLifeDir(0)
 	&& (HL_HasLibrary() || !COM_FileExists("gfx/palette.lmp")))
 	standin = true;
+}
+
+/* (forget.h) */
+void Standin_Forget(void)
+{
+   FORGET(standin);
+   free(standin_chars);
+   free(standin_none);
+   free(standin_tile);
+   standin_chars = standin_none = standin_tile = NULL;
 }

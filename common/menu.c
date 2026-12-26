@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "client.h"
@@ -3977,4 +3978,60 @@ M_State(state_t *st)
     State_Word(st, &wasInMenus);
     for (i = 0; i < (int)(sizeof(values) / sizeof(values[0])); i++)
 	State_Word(st, values[i]);
+}
+
+/* (forget.h) */
+void M_Forget(void)
+{
+   FORGET(m_state);
+   FORGET(m_recursiveDraw);
+   FORGET(m_entersound);
+   FORGET(m_return_onerror);
+   FORGET(m_return_reason);
+   FORGET(m_return_state);
+   FORGET(m_save_demonum);
+   FORGET(m_main_cursor);
+   FORGET(m_singleplayer_cursor);
+   FORGET(m_h2mission);
+   FORGET(m_h2class_cursor);
+   FORGET(m_filenames);
+   FORGET(loadable);
+   FORGET(load_cursor);
+   FORGET(m_multiplayer_cursor);
+   FORGET(setup_hostname);
+   FORGET(setup_myname);
+   FORGET(setup_oldtop);
+   FORGET(setup_oldbottom);
+   FORGET(setup_top);
+   FORGET(setup_bottom);
+   FORGET(optionsinput_cursor);
+   FORGET(optionsvideo_cursor);
+   FORGET(optionsaudio_cursor);
+   FORGET(optionsgame_cursor);
+   FORGET(options_cursor);
+   FORGET(keys_cursor);
+   FORGET(bind_grab);
+   FORGET(help_page);
+   FORGET(msgNumber);
+   FORGET(m_quit_prevstate);
+   FORGET(wasInMenus);
+   FORGET(lanConfig_port);
+   FORGET(lanConfig_portname);
+   FORGET(lanConfig_joinname);
+   FORGET(startepisode);
+   FORGET(startlevel);
+   FORGET(maxplayers);
+   FORGET(m_serverInfoMessage);
+   FORGET(m_serverInfoMessageTime);
+   FORGET(gameoptions_cursor);
+   FORGET(searchComplete);
+   FORGET(searchCompleteTime);
+   FORGET(slist_cursor);
+   FORGET(slist_sorted);
+   m_h2skill_cursor  = 1;
+   m_halflife_cursor = 1;
+   setup_cursor      = 4;
+   net_cursor        = -1;
+   lanConfig_cursor  = -1;
+   hl_level          = -1;
 }

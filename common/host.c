@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* host.c -- coordinates spawning and killing of local servers */
 
+#include "forget.h"
 #include "cdaudio.h"
 #include "cmd.h"
 #include "console.h"
@@ -886,6 +887,78 @@ Host_Init(quakeparms_t *parms)
 }
 
 
+/* For another game in the same copy of the core (forget.h) */
+static void
+Host_Forget(void)
+{
+    BGM_Forget();
+    CD_Forget();
+    CL_Forget();
+    CL_InputForget();
+    CL_ParseForget();
+    CL_TEntForget();
+    COM_Forget();
+    Chase_Forget();
+    Cmd_Forget();
+    Con_Forget();
+    Draw_Forget();
+    HL_PaletteForget();
+    HL_TexturesForget();
+    HL_ClientForget();
+    HL_DecalForget();
+    HL_GameForget();
+    HL_NetGameForget();
+    HL_HudForget();
+    HL_SaveForget();
+    HL_WorldForget();
+    Standin_Forget();
+    H2_ClientForget();
+    H2_BuiltinForget();
+    H2_EffectForget();
+    H2_HudForget();
+    H2_MainForget();
+    H2_PartForget();
+    H2_ProgsForget();
+    H2_ServerForget();
+    Host_CommandsForget();
+    Key_Forget();
+    M_Forget();
+    Mod_Forget();
+    NET_Forget();
+    PR_Forget();
+    PR_EdictForget();
+    R_Forget();
+    R_AliasForget();
+    R_DrawForget();
+    R_EfragForget();
+    R_MiscForget();
+    R_PartForget();
+    R_SkyForget();
+    S_Forget();
+    SCR_Forget();
+    SV_Forget();
+    SV_UserForget();
+    Sbar_Forget();
+    State_Forget();
+    V_Forget();
+    Z_Forget();
+
+    FORGET(host_parms);
+    FORGET(host_initialized);
+    FORGET(host_frametime);
+    FORGET(host_time);
+    FORGET(realtime);
+    FORGET(oldrealtime);
+    FORGET(host_framecount);
+    FORGET(host_hunklevel);
+    FORGET(minimum_memory);
+    FORGET(host_client);
+    FORGET(host_abort_live);
+    FORGET(host_in_error);
+    FORGET(host_basepal);
+    FORGET(host_colormap);
+}
+
 /*
 ===============
 Host_Shutdown
@@ -931,6 +1004,7 @@ Host_Shutdown(void)
 
     host_memory_up = false;
     isdown = false;
+    Host_Forget();
 }
 
 void

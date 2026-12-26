@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* cl_tent.c -- client side temporary entities */
 
+#include "forget.h"
 #include "client.h"
 #include "console.h"
 #include "host.h"
@@ -404,4 +405,17 @@ CL_TEntState(state_t *st)
 	State_Words(st, b->start, 3);
 	State_Words(st, b->end, 3);
     }
+}
+
+/* (forget.h) */
+void CL_TEntForget(void)
+{
+   FORGET(cl_beams);
+   FORGET(cl_sfx_wizhit);
+   FORGET(cl_sfx_knighthit);
+   FORGET(cl_sfx_tink1);
+   FORGET(cl_sfx_ric1);
+   FORGET(cl_sfx_ric2);
+   FORGET(cl_sfx_ric3);
+   FORGET(cl_sfx_r_exp3);
 }

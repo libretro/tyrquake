@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 /* common.c -- misc functions used in client and server */
+#include "forget.h"
 #include "compat/strl.h"
 #include <ctype.h>
 #include <limits.h>
@@ -2273,4 +2274,19 @@ long FS_filelength (fshandle_t *fh)
 		return -1;
 	}
 	return fh->length;
+}
+
+/* (forget.h) */
+void COM_Forget(void)
+{
+   FORGET(com_modified);
+   FORGET(com_token);
+   FORGET(com_filesize);
+   FORGET(file_from_pak);
+   FORGET(loadcache);
+   FORGET(loadbuf);
+   FORGET(loadsize);
+   FORGET(msg_readcount);
+   FORGET(msg_badread);
+   static_registered = 1;
 }

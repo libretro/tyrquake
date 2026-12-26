@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* cl_parse.c  -- parse a message received from the server */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "cdaudio.h"
@@ -216,6 +217,8 @@ CL_ParseStartSoundPacket(void)
          volume / 255.0, attenuation);
 }
 
+static double cl_lastmsg;	/* when it was last sent */
+
 /*
 ==================
 CL_KeepaliveMessage
@@ -229,13 +232,12 @@ CL_KeepaliveMessage(void)
 {
     /* host_time is double; widen both the static throttle marker
      * and the local snapshot so the 5-second cooldown comparison
-     * stays precise after long engine sessions. lastmsg persists
+     * stays precise after long engine sessions. cl_lastmsg persists
      * across map / server transitions, so its fp32 storage would
      * accumulate the usual truncation error otherwise (~0.06 s
      * at host_time ~ 1e6, ~12 d). No ABI surface -- both
      * are local to this translation unit and this function. */
     double time;
-    static double lastmsg;
     int ret;
     sizebuf_t old;
     /* Sized to NET_MAXMESSAGE because net_message itself is
@@ -309,14 +311,14 @@ CL_KeepaliveMessage(void)
  * the 5-second cooldown via host_time behaves exactly
  * as wall-clock would.
  *
- * lastmsg persists across map / server transitions,
+ * cl_lastmsg persists across map / server transitions,
  * but host_time is monotonic since process start
  * (see round-5 host clock work) so the relative
  * delta stays sensible. */
     time = host_time;
-    if (time - lastmsg < 5)
+    if (time - cl_lastmsg < 5)
 	return;
-    lastmsg = time;
+    cl_lastmsg = time;
 
 /* write out a nop */
     Con_Printf("--> client to server keepalive\n");
@@ -1443,4 +1445,13 @@ CL_ParseServerMessage(void)
             Host_Error("%s: Illegible server message", __func__);
       }
    }
+}
+
+/* (forget.h) */
+void CL_ParseForget(void)
+{
+   FORGET(cl_lastmsg);
+   FORGET(cl_names_size);
+   free(cl_names);
+   cl_names = NULL;
 }

@@ -371,6 +371,11 @@ void Cvar_Shutdown(void)
 	STree_ForEach_After_NullStr(&cvar_tree, n) {
 		var = cvar_entry(n);
 		var->string = var->default_string;
+		/* (as before it was registered: whoever wants to hear of its
+		 * changes says so again) */
+		var->value    = 0.0f;
+		var->callback = NULL;
+		var->flags   &= ~CVAR_CALLBACK;
 	}
 
 	/* Reset the tree to the same empty layout that DECLARE_STREE_ROOT

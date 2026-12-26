@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_misc.c */
 
+#include "forget.h"
 #include "console.h"
 #include "draw.h"
 #include "menu.h"
@@ -38,6 +39,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
                            * backend handles the warp at full
                            * resolution from vk_texture (Phase 5b-03). */
 
+static float oldbright;		/* what the surface cache was lit for */
+
 /*
 ===============
 R_CheckVariables
@@ -47,8 +50,6 @@ static void
 R_CheckVariables(void)
 {
     /* FIXME - do it right (cvar callback) */
-    static float oldbright;
-
     if (r_fullbright.value != oldbright) {
 	oldbright = r_fullbright.value;
 	D_FlushCaches();	/* so all lighting changes */
@@ -358,4 +359,10 @@ R_SetupFrame(void)
     r_amodels_drawn = 0;
 
     D_SetupFrame();
+}
+
+/* (forget.h) */
+void R_MiscForget(void)
+{
+   FORGET(oldbright);
 }

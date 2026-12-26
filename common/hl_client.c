@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <compat/posix_string.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -1303,6 +1304,13 @@ THE VIEW
 
 ===============================================================================
 */
+/* (it goes with the memory of the library, which it was read into) */
+void
+HL_ClientDropFiles(void)
+{
+    hl_sentences = NULL;
+}
+
 void
 HL_ClientNewMap(void)
 {
@@ -2004,17 +2012,18 @@ HL_ModelShines(int index)
     return false;
 }
 
+static float hl_fov;		/* what the view was laid out for */
+
 float
 HL_ViewFov(void)
 {
-    static float was;
     float now = hls.active ? EV3(HL_ME)->fov : 0;
 
     if (now >= 90 || now < 5)
 	now = 0;
-    if (now != was)
+    if (now != hl_fov)
 	vid.recalc_refdef = true;
-    was = now;
+    hl_fov = now;
     return now;
 }
 
@@ -2089,4 +2098,30 @@ HL_ReadFromServer(void)
     HL_ShowSprites();
     HL_Speak();
     CL_UpdateTEnts();
+}
+
+/* (forget.h) */
+void HL_ClientForget(void)
+{
+   FORGET(hl_looks);
+   FORGET(hl_seen);
+   FORGET(hl_viewlook);
+   FORGET(hl_viewseq);
+   FORGET(hl_viewevent);
+   FORGET(hl_viewstart);
+   FORGET(hl_sprites);
+   FORGET(hl_spriteents);
+   FORGET(hl_spritelooks);
+   FORGET(hl_kept);
+   FORGET(hl_beams);
+   FORGET(hl_num_beams);
+   FORGET(hl_voices);
+   FORGET(hl_people);
+   FORGET(hl_attack2);
+   FORGET(hl_duck);
+   FORGET(hl_reload);
+   FORGET(hl_msgnames);
+   FORGET(hl_speakers);
+   FORGET(hl_fov);
+   HL_ClientDropFiles();
 }

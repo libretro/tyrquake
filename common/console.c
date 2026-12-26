@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* console.c */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include <string.h>
 
@@ -68,6 +69,7 @@ static cvar_t con_notifytime = { "con_notifytime", "3" };	/* seconds */
  * slots stay above the notifytime threshold (and stay stable under
  * the per-frame increment, since fp32 saturates the addition). */
 #define CON_NOTIFY_NEVER 1.0e9f
+static int con_cr;		/* the line is to be written over */
 static float con_times[NUM_CON_TIMES];
 
 qboolean con_initialized;
@@ -273,7 +275,6 @@ Con_Print(const char *txt)
 {
     int y;
     int c, l;
-    static int cr;
     int mask;
 
     if (txt[0] == 1 || txt[0] == 2) {
@@ -296,9 +297,9 @@ Con_Print(const char *txt)
 
 	txt++;
 
-	if (cr) {
+	if (con_cr) {
 	    con->current--;
-	    cr = false;
+	    con_cr = false;
 	}
 
 
@@ -316,7 +317,7 @@ Con_Print(const char *txt)
 
 	case '\r':
 	    con->x = 0;
-	    cr = 1;
+	    con_cr = 1;
 	    break;
 
 	default:		/* display character and advance */
@@ -813,4 +814,20 @@ Con_State(state_t *st)
     for (i = 0; i < NUM_CON_TIMES && i <= current; i++)
 	memcpy(con_main.text + ((current - i) % con_totallines) * con_linewidth,
 	       lines[i], n);
+}
+
+/* (forget.h) */
+void Con_Forget(void)
+{
+   FORGET(con_main);
+   FORGET(con_forcedup);
+   FORGET(con_totallines);
+   FORGET(con_notifylines);
+   FORGET(con_linewidth);
+   FORGET(con_vislines);
+   FORGET(con_times);
+   FORGET(con_initialized);
+   FORGET(con_cr);
+   con        = NULL;
+   con_ormask = 0;
 }

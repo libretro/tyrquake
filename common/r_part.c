@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "console.h"
 #include "model.h"
 #include "quakedef.h"
@@ -507,9 +508,10 @@ void R_TeleportSplash(vec3_t org)
          }
 }
 
+static int tracercount;
+
 void R_RocketTrail(vec3_t start, vec3_t end, int type)
 {
-   static int tracercount;
    vec3_t vec;
    float len;
    int j;
@@ -826,4 +828,17 @@ R_PartState(state_t *st)
 	p->type = (ptype_t)type;
 	p = p->next;
     }
+}
+
+/* (forget.h) */
+void R_PartForget(void)
+{
+   FORGET(active_particles);
+   FORGET(free_particles);
+   FORGET(r_over_particles);
+   FORGET(particles);
+   FORGET(r_numparticles);
+   FORGET(avelocities);
+   FORGET(tracercount);
+   FORGET(r_particle_step);
 }

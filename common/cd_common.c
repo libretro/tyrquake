@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <string.h>
 #include <boolean.h>
 
+#include "forget.h"
 #include "qtypes.h"
 #include "cdaudio.h"
 #include "cdaudio_driver.h"
@@ -44,6 +45,7 @@ static qboolean cdValid = false;
 static byte maxTrack;
 static byte playTrack;
 static float cdvolume;
+static float cd_until_check;
 
 static void
 CDAudio_Eject(void)
@@ -156,14 +158,13 @@ CDAudio_Update(void)
 {
     /* Two seconds of the game's own time between checks: no clock on
      * the wall is asked. */
-    static float until_check;
 
     if (!enabled)
 	return;
 
-    until_check -= (float)host_frametime;
-    if (playing && until_check <= 0.0f) {
-	until_check = 2.0f;
+    cd_until_check -= (float)host_frametime;
+    if (playing && cd_until_check <= 0.0f) {
+	cd_until_check = 2.0f;
 	if (!CDDrv_IsPlaying(playTrack)) {
 	    playing = false;
 	    if (playLooping)
@@ -305,4 +306,19 @@ CDAudio_Shutdown(void)
     CDAudio_Stop();
     CDDrv_CloseDevice();
     initialized = false;
+}
+
+/* (forget.h) */
+void CD_Forget(void)
+{
+   FORGET(remap);
+   FORGET(enabled);
+   FORGET(playing);
+   FORGET(wasPlaying);
+   FORGET(playLooping);
+   FORGET(cdValid);
+   FORGET(maxTrack);
+   FORGET(playTrack);
+   FORGET(cdvolume);
+   FORGET(cd_until_check);
 }

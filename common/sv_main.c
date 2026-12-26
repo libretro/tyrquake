@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* sv_main.c -- server main program */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "bspfile.h"
@@ -1480,4 +1481,13 @@ SV_State(state_t *st)
       SV_ClientState(st, &svs.clients[i], i);
    State_Sizebuf(st, &sv.datagram);
    State_Sizebuf(st, &sv.reliable_datagram);
+}
+
+/* (forget.h) */
+void SV_Forget(void)
+{
+   FORGET(sv);
+   FORGET(svs);
+   FORGET(localmodels);
+   sv_protocol = PROTOCOL_VERSION_NQ;
 }

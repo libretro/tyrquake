@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "client.h"
@@ -1677,4 +1678,11 @@ Host_InitCommands(void)
     Cmd_AddCommand("startdemos", Host_Startdemos_f);
     Cmd_AddCommand("demos", Host_Demos_f);
     Cmd_AddCommand("stopdemo", Host_Stopdemo_f);
+}
+
+/* (forget.h) */
+void Host_CommandsForget(void)
+{
+   FORGET(current_skill);
+   FORGET(noclip_anglehack);
 }

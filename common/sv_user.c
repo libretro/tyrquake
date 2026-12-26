@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* sv_user.c -- server code for moving users */
 
+#include "forget.h"
 #include "client.h"
 #include "cmd.h"
 #include "console.h"
@@ -620,4 +621,18 @@ void SV_RunClients(void)
       if (!sv.paused && (svs.maxclients > 1 || key_dest == key_game))
          SV_ClientThink();
    }
+}
+
+/* (forget.h) */
+void SV_UserForget(void)
+{
+   FORGET(sv_player);
+   FORGET(forward);
+   FORGET(right);
+   FORGET(up);
+   FORGET(wishdir);
+   FORGET(wishspeed);
+   FORGET(onground);
+   FORGET(cmd);
+   angles = origin = velocity = NULL;
 }

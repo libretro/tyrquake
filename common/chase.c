@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* chase.c -- chase camera code */
 
+#include "forget.h"
 #include "client.h"
 #include "quakedef.h"
 #include "world.h"
@@ -95,4 +96,13 @@ void Chase_Update(void)
          VectorCopy(stop, chase_dest);
    }
    VectorCopy(chase_dest, r_refdef.vieworg);
+}
+
+/* (forget.h) */
+void Chase_Forget(void)
+{
+   FORGET(chase_pos);
+   FORGET(chase_angles);
+   FORGET(chase_dest);
+   FORGET(chase_dest_angles);
 }

@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
  * Out of Hammer of Thyrion (uHexen2), for this core.
  */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "savestate.h"
 
@@ -2625,4 +2626,10 @@ H2_PF_State(state_t *st)
 	    State_Bytes(st, h2_pr_string_temp[i], len);
 	h2_pr_string_temp[i][len] = 0;
     }
+}
+
+/* (forget.h) */
+void H2_BuiltinForget(void)
+{
+   FORGET(h2_checkleaf);
 }

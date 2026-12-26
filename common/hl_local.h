@@ -262,6 +262,7 @@ qboolean HL_ChangeLevel(const char *map, const char *spot, qboolean landmark);
 /* hl_client.c */
 void HL_ClientInit(void);
 void HL_ClientState(state_t *st);
+void HL_ClientDropFiles(void);
 void HL_ClientNewMap(void);
 void HL_ClientBegin(void);
 void HL_ClientMove(hl_usercmd_t *cmd, int msec);

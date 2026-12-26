@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 /* r_draw.c */
 
+#include "forget.h"
 #include "quakedef.h"
 #include "r_local.h"
 #include "d_local.h"		/* FIXME: shouldn't need to include this */
@@ -629,4 +630,15 @@ void R_RenderBmodelFace(const entity_t *e, bedge_t *pedges, msurface_t *psurf)
       xcenter * surface_p->d_zistepu - ycenter * surface_p->d_zistepv;
 
    surface_p++;
+}
+
+/* (forget.h) */
+void R_DrawForget(void)
+{
+   FORGET(r_leftclipped);
+   FORGET(r_rightclipped);
+   FORGET(makeleftedge);
+   FORGET(makerightedge);
+   FORGET(r_nearzionly);
+   FORGET(r_lastvertvalid);
 }

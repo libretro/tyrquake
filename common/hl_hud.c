@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdlib.h>
 #include <string.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -1627,4 +1628,30 @@ HL_DrawHud(void)
     if (hl_hud.weapon && !(hl_hud.hidden & HUD_HIDE_WEAPONS) && !Hud_DrawCrosshair())
 	Draw_StringScaled(vid.width / 2 - 4 * SCR_GetUIScale(),
 			  vid.height / 2 - 4 * SCR_GetUIScale(), "+", SCR_GetUIScale());
+}
+
+/* (forget.h) */
+void HL_HudForget(void)
+{
+   FORGET(hl_hud);
+   FORGET(hl_weapons);
+   FORGET(hl_ammo);
+   FORGET(hl_titles);
+   FORGET(hud_sheets);
+   FORGET(hud_parts);
+   FORGET(hud_arts);
+   FORGET(hud_numarts);
+   FORGET(hud_numsheets);
+   FORGET(hud_ready);
+   FORGET(hud_pain);
+   FORGET(hud_train);
+   FORGET(hud_smallfont);
+   FORGET(hud_shade);
+   FORGET(hud_scores);
+   FORGET(hud_kills);
+   FORGET(hud_teams);
+   FORGET(hud_size);
+   FORGET(hud_scale);
+   FORGET(hud_w);
+   FORGET(hud_h);
 }

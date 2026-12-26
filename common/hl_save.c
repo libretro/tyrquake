@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -942,4 +943,10 @@ HL_LoadGame(const char *name)
     HL_ClientBegin();
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));
     return true;
+}
+
+/* (forget.h) */
+void HL_SaveForget(void)
+{
+   FORGET(hl_lastsave);
 }

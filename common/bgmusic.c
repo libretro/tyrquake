@@ -23,6 +23,7 @@
  */
 
 #include <math.h>
+#include "forget.h"
 #include "quakedef.h"
 #include "console.h"
 #include "common.h"
@@ -881,3 +882,23 @@ void BGM_Update (qboolean heard)
 	}
 }
 
+/* (forget.h) */
+void BGM_Forget(void)
+{
+   FORGET(bgm_want);
+   FORGET(bgm_now);
+   FORGET(bgm_paused);
+   FORGET(bgm_buf);
+   FORGET(bgm_have);
+   FORGET(bgm_pos);
+   FORGET(bgm_frac);
+   FORGET(bgm_lp);
+   FORGET(bgm_out_rate);
+   FORGET(bgm_gain);
+   FORGET(bgm_out_l);
+   FORGET(bgm_out_r);
+   FORGET(bgm_sounding);
+   bgmloop    = false;
+   old_volume = -1.0f;
+   bgm_buf_stream = NULL;
+}

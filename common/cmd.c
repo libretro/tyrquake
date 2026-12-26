@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* cmd.c -- Quake script command processing module */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include <string.h>
 
@@ -883,4 +884,15 @@ Cmd_State(state_t *st)
 {
     State_Word(st, &cmd_wait);
     State_Sizebuf(st, &cmd_text);
+}
+
+/* (forget.h) */
+void Cmd_Forget(void)
+{
+   FORGET(cmd_wait);
+   FORGET(cmd_text);
+   FORGET(cmd_argc);
+   FORGET(cmd_argv);
+   FORGET(cmd_args);
+   FORGET(cmd_source);
 }

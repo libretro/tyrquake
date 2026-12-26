@@ -17,6 +17,7 @@ See the GNU General Public License for more details.
 #include <ctype.h>
 #include <stdarg.h>
 
+#include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
 #include "h2_server.h"
@@ -1277,4 +1278,23 @@ H2_State(state_t *st)
     H2_ED_State(st);
     H2_WorldState(st);
     H2_CL_State(st);
+}
+
+/* (forget.h) */
+void H2_MainForget(void)
+{
+   FORGET(h2_sv_p);
+   FORGET(h2_svs);
+   FORGET(h2_host_client);
+   FORGET(hexen2_game);
+   FORGET(hexen2_portals);
+   FORGET(h2_current_skill);
+   FORGET(h2_info_mask);
+   FORGET(h2_info_mask2);
+   FORGET(h2_host_string_count);
+   FORGET(h2_ready);
+   FORGET(h2_old_time);
+   FORGET(h2_scanned);
+   FORGET(h2_strings);
+   FORGET(h2_string_at);
 }

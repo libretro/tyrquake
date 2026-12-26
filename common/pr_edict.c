@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* sv_edict.c -- entity dictionary */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "cmd.h"
@@ -1489,4 +1490,21 @@ ED_State(state_t *st)
 	    ent->num_leafs = flags >> 1 & 1;	/* found by SV_WorldState */
 	}
     }
+}
+
+/* (forget.h) */
+void PR_EdictForget(void)
+{
+   FORGET(progs);
+   FORGET(pr_functions);
+   FORGET(pr_strings);
+   FORGET(pr_strings_size);
+   FORGET(pr_statements);
+   FORGET(pr_global_struct);
+   FORGET(pr_globals);
+   FORGET(pr_edict_size);
+   FORGET(pr_fielddefs);
+   FORGET(pr_globaldefs);
+   FORGET(gefvCache);
+   FORGET(pr_crc);
 }

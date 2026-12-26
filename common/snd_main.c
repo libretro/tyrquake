@@ -53,6 +53,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <string.h>
 #include <stdlib.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 #include "bspfile.h"
 #include "client.h"
@@ -191,6 +192,8 @@ static float snd_limit_rise;		/* share of the way back to 1, a frame */
 #define SND_CEILING       0.98f
 /* The level under the limiter (see S_Finish): down in a tenth of a second
  * or so, back up over seconds. */
+static int   snd_last_frames;
+static float snd_last_fall = 1.0f;	/* the share of it left behind so many */
 static float snd_level = 1.0f;
 #define SND_LEVEL_DOWN_SECONDS 0.15f
 #define SND_LEVEL_UP_SECONDS   4.0f
@@ -1125,14 +1128,12 @@ S_Finish(short *out16, int frames, float bound, qboolean music, float level)
 	     * one in sight that is a gain that only rises, taken here
 	     * in a straight line across the frame (which stays under
 	     * the curve it would follow block by block). */
-	    static int   last_frames;
-	    static float last_fall = 1.0f;
-	    if (frames != last_frames) {
-		last_frames = frames;
-		last_fall   = (float)exp(-(double)frames
+	    if (frames != snd_last_frames) {
+		snd_last_frames = frames;
+		snd_last_fall   = (float)exp(-(double)frames
 				/ (SND_LIMIT_SECONDS * (double)snd_speed));
 	    }
-	    g1 = 1.0f - (1.0f - g) * last_fall;
+	    g1 = 1.0f - (1.0f - g) * snd_last_fall;
 	    if (g1 > 0.9999f)
 		g1 = 1.0f;
 	    dg = (g1 - g) / (float)frames;
@@ -1575,4 +1576,38 @@ S_State(state_t *st)
     snd_step_l  = S_ClampStep(snd_left_l);
     snd_step_r  = S_ClampStep(snd_left_r);
     snd_unheard = false;
+}
+
+/* (forget.h) */
+void S_Forget(void)
+{
+   FORGET(channels);
+   FORGET(total_channels);
+   FORGET(snd_heard_count);
+   FORGET(snd_heard_valid);
+   FORGET(snd_cull);
+   FORGET(snd_live);
+   FORGET(snd_clock);
+   FORGET(snd_initialized);
+   FORGET(sound_started);
+   FORGET(listener_origin);
+   FORGET(listener_right);
+   FORGET(known_sfx);
+   FORGET(num_sfx);
+   FORGET(ambient_sfx);
+   FORGET(ambient_vol_accum);
+   FORGET(snd_step_l);
+   FORGET(snd_step_r);
+   FORGET(snd_left_l);
+   FORGET(snd_left_r);
+   FORGET(snd_unheard);
+   FORGET(snd_fstep_l);
+   FORGET(snd_fstep_r);
+   FORGET(snd_frame);
+   FORGET(snd_last_frames);
+   snd_update    = 1;
+   snd_dyn_top   = NUM_AMBIENTS;
+   snd_seed      = 0x2545F491u;
+   snd_dither_at = 1;
+   snd_last_fall = 1.0f;
 }

@@ -15,6 +15,7 @@
  */
 #include <compat/strl.h>
 
+#include "forget.h"
 #include "cdaudio.h"
 #include "client.h"
 #include "cmd.h"
@@ -855,4 +856,10 @@ State_Load(const void *data, size_t size)
 	return load.ok;
     Host_Guarded(State_LeaveGuarded, NULL);
     return false;
+}
+
+/* (forget.h) */
+void State_Forget(void)
+{
+   rand_state = 0x9e3779b9u;
 }

@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_efrag.c */
 
+#include "forget.h"
 #include "console.h"
 #include "model.h"
 #include "quakedef.h"
@@ -286,4 +287,12 @@ R_StoreEfrags(efrag_t **ppefrag)
 	    Sys_Error("%s: Bad entity type %d", __func__, clmodel->type);
 	}
     }
+}
+
+/* (forget.h) */
+void R_EfragForget(void)
+{
+   FORGET(r_pefragtopnode);
+   FORGET(lastlink);
+   FORGET(r_addent);
 }

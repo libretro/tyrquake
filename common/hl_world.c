@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <math.h>
 #include <string.h>
 
+#include "forget.h"
 #include "quakedef.h"
 #include "console.h"
 #include "hl_local.h"
@@ -44,6 +45,7 @@ typedef struct hl_area_s {
 
 static hl_area_t hl_areas[AREA_NODES];
 static int hl_numareas;
+static int hl_touching;		/* how deep one touch is in another */
 
 static hl_link_t hl_links[HL_EDICTS];
 #define EDICT_OF(l) ((HL_Edict((l) - hl_links)))
@@ -294,7 +296,6 @@ HL_SetAbsBox(hl_edict_t *e)
 void
 HL_LinkEdict(hl_edict_t *e, qboolean touch)
 {
-    static int touching;
     hl_area_t *a;
 
     HL_UnlinkEdict(e);
@@ -324,10 +325,10 @@ HL_LinkEdict(hl_edict_t *e, qboolean touch)
     }
     Link_Before(&hl_links[HL_NUM(e)], EV2(e)->solid == SOLID_TRIGGER ? &a->triggers : &a->solids);
 
-    if (touch && !touching) {
-	touching = 1;
+    if (touch && !hl_touching) {
+	hl_touching = 1;
 	HL_TouchAreas(e, hl_areas);
-	touching = 0;
+	hl_touching = 0;
     }
 }
 
@@ -788,4 +789,13 @@ HL_TraceTexture(const model_t *m, const vec3_t origin, const vec3_t angles,
     HL_IntoModel(start, origin, angles, from);
     HL_IntoModel(end, origin, angles, to);
     return HL_TextureIn(m, m->nodes + m->hulls[0].firstclipnode, from, to);
+}
+
+/* (forget.h) */
+void HL_WorldForget(void)
+{
+   FORGET(hl_areas);
+   FORGET(hl_numareas);
+   FORGET(hl_links);
+   FORGET(hl_touching);
 }

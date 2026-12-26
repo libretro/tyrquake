@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_alias.c: routines for setting up to draw alias models */
 
+#include "forget.h"
 #include "console.h"
 #include "cvar.h"
 #include "model.h"
@@ -712,22 +713,23 @@ R_AliasOwnLight(const entity_t *e, alight_t *light)
     return true;
 }
 
+static byte shade_made[VID_GRADES * 256];	/* R_AliasShade's, for */
+static int  shade_last;				/* this shade */
+
 /* The tint of an entity, over the colours that light makes */
 static byte *
 R_AliasShade(const entity_t *e)
 {
-    static byte made[VID_GRADES * 256];
-    static int last;
     int i;
 
     if (!e->colorshade || !r_tinttab)
 	return e->colormap;
-    if (last != e->colorshade) {
-	last = e->colorshade;
+    if (shade_last != e->colorshade) {
+	shade_last = e->colorshade;
 	for (i = 0; i < VID_GRADES * 256; i++)
-	    made[i] = r_tinttab[(last << 8) + ((const byte *)vid.colormap)[i]];
+	    shade_made[i] = r_tinttab[(shade_last << 8) + ((const byte *)vid.colormap)[i]];
     }
-    return made;
+    return shade_made;
 }
 
 /*
@@ -2081,4 +2083,13 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     a.shadow     = r_shadows.value != 0.0f && !a.viewmodel
 		 && R_AliasShadowFloor(e, &a.floor_z);
     hw_render_alias(&a);
+}
+
+/* (forget.h) */
+void R_AliasForget(void)
+{
+   FORGET(r_overtab);
+   FORGET(r_tinttab);
+   FORGET(shade_made);
+   FORGET(shade_last);
 }

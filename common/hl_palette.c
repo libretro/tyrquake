@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <stdlib.h>
 #include <string.h>
 
+#include "forget.h"
 #include "quakedef.h"
 #include "client.h"
 #include "console.h"
@@ -448,4 +449,18 @@ HL_DropColours(void)
     V_ResetPalette();
     if (g_rhi && g_rhi->notify_cache_invalidate)
 	g_rhi->notify_cache_invalidate(NULL, -1);
+}
+
+/* (forget.h) */
+void HL_PaletteForget(void)
+{
+   FORGET(view_palette);
+   FORGET(view_map);
+   FORGET(hl_owncolours);
+   FORGET(identity);
+   FORGET(level_palette);
+   FORGET(level_map);
+   FORGET(nearest);
+   FORGET(num_points);
+   FORGET(sort_axis);
 }

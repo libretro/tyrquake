@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
@@ -1239,4 +1240,17 @@ void Memory_Init(void *buf, int size)
    Cmd_AddCommand("flush", Cache_Flush);
    Cmd_AddCommand("cache", Cache_f);
    Cmd_AddCommand("zone_check", Z_CheckHeap);
+}
+
+/* (forget.h) */
+void Z_Forget(void)
+{
+   FORGET(mainzone);
+   FORGET(hunk_base);
+   FORGET(hunk_size);
+   FORGET(hunk_low_used);
+   FORGET(hunk_high_used);
+   FORGET(hunk_tempactive);
+   FORGET(hunk_tempmark);
+   FORGET(cache_head);
 }

@@ -22,6 +22,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* Quake is a trademark of Id Software, Inc., (c) 1996 Id Software, Inc. All */
 /* rights reserved. */
 
+#include "forget.h"
 #include "quakedef.h"
 #include "host.h"
 #include "client.h"
@@ -665,4 +666,29 @@ CL_InputState(state_t *st)
     }
     State_Word(st, &in_impulse);
     State_Word(st, &walkstate);
+}
+
+/* (forget.h) */
+void CL_InputForget(void)
+{
+   FORGET(in_klook);
+   FORGET(in_mlook);
+   FORGET(in_left);
+   FORGET(in_right);
+   FORGET(in_forward);
+   FORGET(in_back);
+   FORGET(in_lookup);
+   FORGET(in_lookdown);
+   FORGET(in_moveleft);
+   FORGET(in_moveright);
+   FORGET(in_strafe);
+   FORGET(in_speed);
+   FORGET(in_togglewalk);
+   FORGET(in_use);
+   FORGET(in_jump);
+   FORGET(in_attack);
+   FORGET(in_up);
+   FORGET(in_down);
+   FORGET(in_impulse);
+   walkstate = 1;
 }

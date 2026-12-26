@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* view.c -- player eye positioning */
 
+#include "forget.h"
 #include "bspfile.h"
 #include "client.h"
 #include "cmd.h"
@@ -307,6 +308,11 @@ cvar_t v_gamma      = { "gamma",      "0.95", true };
 cvar_t v_brightness = { "brightness", "0.0",  true };
 cvar_t v_contrast   = { "contrast",   "1.0",  true };
 
+/* What it was made for */
+static float oldgammavalue      = -1.0f;
+static float oldcontrastvalue   = -1.0f;
+static float oldbrightnessvalue = -2.0f;	/* outside any legal range */
+
 byte gammatable[256];		/* palette is sent through this; folds
 				 * brightness + contrast + gamma into a
 				 * single LUT, applied per channel by
@@ -359,10 +365,6 @@ V_CheckGamma
 */
 static qboolean V_CheckGamma(void)
 {
-   static float oldgammavalue      = -1.0f;
-   static float oldcontrastvalue   = -1.0f;
-   static float oldbrightnessvalue = -2.0f;	/* outside any legal range */
-
    if (v_gamma.value      == oldgammavalue
     && v_contrast.value   == oldcontrastvalue
     && v_brightness.value == oldbrightnessvalue)
@@ -1110,4 +1112,24 @@ V_State(state_t *st)
     for (j = 0; j < 3; j++)
 	State_Range(st, &cshift_empty.destcolor[j], 0, 255);
     State_Range(st, &cshift_empty.percent, 0, 256);
+}
+
+/* (forget.h) */
+void V_Forget(void)
+{
+   FORGET(v_dmg_time);
+   FORGET(v_dmg_roll);
+   FORGET(v_dmg_pitch);
+   FORGET(v_oldz);
+   FORGET(v_stepz);
+   FORGET(v_step_elapsed);
+   FORGET(old_velocity_z);
+   FORGET(gun_oldyaw);
+   FORGET(gun_oldpitch);
+   FORGET(v_shown);
+   FORGET(gammatable);
+   old_health         = 100;
+   oldgammavalue      = -1.0f;
+   oldcontrastvalue   = -1.0f;
+   oldbrightnessvalue = -2.0f;
 }

@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* cl_main.c  -- client main loop */
 
+#include "forget.h"
 #include "client.h"
 #include "cmd.h"
 #include "console.h"
@@ -1132,4 +1133,22 @@ CL_State(state_t *st)
          CL_EntityState(st, &cl_entities[i]);
    }
    State_Sizebuf(st, &cls.message);
+}
+
+/* (forget.h) */
+void CL_Forget(void)
+{
+   FORGET(cls);
+   FORGET(cl);
+   FORGET(cl_efrags);
+   FORGET(cl_entities);
+   FORGET(cl_static_entities);
+   FORGET(cl_lightstyle);
+   FORGET(cl_dlights);
+   FORGET(cl_numvisedicts);
+   FORGET(cl_visedicts);
+   FORGET(cl_persist_gibs);
+   FORGET(cl_persist_gib_count);
+   FORGET(cl_persist_gib_next);
+   FORGET(cl_persist_gib_seq);
 }

@@ -13,6 +13,7 @@ See the GNU General Public License for more details.
 */
 /* h2_effect.c -- the smoke, sparks, beams and rain of Hexen II */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
 #include "savestate.h"
@@ -2099,4 +2100,14 @@ H2_EffectState(state_t *st)
     }
     if (st->failed && st->loading)
 	H2_CL_ClearEffects();
+}
+
+/* (forget.h) */
+void H2_EffectForget(void)
+{
+   FORGET(EffectEntities);
+   FORGET(EntityUsed);
+   FORGET(EffectEntityCount);
+   FORGET(cl_Streams);
+   FORGET(StreamEntityCount);
 }

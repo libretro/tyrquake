@@ -413,6 +413,20 @@ the reasons.
   picture and sample for sample, and loads states over other levels, from
   the other byte order, and damaged.
 
+## One game after another
+
+The core may stay loaded from one game to the next: it is linked into its
+frontend on the consoles, and not every system lets go of a library.
+
+- **A game begins as if it were the first.** `Host_Shutdown` has each file
+  put its variables back as they were compiled (`common/forget.h`). A new
+  `static` that is read before a game has set it is cleared there, and so
+  is any pointer into the heap, which is freed behind it. One inside a
+  function cannot be reached: it goes to the top of the file.
+- **What is not the heap's is given back**: memory, files, sockets.
+- `tools/ci_render.sh` plays each game behind each other one and compares
+  every frame and sample with the game alone (`headless --before`).
+
 ## Memory
 
 - **`Sys_Error` comes back.** It logs and returns, so the line after it

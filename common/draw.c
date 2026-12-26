@@ -21,6 +21,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* draw.c -- this is the only file outside the refresh that touches the */
 /* vid buffer */
 
+#include "forget.h"
 #include "compat/strl.h"
 #include "common.h"
 #include "console.h"
@@ -343,16 +344,16 @@ static void Draw_Generate18BPPTable (void)
 	}
 }
 
+static byte draw_made[768];	/* the palette they were made for */
+static qboolean draw_ready;
+
 /* For the palette that the view is in now, unless they are already */
 void Draw_ColourTables(void)
 {
-    static byte made[768];
-    static qboolean ready;
-
-    if (ready && !memcmp(made, view_palette, sizeof(made)))
+    if (draw_ready && !memcmp(draw_made, view_palette, sizeof(draw_made)))
 	return;
-    memcpy(made, view_palette, sizeof(made));
-    ready = true;
+    memcpy(draw_made, view_palette, sizeof(draw_made));
+    draw_ready = true;
     VID_SetPalette2((byte *)view_palette);
     Draw_Generate18BPPTable();
 }
@@ -1413,4 +1414,17 @@ Call after completing any disc IO
 void Draw_EndDisc(void)
 {
     D_EndDirectRect(vid.width - 24, 0, 24, 24);
+}
+
+/* (forget.h) */
+void Draw_Forget(void)
+{
+   FORGET(r_rectdesc);
+   FORGET(draw_chars);
+   FORGET(draw_disc);
+   FORGET(draw_backtile);
+   FORGET(menu_cachepics);
+   FORGET(menu_numcachepics);
+   FORGET(draw_made);
+   FORGET(draw_ready);
 }

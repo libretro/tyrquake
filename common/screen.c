@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include <string.h>
@@ -140,6 +141,7 @@ qboolean scr_drawloading;
  * alongside the other realtime-domain countdowns; reset to 0 at the
  * top of each loading sequence. */
 static float scr_disabled_time;
+static float old_viewsize, old_fov;	/* what the view was laid out for */
 
 
 /* ============================================================================= */
@@ -722,7 +724,6 @@ needs almost the entire 256k of stack space!
 void
 SCR_UpdateScreen(void)
 {
-   static float old_viewsize, old_fov;
    vrect_t vrect;
 
    if (scr_block_drawing)
@@ -935,4 +936,33 @@ SCR_State(state_t *st)
 	clearconsole = clearnotify = 0;
 	Sbar_Changed();
     }
+}
+
+/* (forget.h) */
+void SCR_Forget(void)
+{
+   FORGET(scr_initialized);
+   FORGET(scr_copytop);
+   FORGET(scr_copyeverything);
+   FORGET(scr_con_current);
+   FORGET(scr_conlines);
+   FORGET(scr_fullupdate);
+   FORGET(clearconsole);
+   FORGET(clearnotify);
+   FORGET(scr_vrect);
+   FORGET(scr_disabled_for_loading);
+   FORGET(scr_block_drawing);
+   FORGET(pconupdate);
+   FORGET(scr_unseen);
+   FORGET(scr_net);
+   FORGET(scr_centerstring);
+   FORGET(scr_centertime_start);
+   FORGET(scr_centertime_off);
+   FORGET(scr_center_lines);
+   FORGET(scr_erase_lines);
+   FORGET(scr_erase_center);
+   FORGET(scr_drawloading);
+   FORGET(scr_disabled_time);
+   FORGET(old_viewsize);
+   FORGET(old_fov);
 }

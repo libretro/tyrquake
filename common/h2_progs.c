@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
  * Out of Hammer of Thyrion (uHexen2), for this core.
  */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "savestate.h"
 
@@ -2919,4 +2920,29 @@ H2_ED_State(state_t *st)
     if (st->loading)
 	for (; n < H2_MAX_EDICTS; n++)
 	    memset(H2_EDICT_NUM(n), 0, h2_pr_edict_size);
+}
+
+/* (forget.h) */
+void H2_ProgsForget(void)
+{
+   FORGET(h2_pr_depth);
+   FORGET(h2_localstack_used);
+   FORGET(h2_progs);
+   FORGET(h2_pr_functions);
+   FORGET(h2_pr_strings);
+   FORGET(pr_stringssize);
+   FORGET(pr_knownstrings);
+   FORGET(pr_maxknownstrings);
+   FORGET(pr_numknownstrings);
+   FORGET(h2_pr_fielddefs);
+   FORGET(h2_pr_globaldefs);
+   FORGET(h2_pr_statements);
+   FORGET(h2_pr_globals);
+   FORGET(h2_sv_globals);
+   FORGET(h2_pr_edict_size);
+   FORGET(h2_is_progs_v6);
+   FORGET(h2_ignore_precache);
+   FORGET(h2_pr_crc);
+   FORGET(RemoveBadReferences);
+   FORGET(h2_gefvCache);
 }

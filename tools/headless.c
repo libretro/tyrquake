@@ -50,6 +50,14 @@
  * fifty: with --expect-audio the run fails unless the core still gets
  * all of its audio across.
  *
+ * --before N:FILE plays another game first, for N frames, and puts it
+ * away; the core stays loaded, as one that is linked into its frontend
+ * does, and its saves and settings are in the directory of --save with
+ * "_before" behind its name.  It can be given up to eight times.
+ * One that cannot be loaded is as good.  --before-opt K=V is a core option of theirs.  What is written and counted
+ * is of the last game alone, which is to be as if it were the first; the
+ * run fails on a socket that the core has left open.
+ *
  * Save states: --run-ahead N runs the core as RetroArch's run-ahead does,
  * every frame followed by a save, N frames that are not heard and of
  * which the last is shown, and a load.  --hashes FILE writes the number
@@ -86,6 +94,9 @@
  */
 #include <math.h>
 #include <stdio.h>
+#ifdef __linux__
+#include <unistd.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 #include <stdarg.h>
@@ -142,6 +153,9 @@ static int   tick;
 static int   dump_near = -1;	/* --near */
 static int   av_enable = 3;	/* RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE */
 static FILE *hash_file;
+static int before_playing;	/* a game of --before */
+static const char *before_opt;	/* a core option of those alone, k=v */
+static char before_save[1024];	/* and where it saves */
 #define MAX_HOLDS 16
 static int   hold_id[MAX_HOLDS], hold_from[MAX_HOLDS], hold_to[MAX_HOLDS], hold_count;
 static int   want_gl;      /* 1 compat, 2 core */
@@ -833,10 +847,11 @@ static void write_ppm(const uint8_t *rgb, unsigned w, unsigned h)
    FILE *f;
    if (!(av_enable & 1))
       return;
-   if (hash_file && in_run)
+   if (hash_file && in_run && !before_playing)
       fprintf(hash_file, "%d %016llx\n", tick,
             (unsigned long long)fnv(rgb, (size_t)w * h * 3, 1469598103934665603ull));
-   frame_hash_acc = fnv(rgb, (size_t)w * h * 3, frame_hash_acc ? frame_hash_acc : 1469598103934665603ull);
+   if (!before_playing)
+      frame_hash_acc = fnv(rgb, (size_t)w * h * 3, frame_hash_acc ? frame_hash_acc : 1469598103934665603ull);
    if (expect_backend)
    {
       size_t k, n = (size_t)w * h;
@@ -1375,6 +1390,8 @@ static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
 static size_t audio_batch(const int16_t *d, size_t f)
 {
    size_t i;
+   if (before_playing)
+      return f;
    f = audio_take(f);
    for (i = 0; i < f * 2; i++)
    {
@@ -1397,6 +1414,8 @@ static size_t audio_batch(const int16_t *d, size_t f)
 static size_t audio_batch_float(const float *d, size_t f)
 {
    size_t i;
+   if (before_playing)
+      return f;
    f = audio_take(f);
    for (i = 0; i < f * 2; i++)
    {
@@ -1456,7 +1475,7 @@ static bool env_cb(unsigned cmd, void *data)
          *(const char **)data = sys_dir;
          return true;
       case RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY:
-         *(const char **)data = save_dir;
+         *(const char **)data = before_playing ? before_save : save_dir;
          return true;
       case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY:
       {
@@ -1474,6 +1493,12 @@ static bool env_cb(unsigned cmd, void *data)
       {
          struct retro_variable *v = (struct retro_variable *)data;
          int i;
+         if (before_playing && before_opt && !strncmp(before_opt, v->key, strlen(v->key))
+               && before_opt[strlen(v->key)] == '=')
+         {
+            v->value = before_opt + strlen(v->key) + 1;
+            return true;
+         }
          for (i = 0; i < opt_count; i++)
             if (!strcmp(opt_key[i], v->key))
             {
@@ -1577,8 +1602,29 @@ static void *read_file(const char *path, size_t *size)
    return p;
 }
 
+/* The sockets that are open in this process (where /proc says so) */
+static int sockets_open(void)
+{
+   int n = 0;
+#ifdef __linux__
+   int fd;
+   for (fd = 0; fd < 1024; fd++)
+   {
+      char path[64], what[64];
+      ssize_t len;
+      snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+      len = readlink(path, what, sizeof(what) - 1);
+      if (len > 7 && !strncmp(what, "socket:", 7))
+         n++;
+   }
+#endif
+   return n;
+}
+
 int main(int argc, char **argv)
 {
+   const char *before[8];
+   int before_count = 0, sockets;
    int run_ahead = 0, state_check = 0, state_times = 0, refused = 0, k;
    int save_at = -1, load_at = -1;
    const char *save_path = NULL, *load_path = NULL;
@@ -1630,6 +1676,8 @@ int main(int argc, char **argv)
       }
       else if (!strcmp(argv[i], "--expect") && i + 1 < argc) expect_backend = argv[++i];
       else if (!strcmp(argv[i], "--quiet")) quiet = 1;
+      else if (!strcmp(argv[i], "--before-opt") && i + 1 < argc) before_opt = argv[++i];
+      else if (!strcmp(argv[i], "--before") && i + 1 < argc && before_count < 8) before[before_count++] = argv[++i];
       else if (!strcmp(argv[i], "--run-ahead") && i + 1 < argc) run_ahead = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--state-check") && i + 1 < argc) state_check = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--state-times")) state_times = 1;
@@ -1707,6 +1755,39 @@ int main(int argc, char **argv)
    core.set_audio_sample_batch(audio_batch);
    core.set_input_poll(input_poll);
    core.set_input_state(input_state);
+   sockets = sockets_open();
+   snprintf(before_save, sizeof(before_save), "%s_before", save_dir);
+   before_playing = 1;
+   for (i = 0; i < before_count; i++)
+   {
+      const char *file = strchr(before[i], ':');
+      core.init();
+      memset(&gi, 0, sizeof(gi));
+      gi.path = file ? file + 1 : before[i];
+      if (!core.load_game(&gi))
+      {
+         core.deinit();
+         hw_active = 0;
+         continue;
+      }
+      core.get_system_av_info(&av);
+      if (hw_active && hw.context_reset)
+         hw.context_reset();
+      av_enable = 3;
+      for (k = 0; k < atoi(before[i]); k++)
+         core.run();
+      if (hw_active)
+      {
+         if (want_vulkan)
+            vkDeviceWaitIdle(vk_dev);
+         if (hw.context_destroy)
+            hw.context_destroy();
+      }
+      core.unload_game();
+      core.deinit();
+      hw_active = 0;
+   }
+   before_playing = 0;
    core.init();
    memset(&gi, 0, sizeof(gi));
    gi.path = content;
@@ -1837,6 +1918,11 @@ int main(int argc, char **argv)
    }
    core.unload_game();
    core.deinit();
+   if (sockets_open() > sockets)
+   {
+      fprintf(stderr, "the core left a socket open\n");
+      return 13;
+   }
 #ifdef HAVE_METAL
    if (want_mtl)
    {

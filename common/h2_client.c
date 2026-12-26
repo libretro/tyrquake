@@ -13,6 +13,7 @@ See the GNU General Public License for more details.
 */
 /* h2_client.c -- Hexen II for the one who plays it */
 
+#include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
 #include "hl_api.h"
@@ -944,4 +945,13 @@ H2_CL_State(state_t *st)
     State_Words(st, h2_seen, sizeof(h2_seen) / 4);
     H2_HudState(st);
     H2_EffectState(st);
+}
+
+/* (forget.h) */
+void H2_ClientForget(void)
+{
+   FORGET(h2_client);
+   FORGET(h2_seen);
+   FORGET(h2_crouch);
+   FORGET(h2_roll);
 }

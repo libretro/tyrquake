@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_sky.c */
 
+#include "forget.h"
 #include "quakedef.h"
 #include "r_local.h"
 #include "d_local.h"
@@ -85,4 +86,12 @@ R_SetSkyFrame(void)
     temp = SKYSIZE * s1 * s2;
 
     skytime = (float)(cl.time - ((int)(cl.time / temp) * temp));
+}
+
+/* (forget.h) */
+void R_SkyForget(void)
+{
+   FORGET(skytime);
+   FORGET(r_skysource);
+   FORGET(r_skydirect);
 }

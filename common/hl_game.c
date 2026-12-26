@@ -54,6 +54,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <file/file_path.h>
 #include <streams/file_stream.h>
 
+#include "forget.h"
 #include "compat/strl.h"
 
 #include "quakedef.h"
@@ -582,34 +583,35 @@ HL_MemGets(byte *file, int size, int *pos, char *buf, int bufsize)
     return buf;
 }
 
+static struct { char name[13], type; } hl_surfs[512];	/* sound/materials.txt */
+static int hl_numsurfs = -1;			/* -1: not read yet */
+
 /* The letter sound/materials.txt has for a texture: 'C', concrete, for all
  * it does not have */
 char
 HL_TextureType(const char *name)
 {
-    static struct { char name[13], type; } known[512];
-    static int count = -1;
     int i;
 
-    if (count < 0) {
+    if (hl_numsurfs < 0) {
 	char *text = (char *)HL_LoadFile("sound/materials.txt", NULL), *line, *next;
-	count = 0;
-	for (line = text; line && *line && count < 512; line = next) {
+	hl_numsurfs = 0;
+	for (line = text; line && *line && hl_numsurfs < 512; line = next) {
 	    char type[4], tex[32];
 	    next = strchr(line, '\n');
 	    if (next)
 		*next++ = 0;
 	    if (line[0] == '/' || sscanf(line, "%3s %31s", type, tex) != 2)
 		continue;
-	    known[count].type = (char)(type[0] >= 'a' ? type[0] - 32 : type[0]);
-	    strlcpy(known[count].name, tex, sizeof(known[0].name));
-	    count++;
+	    hl_surfs[hl_numsurfs].type = (char)(type[0] >= 'a' ? type[0] - 32 : type[0]);
+	    strlcpy(hl_surfs[hl_numsurfs].name, tex, sizeof(hl_surfs[0].name));
+	    hl_numsurfs++;
 	}
 	free(text);
     }
-    for (i = 0; i < count; i++)
-	if (!strncasecmp(known[i].name, name, 12))
-	    return known[i].type;
+    for (i = 0; i < hl_numsurfs; i++)
+	if (!strncasecmp(hl_surfs[i].name, name, 12))
+	    return hl_surfs[i].type;
     return 'C';
 }
 
@@ -736,6 +738,7 @@ static void
 HL_DropGame(void)
 {
     HL_CloseGuest();
+    HL_ClientDropFiles();
     HL_NetForget();
     HL_PhysicsShutdown();
     hl_edicts = NULL;
@@ -1078,24 +1081,25 @@ HL_InPvs(const hl_edict_t *e, const leafbits_t *pvs)
     return false;
 }
 
+static int hl_looked_from = 1;	/* one player after another, where there are more */
+
 static hl_edict_t *
 HL_FindClientInPvs(hl_edict_t *e)
 {
     /* (where he was when he was last looked for: every tenth of a second) */
-    static int which = 1;	/* (one after the other, where there are more) */
     hl_edict_t *p;
     vec3_t eye;
     int i;
 
     if (hl_net.maxplayers == 1)
-	which = 1;
+	hl_looked_from = 1;
     else if (hls.time - hls.seen_time >= 0.1)
 	for (i = 0; i < hl_net.maxplayers; i++) {
-	    which = which % hl_net.maxplayers + 1;
-	    if (!HL_Edict(which)->isfree && EV1(HL_Edict(which))->data)
+	    hl_looked_from = hl_looked_from % hl_net.maxplayers + 1;
+	    if (!HL_Edict(hl_looked_from)->isfree && EV1(HL_Edict(hl_looked_from))->data)
 		break;
 	}
-    p = HL_Edict(which);
+    p = HL_Edict(hl_looked_from);
     if (hls.time - hls.seen_time >= 0.1) {
 	hls.seen_time = hls.time;
 	hls.seen_from = NULL;
@@ -3029,4 +3033,23 @@ HL_Frame(void)
     hls.time += host_frametime;
     HL_NetFrameEnds();
     HL_ServerExecute();
+}
+
+/* (forget.h) */
+void HL_GameForget(void)
+{
+   FORGET(hls);
+   FORGET(hl_strings_used);
+   FORGET(hl_string_hash);
+   FORGET(hl_usermsgs);
+   FORGET(hl_msg_size);
+   FORGET(hl_msg_type);
+   FORGET(hl_msg_dest);
+   FORGET(hl_msg_to);
+   FORGET(hl_command_ent);
+   FORGET(hl_commands);
+   FORGET(hl_playable);
+   FORGET(hl_carry);
+   hl_looked_from = 1;
+   hl_numsurfs    = -1;
 }
