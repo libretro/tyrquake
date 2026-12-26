@@ -263,6 +263,9 @@ extern client_state_t cl;
 
 /* FIXME, allocate dynamically */
 extern efrag_t cl_efrags[MAX_EFRAGS];
+/* No server has run for as long: what is counted in fractions of a second
+ * fits an int up to there. */
+#define CL_TIME_MOST 10000000.0f
 extern entity_t cl_entities[MAX_EDICTS];
 extern entity_t cl_static_entities[MAX_STATIC_ENTITIES];
 extern lightstyle_t cl_lightstyle[MAX_LIGHTSTYLES];

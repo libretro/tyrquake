@@ -95,6 +95,12 @@ run "vulkan compute"                    "" --vulkan --validate \
 # (Every Vulkan case also fails on any wait for the GPU inside retro_run.)
 run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
     --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+# Numbers from a server that index nothing: they are survived.
+python3 tools/particle_demo.py "${DATA}/id1/pak0.pak" "${DATA}/id1/odd.dem" odd || fail=1
+CFG='playdemo odd\n'
+run "a server's odd numbers" "" --expect software
+rm -f "${DATA}/id1/odd.dem"
+CFG='playdemo demo1\n'
 # Particles by the thousand at the same few pixels: whose colour shows must
 # not depend on which thread of the GPU comes first (a software GPU of more
 # threads than there are cores has them come in any order), and is the one

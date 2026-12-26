@@ -927,7 +927,9 @@ static void V_CalcRefdef(void)
    else if (scr_viewsize.value == 80)
       view->origin[2] += 0.5;
 
-   view->model = cl.model_precache[cl.stats[STAT_WEAPON]];
+   /* (as a server, a demo or a state has it: any number) */
+   view->model = (unsigned)cl.stats[STAT_WEAPON] < MAX_MODELS
+      ? cl.model_precache[cl.stats[STAT_WEAPON]] : NULL;
    view->frame = cl.stats[STAT_WEAPONFRAME];
    view->colormap = vid.colormap;
 

@@ -1159,6 +1159,7 @@ CL_ParseServerMessage(void)
    int i;
    unsigned int bits;
    byte colors;
+   float now;
 
    /**/
    /* if recording demos, copy the message out */
@@ -1202,7 +1203,9 @@ CL_ParseServerMessage(void)
 
          case svc_time:
             cl.mtime[1] = cl.mtime[0];
-            cl.mtime[0] = MSG_ReadFloat();
+            now = MSG_ReadFloat();
+            if (now >= 0 && now < CL_TIME_MOST)	/* (nor is it NaN) */
+               cl.mtime[0] = now;
             break;
 
          case svc_clientdata:
