@@ -57,7 +57,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "zone.h"
 
 /* (goes up with every change to what is sent) */
-#define NET_PROTOCOL 1
+#define NET_PROTOCOL 2
 
 /* From who has the game */
 enum { HS_LEVEL = 1, HS_BYE, HS_BASES, HS_GO, HS_FRAME, HS_MESSAGE, HS_SOUND, HS_EVENT,
@@ -66,6 +66,9 @@ enum { HS_LEVEL = 1, HS_BYE, HS_BASES, HS_GO, HS_FRAME, HS_MESSAGE, HS_SOUND, HS
 /* To him.  (The second is Quake's clc_disconnect.) */
 enum { HC_MOVE = 1, HC_BYE, HC_READY, HC_INFO, HC_COMMAND, HC_BASES };
 
+#define NET_PAST     128	/* places of a player that are kept, and how much */
+#define NET_APART    0.004	/* time is between two at the least */
+#define NET_BACK     0.5	/* no shot is made further back than this */
 #define NET_LAST     0xffff	/* after the last of a list */
 #define NET_COMMANDS 64		/* of his own that may be on the way */
 #define NET_AGAIN    4		/* a command is sent so many times */
@@ -379,7 +382,16 @@ WHO HAS THE GAME
 */
 enum { AT_FREE, AT_LEVEL, AT_BASES, AT_READY, AT_PLAY };
 
+/* Where a player was */
 typedef struct {
+    double time;
+    vec3_t origin;
+    qboolean fresh;		/* he had been put there, or was not there before */
+} net_past_t;
+
+typedef struct {
+    net_past_t past[NET_PAST];
+    unsigned numpast;
     qsocket_t *sock;
     int stage;			/* what he has been sent */
     int base;			/* the next entity whose beginning he is sent */
@@ -776,6 +788,8 @@ HL_NetLevelBegins(void)
     if (!Net_Hosting())
 	return;
     net_level++;
+    for (i = 0; i < hl_net.maxplayers; i++)
+	net_players[i].numpast = 0;
     net_levelsum = Net_LevelSum();
     memset(net_bases, 0, HL_EDICTS * NE_COUNT * sizeof(int));
     for (i = hl_net.maxplayers + 1; i < hls.num_edicts; i++)
@@ -891,10 +905,115 @@ Net_Newcomers(void)
     }
 }
 
+/*
+ * Who has joined aims at where he sees the others, and that is where they
+ * were some time ago.  For his shots they are put back there, as he had them
+ * in his picture, and then where they were again.  (Not for his moves: he
+ * might come to stand in somebody.)
+ */
+static void
+Net_KeepPast(void)
+{
+    int i;
+
+    for (i = 1; i <= hl_net.maxplayers; i++) {
+	net_player_t *p = &net_players[i - 1];
+	const net_past_t *last = &p->past[(p->numpast - 1) % NET_PAST];
+	const hl_edict_t *e = HL_Edict(i);
+	net_past_t *now;
+	int k;
+
+	if (e->isfree || EV2(e)->deadflag || EV2(e)->solid == SOLID_NOT) {
+	    p->numpast = 0;
+	    continue;
+	}
+	if (p->numpast && hls.time - last->time < NET_APART && hls.time >= last->time)
+	    continue;
+	now = &p->past[p->numpast % NET_PAST];
+	now->time = hls.time;
+	now->fresh = !p->numpast || hls.time < last->time;
+	for (k = 0; k < 3; k++) {
+	    now->origin[k] = EV1(e)->origin[k];
+	    if (!now->fresh && fabsf(now->origin[k] - last->origin[k]) > 100)
+		now->fresh = true;	/* (as Net_ReadFrame has it) */
+	}
+	p->numpast++;
+    }
+}
+
+static qboolean
+Net_WhereWas(const net_player_t *p, double time, vec3_t origin)
+{
+    const net_past_t *after = NULL, *at;
+    unsigned i;
+    int k;
+
+    for (i = 1; i <= p->numpast && i <= NET_PAST; i++) {
+	at = &p->past[(p->numpast - i) % NET_PAST];
+	if (at->time <= time) {
+	    const float part = after ? (float)((time - at->time) / (after->time - at->time)) : 0;
+	    for (k = 0; k < 3; k++)
+		origin[k] = at->origin[k]
+		    + (after ? part * (after->origin[k] - at->origin[k]) : 0);
+	    return true;
+	}
+	if (at->fresh)
+	    return false;
+	after = at;
+    }
+    return false;
+}
+
+static struct {
+    int who;			/* whose shots, 0: nobody's from here */
+    double time;		/* what he saw */
+    byte moved[HL_MAXPLAYERS + 1];
+    vec3_t from[HL_MAXPLAYERS + 1], to[HL_MAXPLAYERS + 1];
+} net_back;
+
+void
+HL_NetPutBack(const hl_edict_t *shooter)
+{
+    int i;
+
+    memset(net_back.moved, 0, sizeof(net_back.moved));
+    if (!net_back.who || HL_NUM(shooter) != net_back.who || !HL_CvarValue("sv_unlag"))
+	return;
+    for (i = 1; i <= hl_net.maxplayers; i++) {
+	hl_edict_t *e = HL_Edict(i);
+	if (i == net_back.who || e->isfree || EV2(e)->deadflag
+	    || !Net_WhereWas(&net_players[i - 1], net_back.time, net_back.to[i]))
+	    continue;
+	net_back.moved[i] = true;
+	VectorCopy(EV1(e)->origin, net_back.from[i]);
+	VectorCopy(net_back.to[i], EV1(e)->origin);
+	HL_LinkEdict(e, false);
+    }
+}
+
+void
+HL_NetPutForth(void)
+{
+    int i;
+
+    for (i = 1; i <= hl_net.maxplayers; i++) {
+	hl_edict_t *e = HL_Edict(i);
+	if (!net_back.moved[i])
+	    continue;
+	net_back.moved[i] = false;
+	/* (unless the game has put him somewhere) */
+	if (e->isfree || !VectorCompare(EV1(e)->origin, net_back.to[i]))
+	    continue;
+	VectorCopy(net_back.from[i], EV1(e)->origin);
+	HL_LinkEdict(e, false);
+    }
+}
+
 static void
 Net_RunCommands(net_player_t *p)
 {
     const unsigned last = (unsigned)MSG_ReadLong();
+    const float seen = Net_ReadFloat();
     const int count = MSG_ReadByte();
     hl_edict_t *e = HL_Edict((int)(p - net_players) + 1);
     const double now = hls.player_time;
@@ -912,7 +1031,12 @@ Net_RunCommands(net_player_t *p)
 	if (p->stage != AT_PLAY || p->clock + cmd.msec * 0.001 > hls.time + 0.1)
 	    continue;
 	hls.player_time = p->clock;
+	net_back.who = (int)(p - net_players) + 1;
+	/* (that is of the last, and the ones before were made earlier) */
+	net_back.time = seen - (count - 1 - i) * cmd.msec * 0.001;
+	net_back.time = qclamp(net_back.time, hls.time - NET_BACK, hls.time);
 	HL_RunPlayer(e, &cmd);
+	net_back.who = 0;
 	p->clock = hls.player_time;
 	if (HL_GuestParked())
 	    break;
@@ -1098,6 +1222,7 @@ HL_NetFrameEnds(void)
 
     if (!Net_Hosting())
 	return;
+    Net_KeepPast();
     EACH_PLAYER(p) {
 	if (!p->sock)
 	    continue;
@@ -1139,6 +1264,7 @@ typedef struct {
     qboolean ready;		/* he is in the game */
     unsigned frame;		/* the last that has come */
     double times[2];		/* its time, and that of the one before */
+    double shown;		/* when the others were where they are seen */
     int own[NO_COUNT];		/* him, as the game had him in it */
     unsigned done;		/* and which of his commands it knew of */
     unsigned count;		/* those he has made */
@@ -1524,6 +1650,7 @@ Net_ShowFrame(void)
     } else
 	hls.time = net_mine.times[0];
 
+    net_mine.shown = hls.time;
     for (i = 1; i < hls.num_edicts; i++) {
 	net_seen_t *s = &net_seen[i];
 	hl_edict_t *e = HL_Edict(i);
@@ -1595,6 +1722,7 @@ Net_SendMove(void)
     MSG_WriteByte(&b, HC_MOVE);
     MSG_WriteByte(&b, net_level);
     MSG_WriteLong(&b, (int)net_mine.count);
+    MSG_WriteFloat(&b, (float)net_mine.shown);
     MSG_WriteByte(&b, n);
     for (i = n - 1; i >= 0; i--)
 	Net_WriteCommand(&b, &net_mine.cmds[(net_mine.count - (unsigned)i) % NET_COMMANDS]);

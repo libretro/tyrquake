@@ -1792,6 +1792,18 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
         done
         grep -a -q "^0: TEST told him" "${OUT}/log" && status=1
         hl_ok ${status} "three on the link cable, and to another level"
+        # A slow line that loses datagrams: he still shoots at what he sees,
+        # which is where the other was a while ago.
+        lan 0 "maxplayers 2\nlisten 1\nmap hltest2\nw50\nw50\nw50\nw50\nw50\ntest_seen\n+forward\n"
+        lan 1 "w50\nconnect link\nw50\nw50\nw50\nw50\nw10\nw10\nw10\n+attack\nhl_where\nw10\n-attack\nw10\n+attack\nhl_where\n"
+        for line in "--lag 0" "--lag 6" "--lag 12 --loss 10"; do
+            lan_run "${CORE_NOSOCK}" 2 --frames 360 ${line} \
+                && grep -a "^1: PLAYER 1 \|TEST shot by 2" "${OUT}/log" | awk '
+                    /PLAYER/ { seen = $4 }
+                    /shot/ { off = $NF - seen; n++; if (off > 0.1 || off < -0.1) bad = 1 }
+                    END { exit bad || n != 2 }'
+            hl_ok $? "shots go where the shooter saw the other, ${line}"
+        done
         # The search for games finds one on the cable.
         lan 0 "hostname lantest\nmaxplayers 2\nlisten 1\nmap hltest2\n"
         lan 1 "w50\nslist\n"

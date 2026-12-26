@@ -56,6 +56,9 @@ void HL_NetLevelEnds(void);
 void HL_NetLevelBegins(void);
 void HL_NetFrameBegins(void);
 void HL_NetFrameEnds(void);
+/* around what a player shoots: the others where he saw them */
+void HL_NetPutBack(const hl_edict_t *shooter);
+void HL_NetPutForth(void);
 void HL_NetWaits(void);		/* a frame without either */
 char *HL_NetInfo(int num);	/* what the library sees of the infos */
 char *HL_NetPhysInfo(int num);

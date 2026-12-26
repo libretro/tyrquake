@@ -612,6 +612,10 @@ static void Command(hl_edict_t *e)
 	eng.end_section("oem_end_credits");
 	return;
     }
+    if (Same(eng.cmd_argv(0), "test_seen")) {	/* (nobody is told of a thing without a model) */
+	eng.set_model(e, "*1");
+	return;
+    }
     if (Same(eng.cmd_argv(0), "test_tell")) {
 	eng.client_printf(e, 0, "TEST told him\n");
 	return;
@@ -693,6 +697,17 @@ EXPORT void __stdcall GiveFnptrsToDll(hl_engine_t *e, hl_globals_t *g)
     globals = g;
 }
 
+/* As he begins to shoot: where the first player is for it */
+static void Shoot(hl_edict_t *e)
+{
+    static int was[33];
+    const int n = eng.index_of_edict(e), now = E2(e)->button & 1;
+    if (now && !was[n & 31])
+	eng.alert_message(1, "TEST shot by %d: 1 is at %.2f\n", n,
+			  E1(eng.ent_of_index_all(1))->origin[0]);
+    was[n & 31] = now;
+}
+
 EXPORT int GetEntityAPI2(hl_gamefuncs_t *t, int *version)
 {
     void **f = (void **)&game;
@@ -716,6 +731,7 @@ EXPORT int GetEntityAPI2(hl_gamefuncs_t *t, int *version)
     game.client_connect = Connect;
     game.client_put_in_server = PutInServer;
     game.client_command = Command;
+    game.player_postthink = Shoot;
     game.start_frame = Busy;
     game.description = Description;
     game.pm_move = Move;

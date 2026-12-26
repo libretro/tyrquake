@@ -1836,7 +1836,9 @@ HL_RunPlayer(hl_edict_t *e, const hl_usercmd_t *cmd)
 
     hl_globals.time = (float)hls.player_time;
     hl_globals.frametime = (float)(cmd->msec * 0.001);
+    HL_NetPutBack(e);		/* (his weapon is fired in it) */
     hl_game.player_postthink(e);
+    HL_NetPutForth();
     if (hl_game.cmd_end)
 	hl_game.cmd_end(e);
     if (EV2(e)->flags & HL_FL_KILLME)

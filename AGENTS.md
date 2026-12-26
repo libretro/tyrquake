@@ -258,6 +258,10 @@ The draw path is everything `retro_run` reaches while a level plays.
   `HL_MovePlayer`, the same function the host uses, and again from each
   answer. `hl_where` counts how many the game did not agree with: 0, but for
   being put somewhere. Anything `HL_MovePlayer` reads has to be in `net_own`.
+- **He shoots at what he sees.** That is where the others were a while ago,
+  so for `player_postthink` the host puts them back there (`HL_NetPutBack`,
+  half a second at most; `sv_unlag 0` does not) and forth again. What is read
+  of the others while a weapon fires is of then.
 - **Numbers begin again with each level,** so what is sent once says which
   level it is of (`HS_OF`, and in `HC_MOVE`): a late one would else stand
   for the newest.
@@ -459,7 +463,8 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   driver. CI builds that way too and plays a game over it.
 - **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
   to four instances of the core on libretro-common's link bus, host and
-  join, the cable pulled and put back, datagrams damaged (`--damage`),
+  join, the cable pulled and put back, datagrams damaged, lost and late
+  (`--damage`, `--loss`, `--lag`),
   failing on any breach the bus
   counts. `libretro-common/link/link_bus.c`
   is there for that tool alone and is not built into the core.

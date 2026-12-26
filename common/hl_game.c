@@ -196,6 +196,7 @@ static const char *const hl_engine_cvars[][2] = {
     { "sv_skyvec_x", "0" }, { "sv_skyvec_y", "0" },
     { "sv_skyvec_z", "0" }, { "sv_newunit", "0" },
     { "sv_spectatormaxspeed", "500" }, { "sv_cheats", "1" },
+    { "sv_unlag", "1" },
     { "sv_aim", "1" }, { "sv_allow_autoaim", "1" },
     { "sv_clienttrace", "1" }, { "sv_clipmode", "0" },
     { "violence_hblood", "1" }, { "violence_ablood", "1" },

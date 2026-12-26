@@ -26,6 +26,8 @@
  * off must not carry on by itself when the cable is back.
  *
  * --verbose shows the cores' logs, each line with its console's number.
+ * --loss PERCENT loses datagrams, --lag FRAMES brings each so much later:
+ * what a network does and a cable does not.
  * --damage SEED changes bytes in one datagram of sixteen on the way: nobody
  * may crash or stop (a console may leave the game over it).
  * --opt KEY=VALUE sets a core option on every console.
@@ -225,11 +227,16 @@ static void lk_advance_multi(unsigned c, struct retro_link_wait *const *w, unsig
 /* A datagram on its way, damaged now and then: a few bytes behind the
  * header, which says how long it is and is checked by itself. */
 static unsigned damage, damage_seed;
+/* and one that is lost, or late by so many of the sender's frames */
+static unsigned loss, loss_seed = 1, lag;
 static bool send_damaged(unsigned c, retro_link_port_t *h, uint64_t t, unsigned to,
       const void *b, size_t l)
 {
    static unsigned char copy[65536];
    int k;
+   if (loss && ((loss_seed = loss_seed * 1103515245u + 12345u) >> 16) % 100 < loss)
+      return true;
+   t += lag;       /* (a tick is a frame) */
    if (!damage || l < 12 || l > sizeof(copy)
          || (damage_seed = damage_seed * 1103515245u + 12345u) >> 16 & (damage - 1))
       return link_bus_send(bus, c, h, t, to, b, l);
@@ -482,6 +489,8 @@ int main(int argc, char **argv)
             snprintf(rate_text[rc_], sizeof(rate_text[rc_]), "%d", rr);
          }
       }
+      else if (!strcmp(argv[i], "--loss") && i + 1 < argc) loss = (unsigned)atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--lag") && i + 1 < argc) lag = (unsigned)atoi(argv[++i]);
       else if (!strcmp(argv[i], "--damage") && i + 1 < argc)
       {
          damage_seed = (unsigned)atoi(argv[++i]);
