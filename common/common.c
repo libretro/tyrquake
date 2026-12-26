@@ -1639,10 +1639,17 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
    byte *buf = NULL;			/* quiet compiler warning */
    byte *made = NULL;
    pack_t *pak = NULL;
-   int pakidx  = COM_FindPakFile(path = Standin_Name(path), &pak);
-   int len;
+   int pakidx  = -1;
+   int len     = 0;
 
-   if (pakidx >= 0)
+   path = Standin_Name(path);
+   made = Standin_File(path, &len);
+   if (!made)
+      pakidx = COM_FindPakFile(path, &pak);
+
+   if (made)
+      com_filesize = len;
+   else if (pakidx >= 0)
    {
       len = com_filesize = pak->files[pakidx].filelen;
       file_from_pak      = 1;
@@ -1651,12 +1658,7 @@ static void *COM_LoadFile(const char *path, int usehunk, unsigned long *length)
    {
       len = com_filesize = COM_FOpenFile(path, &f);  /* look for it in the filesystem or pack files */
       if (!f)
-      {
-         made = Standin_File(path, &len);
-         if (!made)
-            return NULL;
-         com_filesize = len;
-      }
+         return NULL;
    }
 
    /* Defensive: the filesize ultimately comes from the PAK

@@ -150,6 +150,30 @@ def sprite(frames, kind=1, pal=None):
     return out
 
 
+def letters():
+    """gfx.wad with Half-Life's two sorts of letters: blocks, each with a
+    column to the left of it and one to the right that are empty
+    (font_check.py)"""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from font_check import letter
+    items = []
+    for name, big, high, rows in ((b"conchars", False, 12, 128), (b"creditsfont", True, 19, 114)):
+        px = bytearray((b"\0" if big else b"\xff") * (256 * rows))
+        table, x, y = b"", 0, 0
+        for c in range(256):
+            w, first, last = letter(c, big) if 32 <= c < 128 else (0, 0, 0)
+            if x + w > 256:
+                x, y = 0, y + high
+            table += struct.pack("<Hh", y * 256 + x, w)
+            for r in range(first, last) if c > 32 else ():
+                px[(y + r) * 256 + x + 1:(y + r) * 256 + x + w - 1] = b"\xfe" * (w - 2)
+            x += w
+        pal = bytes(v for c in range(256) for v in (c, c, c))
+        items.append((name, struct.pack("<iiii", 256, rows, 0, high) + table + bytes(px)
+                      + struct.pack("<H", 256) + pal + b"\0\0"))
+    return wad3(items)
+
+
 def hud(out):
     """What is on the screen: in the sprite "blocks" the left half is light,
     the right half is half as bright.  Figure n is n + 1 rows of light."""
@@ -195,6 +219,7 @@ def hud(out):
     px = bytes(255 if 4 <= x < 60 and 4 <= y < 60 else 0 for y in range(64) for x in range(64))
     open(out + "/decals.wad", "wb").write(wad3([mark(b"{other", b"\0\0\xff", px),
                                                 mark(b"{mark", b"\xff\x10\x10", px)]))
+    open(out + "/letters.wad", "wb").write(letters())
     open(out + "/titles.txt", "w").write(
         "$position 0.25 0.5\r\n$effect 0\r\n$color 40 80 250\r\n$color2 0 0 0\r\n"
         "$fadein 0.1\r\n$holdtime 9\r\n$fadeout 1\r\n\r\n"

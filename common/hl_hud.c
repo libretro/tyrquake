@@ -41,6 +41,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cvar.h"
 #include "draw.h"
 #include "halflife.h"
+#include "hl_font.h"
 #include "hl_hud.h"
 #include "keys.h"
 #include "screen.h"
@@ -121,10 +122,7 @@ static int hud_numsheets, hud_numarts;
 static qboolean hud_ready[2];	/* the pictures are all there */
 static const hud_sheet_t *hud_pain[2], *hud_train[2];
 
-/* The letters of the titles, and the console's for a small picture */
-static const qpic_t *hud_font, *hud_smallfont;
-static struct { short s, t, w; } hud_letters[256];
-static int hud_letterheight;
+static const qpic_t *hud_smallfont;	/* see Hud_LoadFont */
 
 static int hud_size;		/* 0: those for 320, 1: for 640 */
 static int hud_scale, hud_w, hud_h;
@@ -304,60 +302,16 @@ HL_HudWeapon(const char *name)
     Hud_ReadParts(path, hud_artnames, ART_COUNT, art->parts);
 }
 
-/* gfx.wad's CREDITSFONT: 256 letters' places in a picture 256 across.  (In
- * small letters that name is Quake's own file, see COM_NotHere.) */
+/* Where the game has no letters: the console's, 8 by 8 */
 static void
 Hud_LoadFont(void)
 {
-    int len, i, j, most = 1;
-    byte *wad = HL_LoadFile("GFX.WAD", &len);
+    int i, most = 1;
     qpic_t *pic;
 
-    hud_font = NULL;
-    if (wad && len >= 12 && !memcmp(wad, "WAD3", 4)) {
-	int count, at;
-	memcpy(&count, wad + 4, 4);
-	memcpy(&at, wad + 8, 4);
-	count = LittleLong(count);
-	at = LittleLong(at);
-	for (i = 0; i < count && at >= 12 && at <= len - 32; i++, at += 32) {
-	    const byte *f;
-	    int pos, rows, high;
-	    if (strncasecmp((const char *)wad + at + 16, "CREDITSFONT", 12))
-		continue;
-	    memcpy(&pos, wad + at, 4);
-	    pos = LittleLong(pos);
-	    if (pos < 0 || pos > len - 1040)
-		break;
-	    f = wad + pos;
-	    memcpy(&rows, f + 4, 4);
-	    memcpy(&high, f + 12, 4);
-	    rows = LittleLong(rows);
-	    high = LittleLong(high);
-	    if (rows < 1 || rows > 1024 || high < 1 || high > rows
-		|| len - pos - 1040 - 2 - 768 < rows * 256)
-		break;
-	    pic = Hud_NewPic(256, rows);
-	    for (j = 0; j < rows * 256; j++) {
-		const byte c = f[1040 + j];
-		pic->data[j] = c == 255 ? 0 : f[1040 + rows * 256 + 2 + c * 3];
-	    }
-	    for (j = 0; j < 256; j++) {
-		const int ofs = f[16 + j * 4] | f[17 + j * 4] << 8;
-		const int w = f[18 + j * 4] | f[19 + j * 4] << 8;
-		hud_letters[j].s = (short)(ofs & 255);
-		hud_letters[j].t = (short)(ofs >> 8);
-		hud_letters[j].w = (short)w;
-		if ((ofs >> 8) + high > rows || (ofs & 255) + w > 256)
-		    hud_letters[j].w = 0;
-	    }
-	    hud_letterheight = high;
-	    hud_font = pic;
-	    break;
-	}
-    }
-    free(wad);
-
+    hud_smallfont = NULL;
+    if (HL_FontReady())
+	return;
     pic = Hud_NewPic(128, 128);
     for (i = 0; i < 128 * 128; i++) {
 	const byte *c = host_basepal + draw_chars[i] * 3;
@@ -426,8 +380,7 @@ HL_HudPics(void (*each)(const qpic_t *pic, qboolean light))
     for (i = 0; i < hud_numsheets; i++)
 	for (j = 0; j < hud_sheets[i].frames; j++)
 	    each(hud_sheets[i].pic[j], !hud_sheets[i].holes);
-    if (hud_font)
-	each(hud_font, true);
+    HL_FontPics(each);
     if (hud_smallfont)
 	each(hud_smallfont, true);
 }
@@ -1267,39 +1220,46 @@ Hud_DrawGotten(void)
 /*
  * Letters
  */
+static const qpic_t *
+Hud_LetterAt(int c, const drawpart_t **at)
+{
+    static drawpart_t place;
+
+    if (!hud_smallfont)
+	return HL_FontLight(hud_size, c, at);
+    place.s = (c & 15) * 8;
+    place.t = (c >> 4) * 8;
+    place.w = place.h = 8;
+    *at = &place;
+    return hud_smallfont;
+}
+
 static int
 Hud_LetterWidth(int c)
 {
-    return hud_size && hud_font ? hud_letters[c].w : 8;
+    const drawpart_t *at;
+
+    Hud_LetterAt(c, &at);
+    return at->w;
 }
 
 static int
 Hud_LineHeight(void)
 {
-    return hud_size && hud_font ? hud_letterheight : 9;
+    const drawpart_t *at;
+
+    Hud_LetterAt('A', &at);
+    return at->h + (hud_smallfont != NULL);
 }
 
 static void
 Hud_Letter(int x, int y, int c, const byte *tint)
 {
-    const qpic_t *pic = hud_size && hud_font ? hud_font : hud_smallfont;
-    drawpart_t at;
+    const drawpart_t *at;
+    const qpic_t *pic = Hud_LetterAt(c, &at);
 
-    if (c <= ' ' || !pic)
-	return;
-    if (pic == hud_font) {
-	at.s = hud_letters[c].s;
-	at.t = hud_letters[c].t;
-	at.w = hud_letters[c].w;
-	at.h = hud_letterheight;
-	if (!at.w)
-	    return;
-    } else {
-	at.s = (c & 15) * 8;
-	at.t = (c >> 4) * 8;
-	at.w = at.h = 8;
-    }
-    Draw_Part(x * hud_scale, y * hud_scale, pic, &at, hud_scale, tint);
+    if (c > ' ' && at->w)
+	Draw_Part(x * hud_scale, y * hud_scale, pic, at, hud_scale, tint);
 }
 
 /* A line of it: how many letters, which is up to the last space that lets it

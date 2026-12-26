@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "common.h"
 #include "console.h"
 #include "draw.h"
+#include "hl_font.h"
 #include "keys.h"
 #include "menu.h"
 #include "quakedef.h"
@@ -388,6 +389,13 @@ SCR_DrawCenterString(void)
 	    if (start[l] == '\n' || !start[l])
 		break;
 	x = (vid.width - l * 8 * scale) / 2;
+	if (HL_FontReady()) {
+	    j = qmin(l, remaining);
+	    HL_FontLine((vid.width - HL_FontWidth(start, l, scale)) / 2, y, start, j, 0, scale);
+	    remaining -= j;
+	    if (!remaining)
+		return;
+	} else
 	for (j = 0; j < l; j++, x += 8 * scale) {
 	    Draw_CharacterScaled(x, y, start[j], scale);
 	    if (!remaining--)

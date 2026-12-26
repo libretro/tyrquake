@@ -23,6 +23,8 @@ See the GNU General Public License for more details.
 
 void HL_Init(void);
 void HL_Shutdown(void);
+/* Whether a game library is there to be played */
+qboolean HL_HasLibrary(void);
 
 /* Whether Half-Life's game is what is being played */
 qboolean HL_Active(void);
@@ -59,6 +61,7 @@ void HL_AbandonGame(void);	/* its library is not to be asked any more */
 
 #define HL_Init() ((void)0)
 #define HL_Shutdown() ((void)0)
+#define HL_HasLibrary() (false)
 #define HL_Active() (false)
 #define HL_StartMap(map) (false)
 #define HL_StopGame() (false)

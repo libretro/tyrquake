@@ -191,6 +191,7 @@ ifeq ($(HAVE_HALFLIFE), 1)
 SOURCES_C += \
 	$(CORE_DIR)/common/hl_client.c \
 	$(CORE_DIR)/common/hl_decal.c \
+	$(CORE_DIR)/common/hl_font.c \
 	$(CORE_DIR)/common/hl_game.c \
 	$(CORE_DIR)/common/hl_hud.c \
 	$(CORE_DIR)/common/hl_move.c \

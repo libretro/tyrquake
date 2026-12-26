@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "draw.h"
+#include "hl_font.h"
 #include "keys.h"
 #include "quakedef.h"
 #include "screen.h"
@@ -414,6 +415,20 @@ DRAWING
 */
 
 
+/* One of con_linewidth letters */
+static void
+Con_DrawLine(int y, const char *text, int scale)
+{
+    int x;
+
+    if (HL_FontReady()) {
+	HL_FontLine(8 * scale, y, text, con_linewidth, 128, scale);
+	return;
+    }
+    for (x = 0; x < con_linewidth; x++)
+	Draw_CharacterScaled(((x + 1) << 3) * scale, y, text[x], scale);
+}
+
 /*
 ================
 Con_DrawInput
@@ -447,8 +462,7 @@ Con_DrawInput(void)
 
 /* draw it */
     y = con_vislines - 22 * scale;
-    for (i = 0; i < con_linewidth; i++)
-	Draw_CharacterScaled(((i + 1) << 3) * scale, y, text[i], scale);
+    Con_DrawLine(y, text, scale);
 
 /* remove cursor */
     key_lines[edit_line][key_linepos] = 0;
@@ -468,8 +482,8 @@ void Con_DrawNotify(void)
    char *text;
    float time;
    char *s;
-   int v = 0;
    int scale = SCR_GetUIScale();
+   int v = HL_FontReady() ? 2 * scale : 0;	/* (they are taller than their line) */
 
    for (i = con->current - NUM_CON_TIMES + 1; i <= con->current; i++)
    {
@@ -488,8 +502,7 @@ void Con_DrawNotify(void)
       clearnotify = 0;
       scr_copytop = 1;
 
-      for (x = 0; x < con_linewidth; x++)
-         Draw_CharacterScaled(((x + 1) << 3) * scale, v, text[x], scale);
+      Con_DrawLine(v, text, scale);
 
       v += 8 * scale;
    }
@@ -615,8 +628,7 @@ void Con_DrawConsole(int lines)
          break;		/* past scrollback wrap point */
 
       text = con->text + (row % con_totallines) * con_linewidth;
-      for (x = 0; x < con_linewidth; x++)
-         Draw_CharacterScaled(((x + 1) << 3) * scale, y, text[x], scale);
+      Con_DrawLine(y, text, scale);
    }
 
    /* draw the download bar, if needed */

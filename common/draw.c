@@ -27,9 +27,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_iface.h"
 #include "draw.h"
 #include "h2_server.h"
+#include "hl_font.h"
 #include "quakedef.h"
 #include "halflife.h"
 #include "rhi.h"
+#include "standin.h"
 #include "sys.h"
 #include "vid.h"
 #include "view.h"
@@ -366,6 +368,8 @@ void Draw_Init(void)
 	draw_backtile = (const qpic_t*)W_GetLumpName("backtile");
     }
 
+    HL_FontInit();
+
     r_rectdesc.width = draw_backtile->width;
     r_rectdesc.height = draw_backtile->height;
     r_rectdesc.ptexbytes = draw_backtile->data;
@@ -405,6 +409,8 @@ void Draw_Character(int x, int y, int num)
     if (y > vid.height - 8 || x < 0 || x > vid.width - 8)
 	return;
     if (num < 0 || num > 255)
+	return;
+    if (HL_FontChar(x, y, num, 1))
 	return;
 
     /* Phase 4o: if the active backend implements a
@@ -940,6 +946,9 @@ Draw_CharacterScaled(int x, int y, int num, int scale)
     if (scale < 1)
 	scale = 1;
 
+    if (HL_FontChar(x, y, num, scale))
+	return;
+
     if (scale == 1) {
 	Draw_Character(x, y, num);
 	return;
@@ -986,6 +995,10 @@ Draw_StringScaled(int x, int y, char *str, int scale)
 {
     if (scale < 1)
 	scale = 1;
+    if (HL_FontReady()) {
+	HL_FontLine(x, y, str, -1, 0, scale);
+	return;
+    }
     while (*str) {
 	Draw_CharacterScaled(x, y, *str, scale);
 	str++;
@@ -1009,6 +1022,10 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
     if (g_rhi && g_rhi->queue_2d_part) {
 	g_rhi->queue_2d_part(x, y, pic, part->s, part->t, part->w, part->h,
 			     scale, tint);
+	return;
+    }
+    if (g_rhi && g_rhi->queue_2d_piece && pic && !tint) {
+	g_rhi->queue_2d_piece(x, y, pic, part->s, part->t, part->w, part->h, scale);
 	return;
     }
     if (tint)
@@ -1105,7 +1122,8 @@ Draw_ConsoleBackground(int lines)
     qpic_t *conback = Draw_CachePic("gfx/conback.lmp");
 
     /* hack the version number directly into the pic */
-    Draw_ConbackString(conback, stringify(TYR_VERSION));
+    if (!Standin_Active())	/* (Half-Life's own has none) */
+	Draw_ConbackString(conback, stringify(TYR_VERSION));
 
     /* Phase 4r (re-attempt of 67c8f47 / Phase 4p, see
      * 02c3181 for the revert and 8a9268d / Phase 4q for

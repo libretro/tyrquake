@@ -17,12 +17,13 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 */
-/* standin.c -- what is made up where there is no Quake
+/* standin.c -- what is made up in the place of Quake's
  *
  * Half-Life has levels, models and sounds; the menus, the letters and the
  * colours the core draws with are files of Quake's.  Played without those,
- * from a disc of Half-Life's and nothing else, they are made here: plain
- * ones of our own.
+ * from a disc of Half-Life's and nothing else, they are made here: in
+ * Half-Life's own letters (hl_font.c), or plain ones of ours.  And they are
+ * where Quake is there as well: a game of Half-Life's looks like itself.
  */
 
 #include <stdio.h>
@@ -30,10 +31,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <string.h>
 
 #include <compat/posix_string.h>
+#include <file/file_path.h>
 
 #include "quakedef.h"
 #include "common.h"
 #include "h2_server.h"
+#include "hl_font.h"
+#include "hl_server.h"
 #include "halflife.h"
 #include "standin.h"
 #include "wad.h"
@@ -165,16 +169,19 @@ Standin_Colormap(int *size)
     return map;
 }
 
-/* A line of large letters into a picture */
-static void
+/* A line of large letters into a picture, 24 high for each time the scale;
+ * how wide it is */
+static int
 Standin_Text(byte *pic, int width, int height, int x, int y, int scale,
 	     const char *text, int light, int dark)
 {
     int c, r, i, j;
 
+    if (HL_FontReady())
+	return HL_FontInto(pic, width, height, x, y, text, light != 0xc0);
     for (; *text; text++, x += 6 * scale) {
 	const byte *l = letters[(byte)*text >= 32 && (byte)*text < 127 ? *text - 32 : 0];
-	for (c = 0; c < 5; c++)
+	for (c = 0; c < 5 && pic; c++)
 	    for (r = 0; r < 8; r++) {
 		if (!(l[c] & (1 << r)))
 		    continue;
@@ -186,6 +193,7 @@ Standin_Text(byte *pic, int width, int height, int x, int y, int scale,
 		    }
 	    }
     }
+    return x;
 }
 
 static byte *
@@ -244,6 +252,17 @@ Standin_Conback(int *size)
     return p;
 }
 
+/* By the directory it is in */
+static const char *
+Standin_Game(void)
+{
+    const char *dir = COM_HalfLifeDir(0);
+
+    dir = dir ? path_basename(dir) : "";
+    return !strcasecmp(dir, "bshift") ? "BLUE SHIFT"
+	: !strcasecmp(dir, "gearbox") ? "OPPOSING FORCE" : "HALF-LIFE";
+}
+
 static byte *
 Standin_Menu(const char *name, int *size)
 {
@@ -262,16 +281,17 @@ Standin_Menu(const char *name, int *size)
 
     for (i = 0; i < (int)(sizeof(titles) / sizeof(titles[0])); i++)
 	if (!strcmp(titles[i].name, name)) {
-	    p = Standin_Pic((int)strlen(titles[i].text) * 18, 24, 255, size);
+	    const char *text = i ? titles[i].text : Standin_Game();
+	    const int wide = Standin_Text(NULL, 0, 0, 0, 0, 3, text, 0, 0);
+	    p = Standin_Pic(wide, 24, 255, size);
 	    if (p)
-		Standin_Text(p + 8, (int)strlen(titles[i].text) * 18, 24, 0, 0, 3,
-			     titles[i].text, 0xc0, 0xc9);
+		Standin_Text(p + 8, wide, 24, 0, 0, 3, text, 0xc0, 0xc9);
 	    return p;
 	}
     if (!strcmp(name, "mainmenu") || !strcmp(name, "sp_menu")) {
 	p = Standin_Pic(240, 112, 255, size);
 	for (i = 0; p && i < 5; i++)
-	    Standin_Text(p + 8, 240, 112, 0, i * 20 + 2, 2,
+	    Standin_Text(p + 8, 240, 112, 0, i * 20 + (HL_FontReady() ? 0 : 2), 2,
 			 items[name[0] == 's'][i], 0x0e, 0x09);
 	return p;
     }
@@ -314,8 +334,8 @@ static const char standin_cfg[] =
     "bind d +moveright\nbind e +use\nbind r +reload\nbind f \"impulse 100\"\n"
     "bind q invprev\nbind MWHEELUP invprev\nbind MWHEELDOWN invnext\n+mlook\ncl_forwardspeed 400\ncl_backspeed 400\ncl_sidespeed 400\n";
 
-/* A file that is Quake's, malloc'd.  NULL: Quake is here, or it can do
- * without that one. */
+/* A file that is Quake's, malloc'd.  NULL: Quake's own is wanted, or it can
+ * do without that one. */
 byte *
 Standin_File(const char *path, int *size)
 {
@@ -431,6 +451,7 @@ void
 Standin_Init(void)
 {
     standin = false;
-    if (COM_HalfLifeDir(0) && !COM_FileExists("gfx/palette.lmp"))
+    if (COM_HalfLifeDir(0)
+	&& (HL_HasLibrary() || !COM_FileExists("gfx/palette.lmp")))
 	standin = true;
 }

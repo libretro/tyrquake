@@ -233,6 +233,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   colours for Half-Life goes through them, and Quake's never does.
   `r_hl_light 0` lights it as Quake is, which is how the suite lays the same
   level of both beside each other.
+- **Nothing of Quake's is seen in it.** Where its library is there,
+  `common/standin.c` gives the menus, the console's back, the settings and
+  the palette even with Quake beside it, and `common/hl_font.c` the letters:
+  the two sorts of `GFX.WAD`, each letter as wide as it is. A line is written
+  as a line (`Draw_StringScaled`, `HL_FontLine`), never letter by letter at 8
+  pixels, and what comes behind it asks how wide it was (`M_TextWidth`).
 - **What is added is added.** Glows and beams go through `HW_PIPE_ADD`, or
   `SPRITE_ADD` in software, and what is shown over the view through
   `HW_PIPE_2D_ADD`; laid over by their alpha they are dull lines.

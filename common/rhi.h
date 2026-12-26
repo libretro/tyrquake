@@ -619,6 +619,10 @@ typedef struct render_backend_s {
      * software renderer's picture is the one that is shown. */
     void     (*queue_2d_part)(int x, int y, const qpic_t *pic, int s, int t,
                               int w, int h, int scale, const byte *tint);
+    /* The same, where it shows the software renderer's picture with what is
+     * queued over it: for a part whose bytes are colours. */
+    void     (*queue_2d_piece)(int x, int y, const qpic_t *pic, int s, int t,
+                               int w, int h, int scale);
 } render_backend_t;
 
 /* The active backend.  Set by rhi_init(), read by every

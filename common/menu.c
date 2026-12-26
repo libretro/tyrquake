@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "console.h"
 #include "draw.h"
+#include "hl_font.h"
 #include "host.h"
 #include "input.h"
 #include "keys.h"
@@ -160,9 +161,42 @@ M_DrawCharacter(int cx, int line, int num)
 			 line * scale, num, scale);
 }
 
+/* The same in Half-Life's letters, which are not 8 wide each: what stands
+ * behind spaces is meant to end where it does in Quake's, and what stands
+ * between some to be in the middle. */
+static void
+M_FontLine(int cx, int cy, const char *str, int half)
+{
+    const int scale = SCR_GetUIScale();
+    const int len = (int)strlen(str);
+    int x = cx * scale;
+
+    if (*str == ' ') {
+	const qboolean middle = str[len - 1] == ' ';
+	while (*str == ' ')
+	    str++;
+	x += (8 * len * scale - HL_FontWidth(str, -1, scale)) / (middle ? 2 : 1);
+    }
+    HL_FontLine(x + ((vid.width - 320 * scale) >> 1), cy * scale, str, -1, half, scale);
+}
+
+/* How far what comes next is from where a text begins */
+static int
+M_TextWidth(const char *str)
+{
+    const int scale = SCR_GetUIScale();
+
+    return HL_FontReady() ? (HL_FontWidth(str, -1, scale) + scale - 1) / scale
+	: 8 * (int)strlen(str);
+}
+
 void
 M_Print(int cx, int cy, const char *str)
 {
+    if (HL_FontReady()) {
+	M_FontLine(cx, cy, str, 128);
+	return;
+    }
     while (*str) {
 	M_DrawCharacter(cx, cy, (*str) + 128);
 	str++;
@@ -173,6 +207,10 @@ M_Print(int cx, int cy, const char *str)
 void
 M_PrintWhite(int cx, int cy, const char *str)
 {
+    if (HL_FontReady()) {
+	M_FontLine(cx, cy, str, 0);
+	return;
+    }
     while (*str) {
 	M_DrawCharacter(cx, cy, *str);
 	str++;
@@ -1031,12 +1069,12 @@ static void M_Setup_Draw(void)
          12 + ((int)(realtime * 4) & 1));
 
    if (setup_cursor == 0)
-      M_DrawCharacter(168 + 8 * strlen(setup_hostname),
+      M_DrawCharacter(168 + M_TextWidth(setup_hostname),
             setup_cursor_table[setup_cursor],
             10 + ((int)(realtime * 4) & 1));
 
    if (setup_cursor == 1)
-      M_DrawCharacter(168 + 8 * strlen(setup_myname),
+      M_DrawCharacter(168 + M_TextWidth(setup_myname),
             setup_cursor_table[setup_cursor],
             10 + ((int)(realtime * 4) & 1));
 }
@@ -1515,7 +1553,7 @@ M_OptionsVideo_Draw(void)
     r = (scr_viewsize.value - 30) / (120 - 30);
     M_DrawSlider(220, 32, r);
 
-    M_Print(16, 40, "            Gamma");
+    M_Print(16, 40, "                 Gamma");
     r = (1.0 - v_gamma.value) / 0.5;
     M_DrawSlider(220, 40, r);
 
@@ -1524,7 +1562,7 @@ M_OptionsVideo_Draw(void)
      * mid, +0.5 is right.  Folded into gammatable[] alongside
      * gamma and contrast; reaches every backend through the
      * VID_SetPalette palette LUTs. */
-    M_Print(16, 48, "          Brightness");
+    M_Print(16, 48, "            Brightness");
     r = (v_brightness.value + 0.5f) / 1.0f;
     M_DrawSlider(220, 48, r);
 
@@ -1533,7 +1571,7 @@ M_OptionsVideo_Draw(void)
      * mid, 1.5 is right.  Folded into gammatable[] in
      * view.c's V_CheckGamma; reaches both SW and Vulkan
      * via VID_SetPalette's twin LUTs. */
-    M_Print(16, 56, "          Contrast");
+    M_Print(16, 56, "              Contrast");
     r = (v_contrast.value - 0.5f) / 1.0f;
     M_DrawSlider(220, 56, r);
 
@@ -1550,7 +1588,7 @@ M_OptionsVideo_Draw(void)
 	M_DrawCheckbox(220, 80, cvar->value);
 
     cvar = Cvar_FindVar("d_mipscale");
-    M_Print(16, 88, "      Level of Detail");
+    M_Print(16, 88, "       Level of Detail");
     M_DrawCheckbox(220, 88, cvar->value);
 
     cvar = Cvar_FindVar("r_lerpmodels");
@@ -1558,7 +1596,7 @@ M_OptionsVideo_Draw(void)
     M_DrawCheckbox(220, 96, cvar->value);
     
     cvar = Cvar_FindVar("r_lerpmove");
-    M_Print(16, 104, "      Smooth Movement");
+    M_Print(16, 104, "       Smooth Movement");
     M_DrawCheckbox(220, 104, cvar->value);
 
     /* Phong shading is tri-state: 0 = off, 1 = Phong, 2 = Phong +
@@ -1574,20 +1612,20 @@ M_OptionsVideo_Draw(void)
        phong_v = (int)cvar->value;
        if (phong_v < 0) phong_v = 0;
        if (phong_v > 2) phong_v = 2;
-       M_Print(16, 112, "        Phong Shading");
+       M_Print(16, 112, "         Phong Shading");
        M_Print(220, 112, phong_state_names[phong_v]);
     }
 
     cvar = Cvar_FindVar("r_coloredlight");
-    M_Print(16, 120, "    Colored Lighting");
+    M_Print(16, 120, "      Colored Lighting");
     M_DrawCheckbox(220, 120, cvar->value);
 
     cvar = Cvar_FindVar("r_lightdither");
-    M_Print(16, 128, "      Light Dither");
+    M_Print(16, 128, "          Light Dither");
     M_DrawCheckbox(220, 128, cvar->value);
 
     cvar = Cvar_FindVar("r_shadows");
-    M_Print(16, 136, "             Shadows");
+    M_Print(16, 136, "               Shadows");
     M_DrawCheckbox(220, 136, cvar->value);
 
     /* Liquid blend mode is a cycling text widget (currently
@@ -1600,7 +1638,7 @@ M_OptionsVideo_Draw(void)
 	blend_v = (int)cvar->value;
 	if (blend_v < 0) blend_v = 0;
 	if (blend_v > 1) blend_v = 1;
-	M_Print(16, 144, "         Liquid Blend");
+	M_Print(16, 144, "          Liquid Blend");
 	M_Print(220, 144, blend_state_names[blend_v]);
     }
 
@@ -1620,17 +1658,17 @@ M_OptionsVideo_Draw(void)
 
 	cvar = Cvar_FindVar("r_wateralpha");
 	v = (cvar->value - lo) / (hi - lo);
-	M_Print(16, 152, "         Water Alpha");
+	M_Print(16, 152, "           Water Alpha");
 	M_DrawSlider(220, 152, v);
 
 	cvar = Cvar_FindVar("r_lavaalpha");
 	v = (cvar->value - lo) / (hi - lo);
-	M_Print(16, 160, "          Lava Alpha");
+	M_Print(16, 160, "            Lava Alpha");
 	M_DrawSlider(220, 160, v);
 
 	cvar = Cvar_FindVar("r_slimealpha");
 	v = (cvar->value - lo) / (hi - lo);
-	M_Print(16, 168, "         Slime Alpha");
+	M_Print(16, 168, "           Slime Alpha");
 	M_DrawSlider(220, 168, v);
     }
 
@@ -1670,7 +1708,7 @@ M_OptionsVideo_Draw(void)
 	asp_v = (int)cvar->value;
 	if (asp_v < 0) asp_v = 0;
 	if (asp_v > R_ASPECT_MAX) asp_v = R_ASPECT_MAX;
-	M_Print(16, 184, "         Aspect Ratio");
+	M_Print(16, 184, "          Aspect Ratio");
 	M_Print(220, 184, aspect_state_names[asp_v]);
     }
 
@@ -2132,7 +2170,46 @@ static const char *const bindnames[][2] = {
     {"+movedown", "swim down"}
 };
 
-#define	NUMCOMMANDS (sizeof(bindnames)/sizeof(bindnames[0]))
+/* and what there is to do in Half-Life */
+static const char *const hlbindnames[][2] = {
+    {"+attack", "primary attack"},
+    {"+attack2", "secondary attack"},
+    {"+reload", "reload"},
+    {"+use", "use"},
+    {"impulse 100", "flashlight"},
+    {"invnext", "next weapon"},
+    {"invprev", "previous weapon"},
+    {"+jump", "jump"},
+    {"+duck", "duck"},
+    {"+speed", "walk"},
+    {"+forward", "forward"},
+    {"+back", "back"},
+    {"+moveleft", "step left"},
+    {"+moveright", "step right"},
+    {"+left", "turn left"},
+    {"+right", "turn right"},
+    {"+mlook", "mouse look"},
+    {"save quick", "quick save"},
+    {"load quick", "quick load"}
+};
+#define	NUMCOMMANDS ((int)(Standin_Active() ? sizeof(hlbindnames) / sizeof(hlbindnames[0]) \
+				: sizeof(bindnames) / sizeof(bindnames[0])))
+
+/* n 0: the command, 1: what it is called */
+static const char *
+M_BindName(int i, int n)
+{
+    return Standin_Active() ? hlbindnames[i][n] : bindnames[i][n];
+}
+
+/* (impulse 100 is not impulse 10) */
+static qboolean
+M_Binds(const char *binding, const char *command)
+{
+    const size_t l = strlen(command);
+
+    return !strncmp(binding, command, l) && (byte)(binding[l] - '0') > 9;
+}
 
 static int keys_cursor;
 static int bind_grab;
@@ -2151,18 +2228,16 @@ M_FindKeysForCommand(const char *const command, int *twokeys)
 {
     int count;
     int j;
-    int l;
     const char *b;
 
     twokeys[0] = twokeys[1] = -1;
-    l = strlen(command);
     count = 0;
 
     for (j = 0; j < K_LAST; j++) {
 	b = keybindings[j];
 	if (!b)
 	    continue;
-	if (!strncmp(b, command, l)) {
+	if (M_Binds(b, command)) {
 	    twokeys[count] = j;
 	    count++;
 	    if (count == 2)
@@ -2175,16 +2250,13 @@ static void
 M_UnbindCommand(const char *const command)
 {
     int j;
-    int l;
     const char *b;
-
-    l = strlen(command);
 
     for (j = 0; j < K_LAST; j++) {
 	b = keybindings[j];
 	if (!b)
 	    continue;
-	if (!strncmp(b, command, l))
+	if (M_Binds(b, command))
 	    Key_SetBinding((knum_t)j, NULL);
     }
 }
@@ -2209,18 +2281,18 @@ M_Keys_Draw(void)
     for (i = 0; i < NUMCOMMANDS; i++) {
 	y = 48 + 8 * i;
 
-	M_Print(16, y, bindnames[i][1]);
-	M_FindKeysForCommand(bindnames[i][0], keys);
+	M_Print(16, y, M_BindName(i, 1));
+	M_FindKeysForCommand(M_BindName(i, 0), keys);
 
 	if (keys[0] == -1) {
 	    M_Print(140, y, "???");
 	} else {
 	    name = Key_KeynumToString(keys[0]);
 	    M_Print(140, y, name);
-	    x = strlen(name) * 8;
+	    x = M_TextWidth(name);
 	    if (keys[1] != -1) {
 		M_Print(140 + x + 8, y, "or");
-		M_Print(140 + x + 32, y, Key_KeynumToString(keys[1]));
+		M_Print(140 + x + (HL_FontReady() ? 16 + M_TextWidth("or") : 32), y, Key_KeynumToString(keys[1]));
 	    }
 	}
     }
@@ -2245,7 +2317,7 @@ M_Keys_Key(int k)
 	    bind_grab = false;
 	} else if (k != '`') {
 	    snprintf(cmd, sizeof(cmd), "bind \"%s\" \"%s\"\n", Key_KeynumToString(k),
-		    bindnames[keys_cursor][0]);
+		    M_BindName(keys_cursor, 0));
 	    Cbuf_InsertText(cmd);
 	}
 
@@ -2282,10 +2354,10 @@ M_Keys_Key(int k)
 
     case K_JOY_A:
     case K_ENTER:		/* go into bind mode */
-	M_FindKeysForCommand(bindnames[keys_cursor][0], keys);
+	M_FindKeysForCommand(M_BindName(keys_cursor, 0), keys);
 	S_LocalSound("misc/menu2.wav");
 	if (keys[1] != -1)
-	    M_UnbindCommand(bindnames[keys_cursor][0]);
+	    M_UnbindCommand(M_BindName(keys_cursor, 0));
 	bind_grab = true;
 	break;
 
@@ -2294,7 +2366,7 @@ M_Keys_Key(int k)
     case K_BACKSPACE:		/* delete bindings */
     case K_DEL:			/* delete bindings */
 	S_LocalSound("misc/menu2.wav");
-	M_UnbindCommand(bindnames[keys_cursor][0]);
+	M_UnbindCommand(M_BindName(keys_cursor, 0));
 	break;
     }
 }
@@ -2491,6 +2563,11 @@ M_Quit_Draw(void)
     }
 
     M_DrawTextBox(56, 76, 24, 4);
+    if (Standin_Active()) {
+	M_Print(64, 88, "  Do you want to quit?  ");
+	M_Print(64, 104, "    Y: yes    N: no     ");
+	return;
+    }
     M_Print(64, 84, quitMessage[msgNumber * 4 + 0]);
     M_Print(64, 92, quitMessage[msgNumber * 4 + 1]);
     M_Print(64, 100, quitMessage[msgNumber * 4 + 2]);
@@ -2679,12 +2756,12 @@ M_LanConfig_Draw(void)
 		    12 + ((int)(realtime * 4) & 1));
 
     if (lanConfig_cursor == 0)
-	M_DrawCharacter(basex + 9 * 8 + 8 * strlen(lanConfig_portname),
+	M_DrawCharacter(basex + 9 * 8 + M_TextWidth(lanConfig_portname),
 			lanConfig_cursor_table[0],
 			10 + ((int)(realtime * 4) & 1));
 
     if (lanConfig_cursor == 2)
-	M_DrawCharacter(basex + 16 + 8 * strlen(lanConfig_joinname),
+	M_DrawCharacter(basex + 16 + M_TextWidth(lanConfig_joinname),
 			lanConfig_cursor_table[2],
 			10 + ((int)(realtime * 4) & 1));
 

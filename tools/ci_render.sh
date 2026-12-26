@@ -702,6 +702,41 @@ hl_hud() {          # <renderer> <size> <content> <word for hud_check> <argument
             ${word} > "${OUT}/log" 2>&1
     hl_ok $? "its numbers, ${size} ${what}${word:+, without pictures}"
 }
+# What is written is in the game's own letters, and what is not the game's
+# is Half-Life's too: Quake beside it changes nothing.
+for dir in alone both; do
+    mkdir -p "${OUT}/play/${dir}"
+    cp -R "${OUT}/play/installed/valve" "${OUT}/play/${dir}/"
+    cp "${OUT}/half/game/letters.wad" "${OUT}/play/${dir}/valve/gfx.wad"
+done
+cp -R "${DATA}/id1" "${OUT}/play/both/"
+rm -f "${OUT}/play/both/id1/autoexec.cfg"
+hl_page() {         # <renderer> <size> <arguments...>
+    what="$1"; size="$2"; shift 2
+    status=0
+    for dir in alone both; do
+        for page in main keys; do
+            hl_run "${CORE}" ${dir}/valve/pak0.pak page_${dir}_${page} "menu_${page}\n" --frames 41 \
+                --near 2 --dump 40 --opt tyrquake_resolution="${size}" --expect "${what%%,*}" "$@" \
+                || status=1
+        done
+        python3 tools/font_check.py "${OUT}/play/page_${dir}_keys_00040.ppm" >> "${OUT}/log" 2>&1 || status=1
+    done
+    for page in main keys; do
+        cmp "${OUT}/play/page_alone_${page}_00040.ppm" "${OUT}/play/page_both_${page}_00040.ppm" \
+            >> "${OUT}/log" 2>&1 || status=1
+    done
+    hl_ok ${status} "its letters, ${size} ${what}"
+}
+for size in 320x240 640x480 1920x1080; do
+    hl_page "software" ${size} --opt tyrquake_renderer=software
+    hl_page "vulkan rasteriser" ${size} ${VK}
+    hl_page "vulkan compute" ${size} ${VK} --opt tyrquake_compute_rendering=enabled
+    hl_page "opengl, core" ${size} --glcore --opt tyrquake_renderer=opengl
+    on_deko3d hl_page "deko3d" ${size}
+    on_metal hl_page "metal" ${size}
+done
+rm -rf "${OUT}/play/alone" "${OUT}/play/both"
 for size in 320x240 640x480; do
     hl_hud "software" ${size} open.iso "" --opt tyrquake_renderer=software
     hl_hud "vulkan rasteriser" ${size} open.iso "" ${VK}

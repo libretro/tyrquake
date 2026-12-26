@@ -44,8 +44,9 @@ Half-Life and Blue Shift can be played, from their discs or installed:
   Opposing Force needs the Half-Life disc's image, or the "valve" directory,
   beside its own.
 - Installed: load valve/pak0.pak, or bshift/pak0.pak with "valve" beside
-  it if there is one. Quake's files are not needed for either; with "id1"
-  beside them its palette and lettering are used.
+  it if there is one. Quake's files are not needed for either, and are not
+  used if "id1" is beside them: menus, console and messages are in
+  Half-Life's own lettering.
 - A file in a directory of the game's name beside a disc's image (such as
   valve/skill.cfg) goes before the disc's.
 

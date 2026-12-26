@@ -8460,6 +8460,30 @@ backend_vk_queue_2d_char_entry(int x, int y, int num, int scale)
 #endif
 }
 
+/* A part of a pic: the whole, brought down to it */
+static void
+backend_vk_queue_2d_piece_entry(int x, int y, const qpic_t *pic, int s, int t,
+                                int w, int h, int scale)
+{
+#ifdef RHI_HAVE_VULKAN
+    const unsigned count = vk_overlay_draw_count;
+    struct overlay_draw *draw;
+
+    backend_vk_queue_2d_pic_scaled(x, y, pic, scale);
+    if (vk_overlay_draw_count == count)
+        return;
+    draw     = &vk_overlay_draws[count];
+    draw->x1 = (float)(2.0 * (double)(x + w * scale) / (double)width  - 1.0);
+    draw->y1 = (float)(2.0 * (double)(y + h * scale) / (double)height - 1.0);
+    draw->u0 = (float)s       / (float)pic->width;
+    draw->v0 = (float)t       / (float)pic->height;
+    draw->u1 = (float)(s + w) / (float)pic->width;
+    draw->v1 = (float)(t + h) / (float)pic->height;
+#else
+    (void)x; (void)y; (void)pic; (void)s; (void)t; (void)w; (void)h; (void)scale;
+#endif
+}
+
 /*
  * Vtable entry point for queue_2d_pic_scaled.  Same
  * #ifdef pattern.
@@ -11096,5 +11120,8 @@ const render_backend_t g_rhi_backend_vk = {
     backend_vk_notify_cache_invalidate,
     backend_vk_notify_sky_texture,
     backend_vk_dispatch_3d_sky_span,
-    backend_vk_dispatch_3d_turb_surface
+    backend_vk_dispatch_3d_turb_surface,
+    NULL,               /* queue_2d_tile_clear */
+    NULL,               /* queue_2d_part */
+    backend_vk_queue_2d_piece_entry
 };

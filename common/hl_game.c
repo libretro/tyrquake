@@ -63,6 +63,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cmd.h"
 #include "common.h"
 #include "console.h"
+#include "hl_font.h"
 #include "hl_hud.h"
 #include "hl_x86.h"
 #include "host.h"
@@ -665,21 +666,48 @@ HL_LibraryStem(const char *dir, char *out, size_t size)
     rfclose(f);
 }
 
+static qboolean
+HL_LibraryPath(int n, char *path, size_t size)
+{
+    const char *dir = COM_HalfLifeDir(n);
+    char stem[64];
+
+    path[0] = 0;
+    if (!dir)
+	return false;
+    HL_LibraryStem(dir, stem, sizeof(stem));
+    snprintf(path, size, "%s/dlls/%s.dll", dir, stem);
+    if (!path_is_valid(path))
+	path[0] = 0;
+    return true;
+}
+
+qboolean
+HL_HasLibrary(void)
+{
+#ifndef MSB_FIRST
+    char path[MAX_OSPATH];
+    int n;
+
+    for (n = 0; HL_LibraryPath(n, path, sizeof(path)); n++)
+	if (path[0])
+	    return true;
+#endif
+    return false;
+}
+
 /* The library as it is on the disc: for 32 bit Windows, on every machine */
 static byte *
 HL_ReadLibrary(int *size)
 {
-    const char *dir;
+    char path[MAX_OSPATH];
     int n;
 
-    for (n = 0; (dir = COM_HalfLifeDir(n)) != NULL; n++) {
-	char stem[64], path[MAX_OSPATH];
+    for (n = 0; HL_LibraryPath(n, path, sizeof(path)); n++) {
 	int64_t len;
 	byte *data;
 	RFILE *f;
-	HL_LibraryStem(dir, stem, sizeof(stem));
-	snprintf(path, sizeof(path), "%s/dlls/%s.dll", dir, stem);
-	f = path_is_valid(path) ? rfopen(path, "rb") : NULL;
+	f = path[0] ? rfopen(path, "rb") : NULL;
 	if (!f)
 	    continue;
 	rfseek(f, 0, SEEK_END);
@@ -2476,6 +2504,7 @@ HL_AbandonGame(void)
 void
 HL_Shutdown(void)
 {
+    HL_FontShutdown();
     (void)HL_StopGame();
     if (hl_edicts && hl_game_new.shutdown)
 	hl_game_new.shutdown();
