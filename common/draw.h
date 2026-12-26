@@ -67,5 +67,8 @@ void Draw_StringScaled(int x, int y, char *str, int scale);
 typedef struct { int s, t, w, h; } drawpart_t;
 void Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part,
 	       int scale, const byte *tint);
+/* One of colours that light is added to after it.  (Vulkan compute lays its
+ * pics over all that was drawn by the CPU, which light is.) */
+void Draw_PartUnder(int x, int y, const qpic_t *pic, const drawpart_t *part);
 
 #endif /* DRAW_H */

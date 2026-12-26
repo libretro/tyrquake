@@ -127,6 +127,8 @@ static qboolean hud_ready[2];	/* the pictures are all there */
 static const hud_sheet_t *hud_pain[2], *hud_train[2];
 
 static const qpic_t *hud_smallfont;	/* see Hud_LoadFont */
+#define HUD_SHADE 128
+static qpic_t *hud_shade;	/* for a game among several */
 
 /* Of a game with others: how each stands, and the last who were killed */
 #define HUD_KILLS 4
@@ -356,6 +358,10 @@ HL_HudNewMap(void)
 	free(file);
     }
 
+    hud_shade = hl_net.maxplayers > 1 ? Hud_NewPic(HUD_SHADE, HUD_SHADE) : NULL;
+    for (i = 0; hud_shade && i < HUD_SHADE * HUD_SHADE; i++)
+	hud_shade->data[i] = (i ^ i / HUD_SHADE) & 1 ? 0 : 255;
+
     hud_numsheets = hud_numarts = 0;
     memset(hud_parts, 0, sizeof(hud_parts));
     Hud_ReadParts("sprites/hud.txt", hud_partnames, PART_COUNT, hud_parts);
@@ -395,6 +401,8 @@ HL_HudPics(void (*each)(const qpic_t *pic, qboolean light))
     HL_FontPics(each);
     if (hud_smallfont)
 	each(hud_smallfont, true);
+    if (hud_shade)
+	each(hud_shade, false);
 }
 
 /*
@@ -1448,6 +1456,26 @@ Hud_DrawKills(void)
 }
 
 /* How everybody stands, the best first */
+/* Letters of light are lost on a bright sky: half of it is taken away behind
+ * them, by a pic of which every other dot is black */
+static void
+Hud_Shade(int x, int y, int w, int h)
+{
+    drawpart_t part;
+    int u, v;
+
+    if (!hud_shade)
+	return;
+    x *= hud_scale, y *= hud_scale, w *= hud_scale, h *= hud_scale;
+    part.s = part.t = 0;
+    for (v = 0; v < h; v += HUD_SHADE)
+	for (u = 0; u < w; u += HUD_SHADE) {
+	    part.w = qmin(w - u, HUD_SHADE);
+	    part.h = qmin(h - v, HUD_SHADE);
+	    Draw_PartUnder(x + u, y + v, hud_shade, &part);
+	}
+}
+
 static void
 Hud_DrawScores(void)
 {
@@ -1465,6 +1493,7 @@ Hud_DrawScores(void)
 	    order[j] = order[j - 1];
 	order[j] = i;
     }
+    Hud_Shade(left - 8, y - 6, wide + 16, (count + 1) * Hud_LineHeight() + 16);
     Hud_Word(left, y, hls.name, white, 1);
     Hud_Word(left + wide * 3 / 4 - Hud_WordWidth("score"), y, "score", white, 1);
     Hud_Word(left + wide - Hud_WordWidth("deaths"), y, "deaths", white, 1);

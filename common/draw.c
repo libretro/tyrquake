@@ -1006,9 +1006,9 @@ Draw_StringScaled(int x, int y, char *str, int scale)
     }
 }
 
-void
-Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
-	  const byte *tint)
+static void
+Draw_PartNow(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
+	     const byte *tint, qboolean under)
 {
     const int w = part->w * scale, h = part->h * scale;
     const int first = x < 0 ? -x : 0, up = y < 0 ? -y : 0;
@@ -1024,7 +1024,7 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 			     scale, tint);
 	return;
     }
-    if (g_rhi && g_rhi->queue_2d_piece && pic && !tint) {
+    if (g_rhi && g_rhi->queue_2d_piece && pic && !tint && !under) {
 	g_rhi->queue_2d_piece(x, y, pic, part->s, part->t, part->w, part->h, scale);
 	return;
     }
@@ -1054,6 +1054,19 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	    }
 	}
     }
+}
+
+void
+Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
+	  const byte *tint)
+{
+    Draw_PartNow(x, y, pic, part, scale, tint, false);
+}
+
+void
+Draw_PartUnder(int x, int y, const qpic_t *pic, const drawpart_t *part)
+{
+    Draw_PartNow(x, y, pic, part, 1, NULL, true);
 }
 
 

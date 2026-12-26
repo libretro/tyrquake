@@ -55,7 +55,7 @@ interpreter, the same on every little-endian system. "New game" in the menu
 has the difficulties and the hazard course; saving and loading work from
 the menu, with F6 and F9 and at the game's own autosaves. The usual pad:
 fire R2, second fire L2, jump B, use A, reload X, flashlight Y, duck L,
-weapons R and Select.
+weapons R and Select; R3 looks ahead, and in multiplayer shows the score.
 
 "r_hl_light 0" in the console lights the next level as Quake's are, brighter
 than Half-Life has them.

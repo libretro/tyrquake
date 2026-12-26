@@ -110,6 +110,7 @@ typedef struct {
 } hl_person_t;
 static hl_person_t hl_people[HL_MAXPLAYERS + 1];
 
+extern qboolean sb_showscores;
 static int hl_duck, hl_attack2, hl_reload;
 static char hl_msgnames[256][32];
 static char *hl_sentences;
@@ -128,6 +129,17 @@ static void HL_Attack2Up_f(void) { hl_attack2 &= 2; }
 static void HL_ReloadDown_f(void) { hl_reload = 3; }
 static void HL_ReloadUp_f(void) { hl_reload &= 2; }
 
+/* One button of the pad for two: ahead, and among several the score */
+static void
+HL_LookScoreDown_f(void)
+{
+    if (hl_net.maxplayers > 1)
+	sb_showscores = true;
+    else
+	Cbuf_InsertText("centerview\n");
+}
+static void HL_LookScoreUp_f(void) { sb_showscores = false; }
+
 static void HL_InvNext_f(void) { if (hls.active) HL_HudChoose(-1, 1); }
 static void HL_InvPrev_f(void) { if (hls.active) HL_HudChoose(-1, -1); }
 
@@ -135,6 +147,8 @@ void
 HL_ClientInit(void)
 {
     Cmd_AddCommand("+duck", HL_DuckDown_f);
+    Cmd_AddCommand("+lookscore", HL_LookScoreDown_f);
+    Cmd_AddCommand("-lookscore", HL_LookScoreUp_f);
     Cmd_AddCommand("-duck", HL_DuckUp_f);
     Cmd_AddCommand("+attack2", HL_Attack2Down_f);
     Cmd_AddCommand("-attack2", HL_Attack2Up_f);
@@ -1426,6 +1440,9 @@ HL_ClientBegin(void)
     if (EV2(HL_ME)->fixangle)
 	VectorCopy(EV1(HL_ME)->angles, cl.viewangles);
     EV2(HL_ME)->fixangle = 0;
+    /* (settings kept from before the score was on it) */
+    if (keybindings[K_JOY_R3] && !strcmp(keybindings[K_JOY_R3], "centerview"))
+	Key_SetBinding(K_JOY_R3, "+lookscore");
     cls.state = ca_active;
     cls.signon = SIGNONS;
     cls.demonum = -1;

@@ -728,6 +728,26 @@ hl_hud() {          # <renderer> <size> <content> <word for hud_check> <argument
             ${word} > "${OUT}/log" 2>&1
     hl_ok $? "its numbers, ${size} ${what}${word:+, without pictures}"
 }
+# Among several the pad's R3 shows the score, and the letters can be read;
+# with what R3 was in older settings too.
+hl_score() {        # <renderer> <arguments...>
+    what="$1"; shift
+    for with in 0 1; do
+        [ ${with} = 1 ] && set -- "$@" --hold 15:60:200
+        hl_run "${CORE}" open.iso score${with} "bind JOY_R3 centerview\nr_drawviewmodel 0\nmaxplayers 2\nmap hltest1\n" \
+            --frames 121 --near 2 --dump 120 --expect "${what%%,*}" "$@" || { hl_ok 1 "the score, ${what}"; return; }
+    done
+    [ "${what}" = software ] && cp "${OUT}/play/score1_00120.ppm" "${OUT}/play/score_00120.ppm"
+    python3 tools/score_check.py "${OUT}/play/score0_00120.ppm" "${OUT}/play/score1_00120.ppm" \
+        "${OUT}/play/score_00120.ppm" > "${OUT}/log" 2>&1
+    hl_ok $? "the score, ${what}"
+}
+hl_score "software" --opt tyrquake_renderer=software
+hl_score "vulkan rasteriser" ${VK}
+hl_score "vulkan compute" ${VK} --opt tyrquake_compute_rendering=enabled
+hl_score "opengl, core" --glcore --opt tyrquake_renderer=opengl
+on_deko3d hl_score "deko3d"
+on_metal hl_score "metal"
 # What is written is in the game's own letters, and what is not the game's
 # is Half-Life's too: Quake beside it changes nothing.
 for dir in alone both; do

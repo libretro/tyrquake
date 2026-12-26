@@ -2243,7 +2243,7 @@ static const char *const hlbindnames[][2] = {
     {"+moveright", "step right"},
     {"+left", "turn left"},
     {"+right", "turn right"},
-    {"+mlook", "mouse look"},
+    {"+lookscore", "look ahead / score"},
     {"save quick", "quick save"},
     {"load quick", "quick load"}
 };
