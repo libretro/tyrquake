@@ -65,6 +65,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "hl_font.h"
 #include "hl_hud.h"
+#include "hl_net.h"
 #include "hl_x86.h"
 #include "host.h"
 #include "keys.h"
@@ -365,7 +366,7 @@ HL_InfoRemove(char *info, const char *key)
     }
 }
 
-static void
+void
 HL_InfoSet(char *info, const char *key, const char *value)
 {
     HL_InfoRemove(info, key);
@@ -734,6 +735,7 @@ static void
 HL_DropGame(void)
 {
     HL_CloseGuest();
+    HL_NetForget();
     HL_PhysicsShutdown();
     hl_edicts = NULL;
     hl_globals_at = NULL;
@@ -819,6 +821,12 @@ HL_OpenGame(void)
     return true;
 }
 
+qboolean
+HL_OpenLibrary(void)
+{
+    return HL_OpenGame();
+}
+
 /*
 ===============================================================================
 
@@ -850,7 +858,7 @@ HL_AllocEdict(void)
     hl_edict_t *e;
     int i;
 
-    for (i = 2; i < hls.num_edicts; i++) {
+    for (i = hl_net.maxplayers + 1; i < hls.num_edicts; i++) {
 	e = (HL_Edict(i));
 	/* (one just gone is not taken again at once: who still knows it
 	 * would take the new one for it) */
@@ -1073,9 +1081,20 @@ static hl_edict_t *
 HL_FindClientInPvs(hl_edict_t *e)
 {
     /* (where he was when he was last looked for: every tenth of a second) */
-    hl_edict_t *p = HL_PLAYER;
+    static int which = 1;	/* (one after the other, where there are more) */
+    hl_edict_t *p;
     vec3_t eye;
+    int i;
 
+    if (hl_net.maxplayers == 1)
+	which = 1;
+    else if (hls.time - hls.seen_time >= 0.1)
+	for (i = 0; i < hl_net.maxplayers; i++) {
+	    which = which % hl_net.maxplayers + 1;
+	    if (!HL_Edict(which)->isfree && EV1(HL_Edict(which))->data)
+		break;
+	}
+    p = HL_Edict(which);
     if (hls.time - hls.seen_time >= 0.1) {
 	hls.seen_time = hls.time;
 	hls.seen_from = NULL;
@@ -1141,6 +1160,8 @@ HL_ModelIndex(const char *name, qboolean precache)
     hls.models[i] = Mod_ForName(name, false);
     if (!hls.models[i])
 	Con_DPrintf("%s is missing\n", name);
+    if (hls.active)
+	HL_NetName(0, i);
     return i;
 }
 
@@ -1165,6 +1186,8 @@ HL_PrecacheSound(const char *name)
     }
     strlcpy(hls.sounds_name[i], name, sizeof(hls.sounds_name[i]));
     HL_ClientPrecacheSound(name);
+    if (hls.active)
+	HL_NetName(1, i);
     return i;
 }
 
@@ -1187,7 +1210,23 @@ HL_PrecacheEvent(int type, const char *name)
     if (i == HL_EVENTS)
 	return 0;
     strlcpy(hls.events_name[i], name, sizeof(hls.events_name[i]));
+    if (hls.active)
+	HL_NetName(2, i);
     return (unsigned short)i;
+}
+
+/* As who has the game says: 0 a model, 1 a sound, 2 an event */
+void
+HL_SetName(int kind, int i, const char *name)
+{
+    if (kind == 0) {
+	strlcpy(hls.models_name[i], name, sizeof(hls.models_name[i]));
+	hls.models[i] = Mod_ForName(name, false);
+    } else if (kind == 1) {
+	strlcpy(hls.sounds_name[i], name, sizeof(hls.sounds_name[i]));
+	HL_ClientPrecacheSound(name);
+    } else
+	strlcpy(hls.events_name[i], name, sizeof(hls.events_name[i]));
 }
 
 static void
@@ -1383,7 +1422,7 @@ HL_DropToFloor(hl_edict_t *e)
 static int
 HL_EntityIllum(hl_edict_t *e)
 {
-    if (e == HL_PLAYER)
+    if (HL_IsPlayer(HL_NUM(e)))
 	return EV2(e)->light_level;
     return cl.worldmodel ? R_LightPoint(EV1(e)->origin) : 0;
 }
@@ -1545,11 +1584,13 @@ MESSAGES
 */
 static byte hl_msg[2048];
 static int hl_msg_size, hl_msg_type, hl_msg_dest;
+static const hl_edict_t *hl_msg_to;
 
 static void
 HL_MessageBegin(int dest, int type, const float *org, hl_edict_t *e)
 {
-    (void)org; (void)e;
+    (void)org;
+    hl_msg_to = e;
     hl_msg_size = 0;
     hl_msg_type = type;
     hl_msg_dest = dest;
@@ -1558,7 +1599,12 @@ HL_MessageBegin(int dest, int type, const float *org, hl_edict_t *e)
 static void
 HL_MessageEnd(void)
 {
-    if (hl_msg_type && hl_msg_dest != 9 /* (for who only watches) */)
+    const qboolean one = hl_msg_dest == 1 || hl_msg_dest == 8;
+
+    if (hl_msg_type)
+	HL_NetMessage(hl_msg_dest, hl_msg_type, hl_msg_to, hl_msg, hl_msg_size);
+    if (hl_msg_type && hl_msg_dest != 9 /* (for who only watches) */
+	&& (!one || !hl_msg_to || hl_msg_to == HL_PLAYER || hl_net.maxplayers == 1))
 	HL_ClientMessage(hl_msg_type, hl_msg, hl_msg_size);
     hl_msg_type = 0;
 }
@@ -1611,6 +1657,12 @@ HL_RegUserMsg(const char *name, int size)
     return 64 + i;
 }
 
+const char *
+HL_UserMessageName(int type)
+{
+    return type >= 64 && type < 64 + hl_num_usermsgs ? hl_usermsgs[type - 64] : NULL;
+}
+
 static void
 HL_EmitSound(hl_edict_t *e, int channel, const char *sample, float volume,
 	     float attenuation, int flags, int pitch)
@@ -1623,6 +1675,7 @@ HL_EmitSound(hl_edict_t *e, int channel, const char *sample, float volume,
     for (i = 0; i < 3; i++)
 	org[i] = EV1(e)->origin[i] + (EV2(e)->mins[i] + EV2(e)->maxs[i]) * 0.5f;
     HL_ClientSound(HL_NUM(e), channel, sample, org, volume, attenuation, flags, pitch);
+    HL_NetSound(HL_NUM(e), channel, sample, org, volume, attenuation, flags, pitch);
 }
 
 static void
@@ -1631,6 +1684,7 @@ HL_EmitAmbient(hl_edict_t *e, const float *pos, const char *sample, float volume
 {
     /* (6: a channel that stays) */
     HL_ClientSound(HL_IndexOfEdict(e), 6, sample, pos, volume, attenuation, flags, pitch);
+    HL_NetSound(HL_IndexOfEdict(e), 6, sample, pos, volume, attenuation, flags, pitch);
 }
 
 static void
@@ -1656,9 +1710,11 @@ HL_PlaybackEvent(int flags, const hl_edict_t *e, unsigned short event, float del
     if (e && !o[0] && !o[1] && !o[2])
 	o = EV1(e)->origin;
     if (e && !a[0] && !a[1] && !a[2])
-	a = e == HL_PLAYER ? EV1(e)->v_angle : EV1(e)->angles;
-    HL_ClientEvent(flags, HL_IndexOfEdict(e), hls.events_name[event], o, a, f1, f2,
-		   i1, i2, b1, b2);
+	a = HL_IsPlayer(HL_NUM(e)) ? EV1(e)->v_angle : EV1(e)->angles;
+    if (!(flags & 4) || e == HL_PLAYER || hl_net.maxplayers == 1)
+	HL_ClientEvent(flags, HL_IndexOfEdict(e), hls.events_name[event], o, a, f1, f2,
+		       i1, i2, b1, b2);
+    HL_NetEvent(flags, HL_IndexOfEdict(e), event, o, a, f1, f2, i1, i2, b1, b2);
 }
 
 static void
@@ -1668,6 +1724,7 @@ HL_LightStyle(int style, const char *val)
 	return;
     strlcpy(hls.styles[style], val, sizeof(hls.styles[style]));
     HL_ClientLightStyle(style, hls.styles[style]);
+    HL_NetStyle(style, hls.styles[style]);
 }
 
 static void
@@ -1678,6 +1735,7 @@ HL_ParticleEffect(const float *org, const float *dir, float color, float count)
     VectorCopy(org, o);
     VectorCopy(dir, d);
     R_RunParticleEffect(o, d, (int)color, (int)count);
+    HL_NetParticles(org, dir, (int)color, (int)count);
 }
 
 static void
@@ -1703,7 +1761,11 @@ HL_Fprintf(hl_ref_t f, const char *fmt, ...)
 static void
 HL_ClientPrintf(hl_edict_t *e, int type, const char *msg)
 {
-    (void)e;
+    if (e && HL_IsPlayer(HL_NUM(e)) && e != HL_ME) {
+	/* (his console's; 26: in the middle, 8: at the console) */
+	HL_NetMessage(1, type == 1 ? 26 : 8, e, (const byte *)msg, (int)strlen(msg) + 1);
+	return;
+    }
     if (type == 1)
 	SCR_CenterPrint(msg);
     else
@@ -1793,23 +1855,27 @@ HL_ClientCommand(hl_edict_t *e, const char *fmt, ...)
     va_list ap;
     char cmd[512];
 
-    if (e != HL_PLAYER)
-	return;
     va_start(ap, fmt);
     vsnprintf(cmd, sizeof(cmd), fmt, ap);
     va_end(ap);
-    Cbuf_AddText("%s", cmd);
+    if (e == HL_PLAYER)
+	Cbuf_AddText("%s", cmd);
+    else if (e)
+	HL_NetStuff(HL_NUM(e), cmd);
 }
 
 /* Those of the player's commands that are the engine's to do */
 static qboolean
-HL_EngineCommand(const char *name)
+HL_EngineCommand(hl_edict_t *e, const char *name)
 {
-    hl_ent2_t *v = EV2(HL_PLAYER);
+    hl_ent2_t *v = EV2(e);
     const char *what = NULL;
     qboolean on = false;
     int i;
 
+    if (hl_net.maxplayers > 1 && strcasecmp(name, "kill") && strcasecmp(name, "autosave")
+	&& !HL_CvarValue("sv_cheats"))
+	return false;		/* (nobody is a god among others) */
     if (!strcasecmp(name, "god")) {
 	what = "godmode";
 	v->flags ^= HL_FL_GODMODE;
@@ -1824,15 +1890,17 @@ HL_EngineCommand(const char *name)
 	v->movetype = on ? MOVETYPE_NOCLIP : MOVETYPE_WALK;
     } else if (!strcasecmp(name, "kill")) {
 	if (v->health > 0)
-	    hl_game.client_kill(HL_PLAYER);
+	    hl_game.client_kill(e);
 	return true;
     } else if (!strcasecmp(name, "autosave")) {
 	/* (a level asks for one at its places for it; the last is what comes
 	 * back once the player is dead) */
-	if (v->health > 0 && !cl.intermission)
+	if (v->health > 0 && !cl.intermission && hl_net.maxplayers == 1)
 	    (void)HL_SaveGame("autosave");
 	return true;
     } else if (!strcasecmp(name, "pause")) {
+	if (hl_net.maxplayers > 1)
+	    return false;
 	cl.paused = !cl.paused;
 	return true;
     } else if (!strcasecmp(name, "setpos")) {
@@ -1841,17 +1909,34 @@ HL_EngineCommand(const char *name)
 	    return true;
 	}
 	for (i = 0; i < 3; i++)
-	    EV1(HL_PLAYER)->origin[i] = Q_atof(Cmd_Argv(i + 1));
+	    EV1(e)->origin[i] = Q_atof(Cmd_Argv(i + 1));
 	if (Cmd_Argc() == 7)
 	    for (i = 0; i < 3; i++)
-		cl.viewangles[i] = Q_atof(Cmd_Argv(i + 4));
-	VectorCopy(vec3_origin, EV1(HL_PLAYER)->velocity);
-	HL_LinkEdict(HL_PLAYER, false);
+		EV1(e)->angles[i] = Q_atof(Cmd_Argv(i + 4));
+	if (Cmd_Argc() == 7 && e == HL_PLAYER)
+	    VectorCopy(EV1(e)->angles, cl.viewangles);
+	else if (Cmd_Argc() == 7)
+	    v->fixangle = 1;
+	VectorCopy(vec3_origin, EV1(e)->velocity);
+	HL_LinkEdict(e, false);
 	return true;
     } else
 	return false;
-    Con_Printf("%s %s\n", what, on ? "ON" : "OFF");
+    if (e == HL_PLAYER)
+	Con_Printf("%s %s\n", what, on ? "ON" : "OFF");
     return true;
+}
+
+/* Of somebody who has joined */
+void
+HL_PlayerCommand(int num, const char *line)
+{
+    Cmd_TokenizeString(line);
+    if (!Cmd_Argc() || HL_GuestParked())
+	return;
+    hl_command_ent = HL_Edict(num);
+    if (!HL_EngineCommand(hl_command_ent, Cmd_Argv(0)))
+	hl_game.client_command(hl_command_ent);
 }
 
 /* A command that is none of Quake's: one of the game's variables, or
@@ -1872,13 +1957,17 @@ HL_ConsoleCommand(void)
 		       HL_StringAt(v->string));
 	return true;
     }
+    if (hl_net.joined && hls.active && !Cvar_FindVar(Cmd_Argv(0))) {
+	HL_NetCommand();
+	return true;
+    }
     if (!hls.active || hls.loading || !EV1(HL_PLAYER)->data)
 	return false;
     if (Cvar_FindVar(Cmd_Argv(0)))
 	return false;		/* (one of ours) */
     if (HL_GuestParked())
 	return true;
-    if (HL_EngineCommand(Cmd_Argv(0)))
+    if (HL_EngineCommand(HL_PLAYER, Cmd_Argv(0)))
 	return true;
     hl_command_ent = HL_PLAYER;
     hl_game.client_command(HL_PLAYER);
@@ -1900,7 +1989,7 @@ HL_MapValid(const char *name)
 {
     char path[MAX_QPATH];
 
-    snprintf(path, sizeof(path), "maps/%s.bsp", name);
+    snprintf(path, sizeof(path), "maps/%.50s.bsp", name);
     return HL_FileSize(path) > 0;
 }
 
@@ -1928,19 +2017,28 @@ static hl_edict_t *HL_FakeClient(const char *name) { (void)name; return NULL; }
 static void HL_RunPlayerMove(hl_edict_t *e, const float *a, float f, float s, float u,
 			     unsigned short b, byte i, byte m)
 { (void)e; (void)a; (void)f; (void)s; (void)u; (void)b; (void)i; (void)m; }
-static char *HL_InfoBuffer(hl_edict_t *e)
-{ return e == HL_PLAYER ? hl_userinfo : hl_userinfo + 256; }
+static char *HL_InfoBuffer(hl_edict_t *e) { return HL_NetInfo(e ? HL_NUM(e) : 0); }
 static char *HL_EngineInfoValue(char *i, const char *k) { return (char *)HL_InfoValue(i, k); }
-static void HL_SetClientKey(int c, char *i, const char *k, const char *v)
-{ (void)c; HL_InfoSet(i, k, v); }
-static int HL_UserId(hl_edict_t *e) { return e == HL_PLAYER ? 1 : -1; }
+static void
+HL_SetClientKey(int num, char *info, const char *k, const char *v)
+{
+    if (!strcmp(HL_InfoValue(info, k), v))
+	return;
+    HL_InfoSet(info, k, v);
+    if (HL_IsPlayer(num) && info == HL_NetInfo(num)) {
+	strlcpy(hl_net.infos[num], info, HL_INFOSIZE);
+	HL_NetInfoChanged(num);
+    }
+}
+static int HL_UserId(hl_edict_t *e) { return e && HL_IsPlayer(HL_NUM(e)) ? HL_NUM(e) : -1; }
 static int HL_Never(void) { return 0; }
 static unsigned HL_WonId(hl_edict_t *e) { (void)e; return 0; }
 static const char *HL_PhysicsKey(const hl_edict_t *e, const char *k)
-{ (void)e; return HL_InfoValue(hl_physinfo, k); }
+{ return HL_InfoValue(HL_NetPhysInfo(e ? HL_NUM(e) : 0), k); }
 static void HL_SetPhysicsKey(const hl_edict_t *e, const char *k, const char *v)
-{ (void)e; HL_InfoSet(hl_physinfo, k, v); }
-static const char *HL_PhysicsInfo(const hl_edict_t *e) { (void)e; return hl_physinfo; }
+{ HL_InfoSet(HL_NetPhysInfo(e ? HL_NUM(e) : 0), k, v); }
+static const char *HL_PhysicsInfo(const hl_edict_t *e)
+{ return HL_NetPhysInfo(e ? HL_NUM(e) : 0); }
 static byte *HL_FatSet(const float *org) { (void)org; return (byte *)hl_userinfo + 512; }
 static int HL_CheckVisibility(const hl_edict_t *e, byte *set)
 { (void)set; return HL_InPvs(e, HL_PvsOf(HL_PLAYER)); }
@@ -1971,14 +2069,17 @@ static void HL_QueryCvar(const hl_edict_t *e, const char *n) { (void)e; (void)n;
 static void HL_QueryCvar2(const hl_edict_t *e, const char *n, int i) { (void)e; (void)n; (void)i; }
 static int HL_CheckParm(char *p, hl_ref_t *n) { (void)p; if (n) *n = 0; return 0; }
 static int HL_NumEntities(void) { return hls.num_edicts; }
-static void HL_StaticDecal(const float *o, int d, int e, int m) { (void)m; HL_ClientDecal(o, d, e, true); }
+static void HL_StaticDecal(const float *o, int d, int e, int m)
+{ (void)m; HL_ClientDecal(o, d, e, true); HL_NetDecal(o, d, e); }
 static void HL_EndSection(const char *n) { (void)n; Cbuf_AddText("disconnect\nmenu_main\n"); }
 
 static void
 HL_SetView(const hl_edict_t *client, const hl_edict_t *view)
 {
-    (void)client;
-    hls.view = view == HL_PLAYER ? NULL : (hl_edict_t *)view;
+    if (client && client != HL_PLAYER && hl_net.maxplayers > 1)
+	HL_NetView(HL_NUM(client), view ? HL_NUM(view) : 0);
+    else
+	hls.view = view == HL_PLAYER ? NULL : (hl_edict_t *)view;
 }
 
 static hl_ref_t
@@ -2331,7 +2432,7 @@ HL_LoadWorld(const char *map, const char *spot)
 	EV2(HL_Edict(i))->edict = HL_Ref((HL_Edict(i)));
 	HL_Edict(i)->isfree = i > 1;
     }
-    hls.num_edicts = 2;
+    hls.num_edicts = hl_net.maxplayers + 1;
     hls.time = 1.0;
     hls.seen_time = 0;
     hls.seen_from = NULL;
@@ -2344,7 +2445,9 @@ HL_LoadWorld(const char *map, const char *spot)
     hl_globals.force_retouch = 0;
     hl_globals.mapname = HL_AllocString(hls.name);
     hl_globals.startspot = HL_AllocString(hls.startspot);
-    hl_globals.deathmatch = hl_globals.coop = hl_globals.teamplay = 0;
+    hl_globals.maxclients = hl_net.maxplayers;
+    hl_globals.deathmatch = hl_net.maxplayers > 1;
+    hl_globals.coop = hl_globals.teamplay = 0;
     hl_globals.found_secrets = 0;
     hl_globals.trace_ent = HL_Ref(hl_edicts);
     hl_globals.trace_flags = 0;
@@ -2352,6 +2455,9 @@ HL_LoadWorld(const char *map, const char *spot)
     HL_CvarSetFloat("skill", qclamp((float)((int)skill.value + 1), 1.0f, 3.0f));
     HL_CvarSetFloat("sv_newunit", 0);
     HL_CvarSetFloat("developer", developer.value);
+    HL_CvarSetFloat("maxplayers", (float)hl_net.maxplayers);
+    HL_CvarSetFloat("deathmatch", hl_globals.deathmatch);
+    HL_CvarSetFloat("sv_cheats", hl_net.maxplayers == 1);
     HL_UpdateMovevars();
 
     EV2(HL_Edict(0))->model = HL_AllocString(hls.mapfile);
@@ -2373,7 +2479,7 @@ HL_ActivateLevel(qboolean settle)
 {
     int i;
 
-    hl_game.activate(hl_edicts, hls.num_edicts, 1);
+    hl_game.activate(hl_edicts, hls.num_edicts, hl_net.maxplayers);
     hls.active = true;
     HL_UpdateMovevars();
     hls.frametime = settle ? 0.8f : 0.001f;
@@ -2382,30 +2488,63 @@ HL_ActivateLevel(qboolean settle)
     hls.loading = false;
 }
 
+/* What he says of himself, before the library */
 void
-HL_PutPlayer(void)
+HL_PlayerInfo(int num)
 {
-    hl_edict_t *e = HL_PLAYER;
-    char reason[128] = "";
+    hl_edict_t *e = HL_Edict(num);
+    char *info = HL_NetInfo(num);
 
-    hl_userinfo[0] = 0;
-    HL_InfoSet(hl_userinfo, "name", cl_name.string[0] ? cl_name.string : "Freeman");
-    HL_InfoSet(hl_userinfo, "model", "gordon");
-    HL_InfoSet(hl_userinfo, "topcolor", "0");
-    HL_InfoSet(hl_userinfo, "bottomcolor", "0");
-    HL_InfoSet(hl_userinfo, "cl_lw", "0");
-    HL_InfoSet(hl_userinfo, "cl_lc", "0");
-    HL_InfoSet(hl_physinfo, "slj", "0");
-    HL_InfoSet(hl_physinfo, "hl", "1");
-    EV2(e)->netname = HL_AllocString(HL_InfoValue(hl_userinfo, "name"));
+    strlcpy(info, hl_net.infos[num], HL_INFOSIZE);
+    if (hl_game.client_info_changed)
+	hl_game.client_info_changed(e, info);
+    EV2(e)->netname = HL_AllocString(HL_InfoValue(info, "name"));
+}
+
+/* The one who is at this console, as he would say it over the net */
+void
+HL_LocalInfo(char *info)
+{
+    info[0] = 0;
+    HL_InfoSet(info, "name", cl_name.string[0] ? cl_name.string : "Freeman");
+    HL_InfoSet(info, "model", hl_net.maxplayers > 1 ? Cvar_VariableString("model") : "gordon");
+    HL_InfoSet(info, "topcolor", "0");
+    HL_InfoSet(info, "bottomcolor", "0");
+    HL_InfoSet(info, "cl_lw", "0");
+    HL_InfoSet(info, "cl_lc", "0");
+}
+
+qboolean
+HL_PutPlayer(int num, const char *address)
+{
+    hl_edict_t *e = HL_Edict(num);
+    char reason[128] = "", *info = HL_NetInfo(num), *phys = HL_NetPhysInfo(num);
+    qboolean in;
+
+    if (num == 1)
+	HL_LocalInfo(hl_net.infos[1]);
+    else if (!e->isfree)
+	HL_FreeEdict(e);
+    if (num > 1)
+	HL_ClearEdict(e);
+    strlcpy(info, hl_net.infos[num], HL_INFOSIZE);
+    if (num > 1)
+	phys[0] = 0;
+    HL_InfoSet(phys, "slj", "0");
+    HL_InfoSet(phys, "hl", "1");
+    EV2(e)->netname = HL_AllocString(HL_InfoValue(info, "name"));
     e->isfree = false;
     hls.loading = true;		/* (it brings models of its own) */
     hl_globals.time = (float)hls.time;
-    hl_game.client_connect(e, HL_InfoValue(hl_userinfo, "name"), "loopback", reason);
-    hl_game.client_put_in_server(e);
-    if (hl_game.client_info_changed)
-	hl_game.client_info_changed(e, hl_userinfo);
+    in = hl_game.client_connect(e, HL_InfoValue(info, "name"), address, reason);
+    if (in || num == 1) {
+	hl_game.client_put_in_server(e);
+	if (hl_game.client_info_changed)
+	    hl_game.client_info_changed(e, info);
+    }
     hls.loading = false;
+    HL_NetInfoChanged(num);
+    return in || num == 1;
 }
 
 /* What the game holds is given back: its library stays for the next. */
@@ -2446,10 +2585,37 @@ HL_IsHalfLifeMap(const char *map)
     return LittleLong(version) == BSPVERSION_HL;
 }
 
+static qboolean hl_playable;
+
+qboolean
+HL_Playable(void)
+{
+    return hl_playable;
+}
+
 qboolean
 HL_Active(void)
 {
     return hls.active;
+}
+
+qboolean
+HL_Alone(void)
+{
+    return hl_net.maxplayers == 1 && !hl_net.joined;
+}
+
+qboolean
+HL_Joining(void)
+{
+    return hl_playable && !sv.active && !cls.demoplayback && cls.state >= ca_connected
+	&& cls.netcon && !hls.active;
+}
+
+const char *
+HL_LevelName(void)
+{
+    return hls.name;
 }
 
 /* For a saved game: the library, and the level it was made in */
@@ -2459,23 +2625,46 @@ HL_OpenForLoad(const char *map)
     return HL_IsHalfLifeMap(map) && HL_OpenGame();
 }
 
+static cvar_t hl_cheats = { "sv_cheats", "0" };
+
+/* What the menu has for a game among many, by the library's names for it */
+static void
+HL_GameLimits(qboolean begins)
+{
+    static float frags, minutes, cheats;	/* as they were last given on */
+
+    if (hl_net.maxplayers == 1)
+	return;
+    if (begins || frags != fraglimit.value)
+	HL_CvarSetFloat("mp_fraglimit", frags = fraglimit.value);
+    if (begins || minutes != timelimit.value)
+	HL_CvarSetFloat("mp_timelimit", minutes = timelimit.value);
+    if (begins || cheats != hl_cheats.value)
+	HL_CvarSetFloat("sv_cheats", cheats = hl_cheats.value);
+}
+
 qboolean
 HL_StartMap(const char *map)
 {
     if (!HL_OpenForLoad(map))
 	return false;
     HL_ForgetLevels();
+    if (!HL_NetOpen())
+	Host_Error("Half-Life: no memory for %d players", svs.maxclients);
+    HL_NetLevelEnds();
     if (hl_game.reset_global)
 	hl_game.reset_global();
     if (hl_game.parms_new_level)
 	hl_game.parms_new_level();
     if (!HL_LoadWorld(map, NULL))
 	return true;
+    HL_GameLimits(true);	/* (the library reads some as it makes them) */
     HL_SpawnEntities(hls.worldmodel->entities);
     /* (a camera may take hold of the player as the level begins: he is not
      * there while it settles.  It is begun as if walked in on.) */
     HL_ActivateLevel(HL_FindByString(NULL, "classname", "trigger_camera") == hl_edicts);
-    HL_PutPlayer();
+    HL_NetLevelBegins();
+    (void)HL_PutPlayer(1, "loopback");
     HL_ClientBegin();
     return true;
 }
@@ -2483,19 +2672,23 @@ HL_StartMap(const char *map)
 qboolean
 HL_StopGame(void)
 {
-    if (!hls.num_edicts)
+    if (!hls.num_edicts) {
+	(void)HL_NetStop();
 	return false;
+    }
     if (HL_GuestBusy())
 	HL_DropGame();		/* (it is being stopped in the middle) */
     HL_EndLevel();
     memset(&hls, 0, sizeof(hls));
     HL_ForgetLevels();
-    return true;
+    /* (the line to a game that was joined is for who called to end) */
+    return !HL_NetStop();
 }
 
 void
 HL_AbandonGame(void)
 {
+    (void)HL_NetStop();
     HL_DropGame();
     memset(&hls, 0, sizeof(hls));
     HL_ForgetLevels();
@@ -2506,6 +2699,7 @@ HL_Shutdown(void)
 {
     HL_FontShutdown();
     (void)HL_StopGame();
+    HL_NetShutdown();
     if (hl_edicts && hl_game_new.shutdown)
 	hl_game_new.shutdown();
     HL_DropGame();
@@ -2516,6 +2710,9 @@ HL_Restart(void)
 {
     char map[64];
 
+    if (hl_net.joined)
+	return;
+
     strlcpy(map, hls.name, sizeof(map));
     (void)HL_StartMap(map);
 }
@@ -2524,7 +2721,7 @@ HL_Restart(void)
 static void
 HL_Reload_f(void)
 {
-    if (!hls.active)
+    if (!hls.active || hl_net.maxplayers > 1)
 	return;
     if (hls.next_load[0] || HL_LastSave(hls.next_load, sizeof(hls.next_load)))
 	return;
@@ -2542,12 +2739,18 @@ HL_Where_f(void)
     for (i = 0; i < hls.num_edicts; i++)
 	count += !HL_Edict(i)->isfree;
     Con_Printf("WHERE %s %g %g %g ents %d health %g ground %d eyes %g %g feet %g\n", hls.name,
-	       EV1(HL_PLAYER)->origin[0], EV1(HL_PLAYER)->origin[1],
-	       EV1(HL_PLAYER)->origin[2], count, EV2(HL_PLAYER)->health,
-	       (EV2(HL_PLAYER)->flags & HL_FL_ONGROUND) != 0,
-	       EV2(HL_PLAYER)->view_ofs[2], cl.viewheight, EV2(HL_PLAYER)->mins[2]);
-    if (HL_EdictAt(EV2(HL_PLAYER)->groundentity)) {
-	const hl_edict_t *g = HL_EdictAt(EV2(HL_PLAYER)->groundentity);
+	       EV1(HL_ME)->origin[0], EV1(HL_ME)->origin[1],
+	       EV1(HL_ME)->origin[2], count, EV2(HL_ME)->health,
+	       (EV2(HL_ME)->flags & HL_FL_ONGROUND) != 0,
+	       EV2(HL_ME)->view_ofs[2], cl.viewheight, EV2(HL_ME)->mins[2]);
+    for (i = 1; i <= hl_net.maxplayers && hl_net.maxplayers > 1; i++)
+	if (!HL_Edict(i)->isfree)
+	    Con_Printf("PLAYER %d %.2f %.2f %.2f health %g\n", i, EV1(HL_Edict(i))->origin[0],
+		       EV1(HL_Edict(i))->origin[1], EV1(HL_Edict(i))->origin[2],
+		       EV2(HL_Edict(i))->health);
+    HL_NetReport();
+    if (HL_EdictAt(EV2(HL_ME)->groundentity)) {
+	const hl_edict_t *g = HL_EdictAt(EV2(HL_ME)->groundentity);
 	Con_Printf("ON %s %g %g %g turned %g\n", HL_STRING(EV1(g)->classname),
 		   EV1(g)->origin[0], EV1(g)->origin[1], EV1(g)->origin[2],
 		   EV1(g)->angles[1]);
@@ -2557,6 +2760,9 @@ HL_Where_f(void)
 void
 HL_Init(void)
 {
+    hl_playable = HL_HasLibrary();
+    HL_NetInit();
+    Cvar_RegisterVariable(&hl_cheats);
     Cmd_AddCommand("hl_where", HL_Where_f);
     Cmd_AddCommand("hl_reload", HL_Reload_f);
     HL_ClientInit();
@@ -2752,6 +2958,10 @@ HL_Frame(void)
     float ms;
     int i;
 
+    if (hl_net.joined) {
+	HL_NetClientFrame();
+	return;
+    }
     if (hls.next_load[0]) {
 	char name[64];
 	strlcpy(name, hls.next_load, sizeof(name));
@@ -2766,27 +2976,41 @@ HL_Frame(void)
 	strlcpy(map, hls.next_map, sizeof(map));
 	strlcpy(spot, hls.next_spot, sizeof(spot));
 	hls.next_map[0] = 0;
-	HL_ChangeLevel(map, spot, landmark);
+	if (hl_net.maxplayers > 1) {
+	    /* (nothing is carried over; and a level that is not here is this
+	     * one once more, or it would be asked for again and again) */
+	    if (!HL_MapValid(map))
+		strlcpy(map, hls.name, sizeof(map));
+	    (void)HL_StartMap(map);
+	}
+	else
+	    HL_ChangeLevel(map, spot, landmark);
 	return;
     }
     if (HL_GuestParked()) {
 	/* (no time goes by for the level) */
 	SCR_CenterPrint("This level came without paths\nfor its monsters.\n\n"
 			"They are being made, this once.");
+	HL_NetWaits();
 	HL_GuestGoOn();
 	if (!HL_GuestParked())
 	    SCR_CenterPrint("");
 	return;
     }
-    if (hls.paused || key_dest != key_game)
+    if (hl_net.maxplayers == 1 && (hls.paused || key_dest != key_game))
 	return;
 
     HL_UpdateMovevars();
+    HL_GameLimits(false);
     hls.frametime = (float)host_frametime;
     hls.frames++;
 
     for (i = 1; i < hls.num_edicts; i++)	/* (for the frame that is over) */
 	EV2(HL_Edict(i))->effects &= ~(EF_MUZZLEFLASH | HL_EF_NOINTERP);
+
+    HL_NetFrameBegins();
+    if (HL_GuestParked())
+	return;
 
     /* (the player's time is in whole milliseconds) */
     ms = (float)(host_frametime * 1000.0) + hl_carry;
@@ -2794,11 +3018,12 @@ HL_Frame(void)
     hl_carry = ms - (int)ms;
     hls.player_time = hls.time + host_frametime - cmd.msec * 0.001;
     if (cmd.msec)
-	HL_RunPlayer(&cmd);
+	HL_RunPlayer(HL_PLAYER, &cmd);
     if (HL_GuestParked())
 	return;
     hl_globals.frametime = hls.frametime;
     HL_Physics();
     hls.time += host_frametime;
+    HL_NetFrameEnds();
     HL_ServerExecute();
 }

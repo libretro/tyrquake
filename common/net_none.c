@@ -80,8 +80,7 @@ net_landriver_t net_landrivers[] = {
 	Link_GetSocketAddr,
 	Link_GetNameFromAddr,
 	Link_GetAddrFromName,
-	Link_GetDefaultMTU,
-	true
+	Link_GetDefaultMTU
     }
 };
 int net_numlandrivers = 1;

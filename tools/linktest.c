@@ -25,6 +25,10 @@
  * its last second (and takes --expect-game back): a game that was cut
  * off must not carry on by itself when the cable is back.
  *
+ * --verbose shows the cores' logs, each line with its console's number.
+ * --damage SEED changes bytes in one datagram of sixteen on the way: nobody
+ * may crash or stop (a console may leave the game over it).
+ * --opt KEY=VALUE sets a core option on every console.
  * --dump writes each console's last frame as PREFIX0.ppm and PREFIX1.ppm.
  * --pad presses joypad button ID on console C for two frames from FRAME,
  * to walk the built-in menu.  --rate C:FPS sets console C's frame rate
@@ -73,11 +77,14 @@ struct core
 static struct core cores[CONSOLES];
 static link_bus_t *bus;
 static int quiet = 1;
+static unsigned running;   /* the console that is run now */
 static int trace;
 static int frame_no;
 static unsigned would_block;
 static struct { int console, frame, id; } pads[MAX_PADS];
 static int num_pads;
+static const char *opts[16];       /* core options, "key=value" */
+static int num_opts;
 static unsigned parked;
 /* Each console's frame rate and where it stands in emulated time, in
  * 1/14400 s */
@@ -162,18 +169,23 @@ static bool step(void)
          pick = 0;
       if (pick < 0)
          return false;
+      running = (unsigned)pick;
       swapcontext(&sched_ctx, &console_ctx[pick]);
    }
 }
 
 static void log_printf(enum retro_log_level level, const char *fmt, ...)
 {
+   static int begins = 1;
+   char line[2048];
    va_list ap;
    if (quiet && level < RETRO_LOG_ERROR)
       return;
    va_start(ap, fmt);
-   vfprintf(stderr, fmt, ap);
+   vsnprintf(line, sizeof(line), fmt, ap);
    va_end(ap);
+   fprintf(stderr, begins ? "%u: %s" : "%.0u%s", running, line);
+   begins = !line[0] || line[strlen(line) - 1] == '\n';
 }
 
 /* The link interface, one set of entries for each console */
@@ -210,11 +222,31 @@ static void lk_advance_multi(unsigned c, struct retro_link_wait *const *w, unsig
    link_bus_grant(bus, c, w, n);
 }
 
+/* A datagram on its way, damaged now and then: a few bytes behind the
+ * header, which says how long it is and is checked by itself. */
+static unsigned damage, damage_seed;
+static bool send_damaged(unsigned c, retro_link_port_t *h, uint64_t t, unsigned to,
+      const void *b, size_t l)
+{
+   static unsigned char copy[65536];
+   int k;
+   if (!damage || l < 12 || l > sizeof(copy)
+         || (damage_seed = damage_seed * 1103515245u + 12345u) >> 16 & (damage - 1))
+      return link_bus_send(bus, c, h, t, to, b, l);
+   memcpy(copy, b, l);
+   for (k = 0; k < 3; k++)
+   {
+      damage_seed = damage_seed * 1103515245u + 12345u;
+      copy[8 + (damage_seed >> 8) % (l - 8)] = (unsigned char)(damage_seed >> 3);
+   }
+   return link_bus_send(bus, c, h, t, to, copy, l);
+}
+
 #define LINK_ENTRIES(C) \
 static retro_link_port_t *RETRO_CALLCONV attach##C(unsigned p, const char *id, uint64_t r) { return lk_attach(C, p, id, r); } \
 static void RETRO_CALLCONV detach##C(retro_link_port_t *h) { link_bus_detach(bus, C, h); } \
 static int RETRO_CALLCONV peers##C(retro_link_port_t *h, unsigned *n) { return link_bus_peers(bus, C, h, n); } \
-static bool RETRO_CALLCONV send##C(retro_link_port_t *h, uint64_t t, unsigned to, const void *b, size_t l) { return link_bus_send(bus, C, h, t, to, b, l); } \
+static bool RETRO_CALLCONV send##C(retro_link_port_t *h, uint64_t t, unsigned to, const void *b, size_t l) { return send_damaged(C, h, t, to, b, l); } \
 static bool RETRO_CALLCONV recv##C(retro_link_port_t *h, uint64_t *t, unsigned *f, void *b, size_t *l) { return link_bus_recv(bus, C, h, t, f, b, l); } \
 static const void *RETRO_CALLCONV peek##C(retro_link_port_t *h, uint64_t *t, unsigned *f, size_t *l) { return link_bus_peek(bus, C, h, t, f, l); } \
 static uint64_t RETRO_CALLCONV advance##C(retro_link_port_t *h, uint64_t a, uint64_t s, uint64_t r, uint32_t *w) { return lk_advance(C, h, a, s, r, w); } \
@@ -250,10 +282,20 @@ static bool env_common(unsigned c, unsigned cmd, void *data)
       case RETRO_ENVIRONMENT_GET_VARIABLE:
       {
          struct retro_variable *v = (struct retro_variable *)data;
+         int i;
          if (rate_text[c][0] && !strcmp(v->key, "tyrquake_framerate"))
          {
             v->value = rate_text[c];
             return true;
+         }
+         for (i = 0; i < num_opts; i++)
+         {
+            const size_t n = strlen(v->key);
+            if (!strncmp(opts[i], v->key, n) && opts[i][n] == '=')
+            {
+               v->value = opts[i] + n + 1;
+               return true;
+            }
          }
          v->value = NULL;
          return false;
@@ -440,6 +482,12 @@ int main(int argc, char **argv)
             snprintf(rate_text[rc_], sizeof(rate_text[rc_]), "%d", rr);
          }
       }
+      else if (!strcmp(argv[i], "--damage") && i + 1 < argc)
+      {
+         damage_seed = (unsigned)atoi(argv[++i]);
+         damage      = 16;
+      }
+      else if (!strcmp(argv[i], "--opt") && i + 1 < argc && num_opts < 16) opts[num_opts++] = argv[++i];
       else if (!strcmp(argv[i], "--pad") && i + 1 < argc && num_pads < MAX_PADS)
       {
          if (sscanf(argv[++i], "%d:%d:%d", &pads[num_pads].console,

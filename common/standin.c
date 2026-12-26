@@ -272,9 +272,10 @@ Standin_Menu(const char *name, int *size)
 	{"ttl_cstm", "CONTROLS"}, {"loading", "LOADING"}, {"pause", "PAUSED"},
 	{"ranking", "RANKING"}, {"complete", "COMPLETE"}, {"finale", "THE END"}
     };
-    static const char *const items[2][5] = {
-	{"Single Player", "Multiplayer", "Options", "Help", "Quit"},
-	{"New Game", "Load", "Save", "", ""}
+    static const char *const items[3][5] = {
+	{"Single Player", "Multiplayer", "Options", "Quit", ""},
+	{"New Game", "Load", "Save", "", ""},
+	{"Join a Game", "New Game", "Setup", "", ""}
     };
     byte *p;
     int i;
@@ -288,11 +289,11 @@ Standin_Menu(const char *name, int *size)
 		Standin_Text(p + 8, wide, 24, 0, 0, 3, text, 0xc0, 0xc9);
 	    return p;
 	}
-    if (!strcmp(name, "mainmenu") || !strcmp(name, "sp_menu")) {
+    if (!strcmp(name, "mainmenu") || !strcmp(name, "sp_menu") || !strcmp(name, "mp_menu")) {
 	p = Standin_Pic(240, 112, 255, size);
 	for (i = 0; p && i < 5; i++)
 	    Standin_Text(p + 8, 240, 112, 0, i * 20 + (HL_FontReady() ? 0 : 2), 2,
-			 items[name[0] == 's'][i], 0x0e, 0x09);
+			 items[name[0] == 's' ? 1 : name[1] == 'p' ? 2 : 0][i], 0x0e, 0x09);
 	return p;
     }
     if (!strncmp(name, "menudot", 7)) {
@@ -310,8 +311,6 @@ Standin_Menu(const char *name, int *size)
 	return Standin_Pic(32, 144, 255, size);
     if (!strncmp(name, "help", 4))
 	return Standin_Pic(320, 200, 0, size);
-    if (!strcmp(name, "mp_menu"))
-	return Standin_Pic(232, 65, 255, size);
     if (!strcmp(name, "menuplyr"))
 	return Standin_Pic(48, 56, 255, size);
     if (!strcmp(name, "bigbox"))
@@ -326,7 +325,7 @@ static const char standin_cfg[] =
     "bind UPARROW +forward\nbind DOWNARROW +back\nbind LEFTARROW +left\n"
     "bind RIGHTARROW +right\nbind LSHIFT +speed\nbind SPACE +jump\n"
     "bind LCTRL +duck\nbind ENTER +attack\nbind MOUSE1 +attack\nbind MOUSE2 +attack2\n"
-    "bind PAUSE pause\nbind ESCAPE togglemenu\nbind ~ toggleconsole\n"
+    "bind PAUSE pause\nbind TAB +showscores\nbind t messagemode\nbind y messagemode2\nbind ESCAPE togglemenu\nbind ~ toggleconsole\n"
     "bind ` toggleconsole\nbind F6 \"save quick\"\nbind F9 \"load quick\"\n"
     "bind F2 menu_save\nbind F3 menu_load\nbind F4 menu_options\nbind F10 quit\n"
     "bind 1 \"impulse 1\"\nbind 2 \"impulse 2\"\nbind 3 \"impulse 3\"\n"

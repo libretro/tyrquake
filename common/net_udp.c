@@ -238,7 +238,7 @@ UDP_Listen(qboolean state)
 	if (net_acceptsocket != -1)
 	    return;
 	if ((net_acceptsocket = UDP_OpenSocket(net_hostport)) == -1)
-	    Sys_Error("%s: Unable to open accept socket", __func__);
+	    Con_Printf("Port %d is taken: nobody can join over the network\n", net_hostport);
 	return;
     }
     /* disable listening */
@@ -288,17 +288,9 @@ UDP_CloseSocket(int socket)
 int
 UDP_CheckNewConnections(void)
 {
-   struct sockaddr_in from;
-   socklen_t fromlen;
-   char buff[1];
-
-   if (net_acceptsocket == -1)
-      return -1;
-
-   /* quietly absorb empty packets */
-   if (recvfrom (net_acceptsocket, buff, 0, 0, (struct sockaddr *)&from, &fromlen) >= 0)
-      return net_acceptsocket;
-   return -1;
+   /* (reading it says whether anything has come: asking first, with a read
+    * of no length, throws away what it finds) */
+   return net_acceptsocket;
 }
 
 
@@ -320,10 +312,10 @@ UDP_Read(int socket, void *buf, int len, netadr_t *addr)
 static int
 UDP_MakeSocketBroadcastCapable(int socket)
 {
-   char i = 1;
+   int i = 1;	/* (the option is one of int's size, and refused as a char) */
 
    /* make this socket broadcast capable */
-   if (setsockopt(socket, SOL_SOCKET, SO_BROADCAST, &i, sizeof(i)) < 0)
+   if (setsockopt(socket, SOL_SOCKET, SO_BROADCAST, (const char *)&i, sizeof(i)) < 0)
       return -1;
    net_broadcastsocket = socket;
 
@@ -403,21 +395,10 @@ UDP_GetSocketAddr(int socket, netadr_t *addr)
 int
 UDP_GetNameFromAddr(const netadr_t *addr, char *name)
 {
-    struct hostent *hostentry;
-#ifndef VITA
-    hostentry = gethostbyaddr((const char*)&addr->ip.l, sizeof(addr->ip.l), AF_INET);
-    if (hostentry) {
-	strlcpy(name, (char *)hostentry->h_name, NET_NAMELEN);
-	return 0;
-    }
-#endif
-    /* The 'name' buffer is by convention NET_NAMELEN bytes
-     * (see hostcache_t.cname / qsocket_t.address); callers
-     * either pass one of those struct fields or a stack
-     * buffer of the same size.  strlcpy with NET_NAMELEN
-     * matches the implicit interface contract. */
+    /* (as numbers: to ask for the name may take seconds, in which no frame
+     * would come.  'name' has NET_NAMELEN bytes: hostcache_t.cname,
+     * qsocket_t.address or a buffer of that size.) */
     strlcpy(name, NET_AdrToString(addr), NET_NAMELEN);
-
     return 0;
 }
 

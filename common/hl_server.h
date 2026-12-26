@@ -25,9 +25,15 @@ void HL_Init(void);
 void HL_Shutdown(void);
 /* Whether a game library is there to be played */
 qboolean HL_HasLibrary(void);
+qboolean HL_Playable(void);	/* the same, once it is known */
 
 /* Whether Half-Life's game is what is being played */
 qboolean HL_Active(void);
+qboolean HL_Alone(void);	/* nobody else is or can come in */
+/* A game of Half-Life's has been called, and what comes is for it */
+qboolean HL_Joining(void);
+void HL_NetClientFrame(void);
+const char *HL_LevelName(void);
 /* Starts a level with the game library.  False: it is not a level of
  * Half-Life's, or there is no library, and Quake plays it. */
 qboolean HL_StartMap(const char *map);
@@ -62,7 +68,12 @@ void HL_AbandonGame(void);	/* its library is not to be asked any more */
 #define HL_Init() ((void)0)
 #define HL_Shutdown() ((void)0)
 #define HL_HasLibrary() (false)
+#define HL_Playable() (false)
 #define HL_Active() (false)
+#define HL_Alone() (true)
+#define HL_Joining() (false)
+#define HL_NetClientFrame() ((void)0)
+#define HL_LevelName() ("")
 #define HL_StartMap(map) (false)
 #define HL_StopGame() (false)
 #define HL_ViewFov() (0.0f)

@@ -63,6 +63,14 @@ than Half-Life has them.
 The software renderer makes 256 colours for each level out of its own.
 "r_coloredlight 1" gives it Half-Life's coloured light too.
 
+Up to 16 can play against each other: Half-Life's deathmatch, Opposing
+Force's, and Blue Shift's own weapons and hands in Half-Life's levels. One
+begins a game under Multiplayer, the others join it there, over the network
+or RetroArch's link cable. All need this core, the same game and the same
+level; Half-Life's own servers and programs speak another language.
+"mapcycle.txt" says which level follows, T is for talking, Tab shows the
+score. There are no saved games or save states in it.
+
 Known limits: Opposing Force's disc has a library that looks for the original
 disc in a drive and ends the game without it.
 
@@ -224,8 +232,7 @@ Multiplayer
 Saves and memory
 ----------------
 - Native Quake save/load system; savegames are written to the
-  frontend's save directory. (Libretro savestates are not currently
-  implemented.)
+  frontend's save directory.
 - The engine heap (hunk) is sized automatically from the memory the
   frontend reports as available (a quarter of free RAM, capped at
   256 MB and never below the tuned per-platform default), so large

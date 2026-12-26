@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #define HL_API_FUNCS
 #include "hl_local.h"
+#include "hl_net.h"
 #include "hl_x86.h"
 #include "sys.h"
 #include "world.h"
@@ -749,8 +750,8 @@ HL_Physics(void)
 	    continue;
 	if (hl_globals.force_retouch)
 	    HL_LinkEdict(e, true);
-	if (e->isfree || i == 1)
-	    continue;		/* the player has moved already */
+	if (e->isfree || HL_IsPlayer(i))
+	    continue;		/* the players have moved already */
 	HL_CheckGround(e, hls.frametime);
 
 	switch (EV2(e)->movetype) {
@@ -1458,7 +1459,12 @@ static void
 PM_PlaySound(int channel, const char *sample, float volume, float attenuation,
 	     int flags, int pitch)
 {
-    HL_ClientSound(1, channel, sample, hl_pm.origin, volume, attenuation, flags, pitch);
+    const int num = hl_pm.player_index + 1;
+
+    if (hl_net.predicting)	/* (it is heard from who has the game) */
+	return;
+    HL_ClientSound(num, channel, sample, hl_pm.origin, volume, attenuation, flags, pitch);
+    HL_NetSound(num, channel, sample, hl_pm.origin, volume, attenuation, flags, pitch);
 }
 
 static const char *
@@ -1486,9 +1492,11 @@ PM_PlaybackEvent(int flags, int client, unsigned short event, float delay,
 		 int b1, int b2)
 {
     (void)client; (void)delay;
-    if (event && event < HL_EVENTS)
-	HL_ClientEvent(flags, 1, hls.events_name[event], org, angles, f1, f2, i1,
-		       i2, b1, b2);
+    if (!event || event >= HL_EVENTS || hl_net.predicting)
+	return;
+    HL_ClientEvent(flags, hl_pm.player_index + 1, hls.events_name[event], org, angles, f1,
+		   f2, i1, i2, b1, b2);
+    HL_NetEvent(flags, hl_pm.player_index + 1, event, org, angles, f1, f2, i1, i2, b1, b2);
 }
 
 /* The library is gone, and what lay in its memory */
@@ -1623,10 +1631,10 @@ HL_PmEntities(const hl_edict_t *player, const vec3_t mins, const vec3_t maxs)
     hl_pm.numphysent = hl_pm.nummoveent = hl_pm.numvisent = 0;
     HL_PhysEnt(&hl_pm.physents[0], hl_edicts);
     hl_pm.numphysent = 1;
-    for (i = 2; i < hls.num_edicts; i++) {
+    for (i = 1; i < hls.num_edicts; i++) {
 	const hl_edict_t *e = (HL_Edict(i));
 	const model_t *m;
-	if (e->isfree || HL_EdictAt(EV2(e)->owner) == player)
+	if (e->isfree || e == player || HL_EdictAt(EV2(e)->owner) == player)
 	    continue;
 	if (EV2(e)->solid != SOLID_BSP && EV2(e)->solid != SOLID_BBOX
 	    && EV2(e)->solid != SOLID_SLIDEBOX && EV2(e)->solid != SOLID_NOT)
@@ -1658,45 +1666,16 @@ HL_PmEntities(const hl_edict_t *player, const vec3_t mins, const vec3_t maxs)
     }
 }
 
+/* By the library's rules, or by ours where it has none (hl_move.c).  It is
+ * also done by who has joined a game, ahead of it (hl_net.c). */
 void
-HL_RunPlayer(const hl_usercmd_t *cmd)
+HL_MovePlayer(hl_edict_t *e, const hl_usercmd_t *cmd)
 {
-    hl_edict_t *e = HL_PLAYER;
-    vec3_t mins, maxs, velocity;
+    vec3_t mins, maxs;
     int i;
 
-    if (e->isfree)
-	return;
-    if (cmd->msec > 50) {	/* in two halves */
-	hl_usercmd_t half = *cmd;
-	half.msec = cmd->msec / 2;
-	HL_RunPlayer(&half);
-	half.impulse = 0;
-	HL_RunPlayer(&half);
-	return;
-    }
-
-    if (hl_game.cmd_start)
-	hl_game.cmd_start(e, cmd, (unsigned)Q_rand());
-    HL_CheckGround(e, (float)(cmd->msec * 0.001));
-    if (!EV2(e)->fixangle)
-	VectorCopy(cmd->viewangles, EV1(e)->v_angle);
-    VectorCopy(vec3_origin, EV1(e)->clbasevelocity);
-    EV2(e)->button = cmd->buttons;
-    EV2(e)->light_level = cmd->lightlevel;
-    if (cmd->impulse)
-	EV2(e)->impulse = cmd->impulse;
-
-    hl_globals.time = (float)hls.player_time;
-    hl_globals.frametime = (float)(cmd->msec * 0.001);
-    hl_game.player_prethink(e);
-    if (e->isfree || !HL_RunThinkAt(e, hls.player_time, (float)(cmd->msec * 0.001)))
-	return;
-    if (!VectorCompare(EV1(e)->basevelocity, vec3_origin))
-	VectorCopy(EV1(e)->basevelocity, EV1(e)->clbasevelocity);
-
-    hl_pm.player_index = 0;
-    hl_pm.multiplayer = false;
+    hl_pm.player_index = HL_NUM(e) - 1;
+    hl_pm.multiplayer = hl_net.maxplayers > 1;
     hl_pm.time = (float)(hls.player_time * 1000.0);
     hl_pm.frametime = (float)(cmd->msec * 0.001);
     VectorCopy(EV1(e)->origin, hl_pm.origin);
@@ -1735,7 +1714,8 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
     hl_pm.cmd = *cmd;
     hl_pm.numtouch = 0;
     hl_pm.runfuncs = true;
-    memcpy(hl_pm.physinfo, hl_physinfo, sizeof(hl_pm.physinfo));
+    memcpy(hl_pm.physinfo, hl_net.joined ? hl_physinfo : HL_NetPhysInfo(HL_NUM(e)),
+	   sizeof(hl_pm.physinfo));
     for (i = 0; i < 3; i++) {
 	mins[i] = EV1(e)->origin[i] - 256;
 	maxs[i] = EV1(e)->origin[i] + 256;
@@ -1788,7 +1768,47 @@ HL_RunPlayer(const hl_usercmd_t *cmd)
     VectorCopy(hl_pm.player_mins[hl_pm.usehull & 3], EV2(e)->mins);
     VectorCopy(hl_pm.player_maxs[hl_pm.usehull & 3], EV2(e)->maxs);
     VectorSubtract(EV2(e)->maxs, EV2(e)->mins, EV2(e)->size);
-    HL_LinkEdict(e, true);
+    if (!hl_net.predicting)
+	HL_LinkEdict(e, true);
+}
+
+void
+HL_RunPlayer(hl_edict_t *e, const hl_usercmd_t *cmd)
+{
+    vec3_t velocity;
+    int i;
+
+    if (e->isfree)
+	return;
+    if (cmd->msec > 50) {	/* in two halves */
+	hl_usercmd_t half = *cmd;
+	half.msec = cmd->msec / 2;
+	HL_RunPlayer(e, &half);
+	half.impulse = 0;
+	HL_RunPlayer(e, &half);
+	return;
+    }
+
+    if (hl_game.cmd_start)
+	hl_game.cmd_start(e, cmd, (unsigned)Q_rand());
+    HL_CheckGround(e, (float)(cmd->msec * 0.001));
+    if (!EV2(e)->fixangle)
+	VectorCopy(cmd->viewangles, EV1(e)->v_angle);
+    VectorCopy(vec3_origin, EV1(e)->clbasevelocity);
+    EV2(e)->button = cmd->buttons;
+    EV2(e)->light_level = cmd->lightlevel;
+    if (cmd->impulse)
+	EV2(e)->impulse = cmd->impulse;
+
+    hl_globals.time = (float)hls.player_time;
+    hl_globals.frametime = (float)(cmd->msec * 0.001);
+    hl_game.player_prethink(e);
+    if (e->isfree || !HL_RunThinkAt(e, hls.player_time, (float)(cmd->msec * 0.001)))
+	return;
+    if (!VectorCompare(EV1(e)->basevelocity, vec3_origin))
+	VectorCopy(EV1(e)->basevelocity, EV1(e)->clbasevelocity);
+
+    HL_MovePlayer(e, cmd);
 
     VectorCopy(EV1(e)->velocity, velocity);
     for (i = 0; i < hl_pm.numtouch; i++) {

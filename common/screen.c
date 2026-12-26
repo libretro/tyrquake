@@ -835,6 +835,8 @@ SCR_UpdateScreen(void)
          Sbar_Draw();
    } else if (cl.intermission && H2_Active() && key_dest == key_game) {
       H2_DrawHud();
+   } else if (cl.intermission == 3 && HL_Active() && !HL_Alone() && key_dest == key_game) {
+      HL_DrawHud();
    } else if (cl.intermission == 1 && key_dest == key_game) {
       Sbar_IntermissionOverlay();
    } else if (cl.intermission == 2 && key_dest == key_game) {

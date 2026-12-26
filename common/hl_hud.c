@@ -43,12 +43,13 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "halflife.h"
 #include "hl_font.h"
 #include "hl_hud.h"
+#include "hl_net.h"
 #include "keys.h"
 #include "screen.h"
 #include "sound.h"
 #include "zone.h"
 
-extern qboolean scr_drawloading;
+extern qboolean scr_drawloading, sb_showscores;
 extern byte *host_basepal;
 
 hl_hud_t hl_hud;
@@ -90,7 +91,7 @@ enum { PART_SELECTION, PART_BUCKET, PART_HARM = PART_BUCKET + 6,
        PART_NUMBER = PART_HARM + HL_HARMS, PART_DIVIDER = PART_NUMBER + 10,
        PART_CROSS, PART_SUIT, PART_NOSUIT, PART_LAMP, PART_NOLAMP, PART_BEAM,
        PART_HALF, PART_LIFE, PART_BATTERY, PART_HEALTHKIT, PART_LONGJUMP,
-       PART_COUNT };
+       PART_KILL, PART_SKULL = PART_KILL + 16, PART_COUNT };
 static const char *const hud_partnames[PART_COUNT] = {
     "selection", "bucket1", "bucket2", "bucket3", "bucket4", "bucket5", "bucket0",
     "dmg_poison", "dmg_chem", "dmg_cold", "dmg_drown", "dmg_heat", "dmg_gas",
@@ -99,7 +100,10 @@ static const char *const hud_partnames[PART_COUNT] = {
     "number_6", "number_7", "number_8", "number_9",
     "divider", "cross", "suit_full", "suit_empty", "flash_full", "flash_empty",
     "flash_beam", "title_half", "title_life",
-    "item_battery", "item_healthkit", "item_longjump"
+    "item_battery", "item_healthkit", "item_longjump",
+    "d_crowbar", "d_9mmhandgun", "d_357", "d_9mmAR", "d_shotgun", "d_bolt", "d_crossbow",
+    "d_rpg_rocket", "d_gauss", "d_egon", "d_hornet", "d_grenade", "d_satchel", "d_tripmine",
+    "d_snark", "d_tracktrain", "d_skull"
 };
 /* what the game calls the harm a picture is of */
 static const int hud_harms[HL_HARMS] = {
@@ -123,6 +127,12 @@ static qboolean hud_ready[2];	/* the pictures are all there */
 static const hud_sheet_t *hud_pain[2], *hud_train[2];
 
 static const qpic_t *hud_smallfont;	/* see Hud_LoadFont */
+
+/* Of a game with others: how each stands, and the last who were killed */
+#define HUD_KILLS 4
+static struct { int frags, deaths; char team[16]; } hud_scores[HL_MAXPLAYERS + 1];
+static struct { char by[32], who[32]; int part; float until; } hud_kills[HUD_KILLS];
+static qboolean hud_teams;
 
 static int hud_size;		/* 0: those for 320, 1: for 640 */
 static int hud_scale, hud_w, hud_h;
@@ -334,6 +344,8 @@ HL_HudNewMap(void)
 
     memset(hl_ammo, 0, sizeof(hl_ammo));
     memset(&hl_hud, 0, sizeof(hl_hud));
+    memset(hud_scores, 0, sizeof(hud_scores));
+    memset(hud_kills, 0, sizeof(hud_kills));
     hl_hud.clip = -1;
     hl_titles = NULL;
     file = HL_LoadFile("titles.txt", &len);
@@ -602,7 +614,7 @@ Hud_Hurt(const vec3_t from)
     float dist, side, front;
     int i;
 
-    VectorSubtract(from, EV1(HL_PLAYER)->origin, to);
+    VectorSubtract(from, EV1(HL_ME)->origin, to);
     dist = VectorNormalize(to);
     if (dist <= 50) {
 	for (i = 0; i < 4; i++)
@@ -622,10 +634,51 @@ Hud_Hurt(const vec3_t from)
 	hl_hud.pain[3] = qmax(hl_hud.pain[3], -side);
 }
 
+static const char *
+Hud_PlayerName(int num)
+{
+    return HL_IsPlayer(num) ? HL_InfoValue(hl_net.infos[num], "name") : "";
+}
+
+/* What there is only in a game with others */
+static qboolean
+Hud_OthersMessage(const char *name, hl_read_t *r)
+{
+    int i, n;
+
+    if (!strcmp(name, "ScoreInfo")) {
+	n = HL_ReadByte(r) % (HL_MAXPLAYERS + 1);
+	hud_scores[n].frags = HL_ReadShort(r);
+	hud_scores[n].deaths = HL_ReadShort(r);
+    } else if (!strcmp(name, "TeamInfo")) {
+	n = HL_ReadByte(r) % (HL_MAXPLAYERS + 1);
+	strlcpy(hud_scores[n].team, HL_ReadString(r), sizeof(hud_scores[n].team));
+    } else if (!strcmp(name, "GameMode"))
+	hud_teams = HL_ReadByte(r) != 0;
+    else if (!strcmp(name, "DeathMsg")) {
+	const int by = HL_ReadByte(r), who = HL_ReadByte(r);
+	char what[40];
+	snprintf(what, sizeof(what), "d_%.30s", HL_ReadString(r));
+	for (i = PART_KILL; i < PART_SKULL; i++)
+	    if (!strcasecmp(hud_partnames[i], what))
+		break;
+	memmove(&hud_kills[1], &hud_kills[0], sizeof(hud_kills[0]) * (HUD_KILLS - 1));
+	strlcpy(hud_kills[0].by, by == who ? "" : Hud_PlayerName(by), sizeof(hud_kills[0].by));
+	strlcpy(hud_kills[0].who, Hud_PlayerName(who), sizeof(hud_kills[0].who));
+	hud_kills[0].part = by == who ? PART_SKULL : i;
+	hud_kills[0].until = (float)hls.time + 6;
+    } else
+	return false;
+    return true;
+}
+
 qboolean
 HL_HudMessage(const char *name, hl_read_t *r)
 {
     int i, n;
+
+    if (Hud_OthersMessage(name, r))
+	return true;
 
     if (!strcmp(name, "Health")) {
 	n = HL_ReadByte(r);
@@ -741,7 +794,7 @@ WHICH WEAPON
 static qboolean
 Hud_HasWeapon(int id)
 {
-    return hl_weapons[id].name[0] && (EV2(HL_PLAYER)->weapons & (1u << id));
+    return hl_weapons[id].name[0] && (EV2(HL_ME)->weapons & (1u << id));
 }
 
 /* The game refuses one that has nothing to fire */
@@ -846,7 +899,7 @@ HL_HudFrame(void)
 	    char name[32];
 	    snprintf(name, sizeof(name), "player/geiger%d.wav",
 		     HL_RandomLong(1, clicks[i].sounds));
-	    HL_ClientSound(1, 0, name, EV1(HL_PLAYER)->origin, 0.6f, 0, 0, 100);
+	    HL_ClientSound(hl_net.me, 0, name, EV1(HL_ME)->origin, 0.6f, 0, 0, 100);
 	}
     }
 }
@@ -1347,6 +1400,89 @@ Hud_DrawMessage(hl_message_t *m)
     }
 }
 
+static int
+Hud_WordWidth(const char *s)
+{
+    int w = 0;
+
+    for (; *s; s++)
+	w += Hud_LetterWidth((byte)*s);
+    return w;
+}
+
+static void
+Hud_Word(int x, int y, const char *s, const byte *color, float amount)
+{
+    byte tint[3];
+    int i;
+
+    for (i = 0; i < 3; i++)
+	tint[i] = (byte)(color[i] * amount);
+    for (; *s; s++) {
+	Hud_Letter(x, y, (byte)*s, tint);
+	x += Hud_LetterWidth((byte)*s);
+    }
+}
+
+/* Who has killed whom with what, in the upper right */
+static void
+Hud_DrawKills(void)
+{
+    const int high = qmax(Hud_LineHeight(), hud_parts[PART_SKULL][hud_size].at.h) + 2;
+    int i, y = high;
+
+    for (i = 0; i < HUD_KILLS; i++, y += high) {
+	const hud_part_t *p = &hud_parts[hud_kills[i].part][hud_size];
+	const float left = hud_kills[i].until - (float)hls.time;
+	const int drop = (p->at.h - Hud_LineHeight()) / 2;
+	int x = hud_w - 6;
+	if (left <= 0)
+	    continue;
+	x -= Hud_WordWidth(hud_kills[i].who);
+	Hud_Word(x, y + drop, hud_kills[i].who, hud_color, qmin(1.0f, left));
+	x -= p->at.w + 4;
+	Hud_Put(x, y, p, hud_color, qmin(1.0f, left));
+	x -= Hud_WordWidth(hud_kills[i].by) + 4;
+	Hud_Word(x, y + drop, hud_kills[i].by, hud_color, qmin(1.0f, left));
+    }
+}
+
+/* How everybody stands, the best first */
+static void
+Hud_DrawScores(void)
+{
+    static const byte white[3] = { 230, 230, 230 };
+    const int wide = qmin(hud_w - 16, (hud_size ? 420 : 280)), left = (hud_w - wide) / 2;
+    int order[HL_MAXPLAYERS], count = 0, i, j, y = hud_h / 6;
+    char s[32];
+
+    for (i = 1; i <= hl_net.maxplayers; i++) {
+	if (!hl_net.infos[i][0])
+	    continue;
+	for (j = count++; j > 0 && (hud_scores[order[j - 1]].frags < hud_scores[i].frags
+		|| (hud_scores[order[j - 1]].frags == hud_scores[i].frags
+		    && hud_scores[order[j - 1]].deaths > hud_scores[i].deaths)); j--)
+	    order[j] = order[j - 1];
+	order[j] = i;
+    }
+    Hud_Word(left, y, hls.name, white, 1);
+    Hud_Word(left + wide * 3 / 4 - Hud_WordWidth("score"), y, "score", white, 1);
+    Hud_Word(left + wide - Hud_WordWidth("deaths"), y, "deaths", white, 1);
+    y += Hud_LineHeight() + 4;
+    for (i = 0; i < count && y < hud_h - Hud_LineHeight(); i++, y += Hud_LineHeight()) {
+	const int num = order[i];
+	const byte *color = num == hl_net.me ? white : hud_color;
+	Hud_Word(left, y, Hud_PlayerName(num), color, 1);
+	if (hud_teams)
+	    Hud_Word(left + wide / 2 - Hud_WordWidth(hud_scores[num].team) / 2, y,
+		     hud_scores[num].team, color, 1);
+	snprintf(s, sizeof(s), "%d", hud_scores[num].frags);
+	Hud_Word(left + wide * 3 / 4 - Hud_WordWidth(s), y, s, color, 1);
+	snprintf(s, sizeof(s), "%d", hud_scores[num].deaths);
+	Hud_Word(left + wide - Hud_WordWidth(s), y, s, color, 1);
+    }
+}
+
 static void
 Hud_DrawWords(void)
 {
@@ -1431,9 +1567,14 @@ HL_DrawHud(void)
     hud_h = (int)vid.height / hud_scale;
 
     Hud_DrawWords();
+    if (hl_net.maxplayers > 1) {
+	Hud_DrawKills();
+	if (sb_showscores || cl.intermission || cl.stats[STAT_HEALTH] <= 0)
+	    Hud_DrawScores();
+    }
     if (cl.intermission || (hl_hud.hidden & HUD_HIDE_ALL))
 	return;
-    suit = (EV2(HL_PLAYER)->weapons & 0x80000000u) != 0;
+    suit = (EV2(HL_ME)->weapons & 0x80000000u) != 0;
     if (hud_ready[hud_size]) {
 	Hud_DrawPain();
 	if (suit && !(hl_hud.hidden & HUD_HIDE_HEALTH))

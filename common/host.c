@@ -728,6 +728,8 @@ void Host_Frame(float time)
       HL_ReadFromServer();
    else if (H2_Active())
       H2_ReadFromServer();
+   else if (HL_Joining())
+      HL_NetClientFrame();
    else if (cls.state >= ca_connected)
       CL_ReadFromServer();
 

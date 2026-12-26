@@ -338,7 +338,7 @@ typedef struct {
 
 enum { W_ZERO, W_ONE, W_MINUS, W_HEAPALLOC, W_HEAPFREE, W_HEAPREALLOC, W_HEAPSIZE,
        W_VIRTUALALLOC, W_TLSALLOC, W_TLSGET, W_TLSSET, W_CMDLINE, W_CMDLINEW,
-       W_ENV, W_VERSION, W_VERSIONEX, W_STARTUP, W_CPINFO, W_ACP, W_STRINGTYPEW,
+       W_ENV, W_VERSION, W_VERSIONEX, W_STARTUP, W_CPINFO, W_ACP, W_ADDRESSTEXT, W_HOST, W_HOSTNAME, W_STRINGTYPEW,
        W_STRINGTYPEA, W_LCMAPA, W_LCMAPW, W_TOWIDE, W_TOBYTES, W_FILENAME,
        W_FILENAMEW, W_MODULE, W_MODULEEX, W_SAME, W_INC, W_DEC, W_XCHG, W_CMPXCHG,
        W_EXIT, W_TIME, W_WRITE, W_GETERR, W_SETERR, W_ZEROLIST, W_UNWIND, W_PROC,
@@ -430,9 +430,26 @@ static const g_windows_t g_windows[] = {
     { "OutputDebugStringA", 1, W_ZERO },
     { "RegOpenKeyExA", 5, W_ONE }, { "RegQueryValueExA", 6, W_ONE },
     { "RegCloseKey", 1, W_ZERO }, { "RegDeleteKeyA", 2, W_ONE },
-    { "WSAStartup", 2, W_ONE }, { "WSACleanup", 0, W_ZERO },
-    { "inet_ntoa", 1, W_ZERO }, { "gethostbyname", 1, W_ZERO },
-    { "gethostname", 2, W_MINUS }
+    /* Opposing Force asks an online service who the players are.  It is no
+     * more, and what is said here is that: every call fails, and nobody is
+     * vouched for. */
+    { "WONInitialize", 0, W_MINUS }, { "WONTerminate", 0, W_MINUS },
+    { "WONPump", 0, W_ZERO }, { "WONAuthHasCDKey", 0, W_ZERO },
+    { "WONAuthSetWillHash", 0, W_MINUS }, { "WONAuthSetLoginKeyFileA", 0, W_MINUS },
+    { "WONAuthSetCDKeyString", 0, W_MINUS }, { "WONAuthCloseHandle", 0, W_MINUS },
+    { "WONAuthLoadVerifierKeyFromFileA", 0, W_MINUS },
+    { "WONAuthLoginA", 0, W_MINUS }, { "WONAuthRefresh", 0, W_MINUS },
+    { "WONAuthHasExpired", 0, W_ONE }, { "WONAuthGetPublicKey", 0, W_ZERO },
+    { "WONAuthGetPrivateKey", 0, W_ZERO }, { "WONAuthGetCertificate", 0, W_ZERO },
+    { "WONDirQueryServerListA", 0, W_MINUS },
+    { "WONIPAddressSetFromString", 0, W_MINUS },
+    { "WONPeerAuthServerStateCreate", 0, W_MINUS },
+    { "WONPeerAuthServerStateCloseHandle", 0, W_MINUS },
+    { "WONPeerAuthServerRecvAuth1Request", 0, W_MINUS },
+    { "WONPeerAuthServerRecvChallenge2", 0, W_MINUS },
+    { "WSAStartup", 2, W_ZERO }, { "WSACleanup", 0, W_ZERO },
+    { "inet_ntoa", 1, W_ADDRESSTEXT }, { "gethostbyname", 1, W_HOST },
+    { "gethostname", 2, W_HOSTNAME }
 };
 #define G_NUMWINDOWS ((int)(sizeof(g_windows) / sizeof(g_windows[0])))
 
@@ -531,6 +548,30 @@ HL_WindowsCall(uint32_t n)
     }
     switch (g_windows[n].what) {
     case W_ZERO: break;
+    case W_HOSTNAME:
+	if (A(1) >= 10)
+	    memcpy(HL_At(A(0), 10), "localhost", 10);
+	break;
+    case W_HOST:	/* (this one, and no other is known) */
+	v = HL_GuestAlloc(44);
+	if (!v)
+	    break;
+	P32(v, v + 32);		/* what it is called: "me" */
+	P32(v + 4, v + 28);	/* nothing else */
+	P32(v + 8, 2 | (4 << 16));	/* the kind of address, and its length */
+	P32(v + 12, v + 16);
+	P32(v + 16, v + 24);
+	P32(v + 20, 0);
+	P32(v + 24, 0x0100007f);	/* 127.0.0.1 */
+	P32(v + 28, 0);
+	P32(v + 32, 'm' | ('e' << 8));
+	break;
+    case W_ADDRESSTEXT:
+	v = HL_GuestAlloc(16);
+	if (v)
+	    snprintf((char *)HL_At(v, 16), 16, "%d.%d.%d.%d", (int)(A(0) & 255),
+		     (int)(A(0) >> 8 & 255), (int)(A(0) >> 16 & 255), (int)(A(0) >> 24));
+	break;
     case W_ONE: v = 1; break;
     case W_MINUS: v = 0xffffffffu; break;
     case W_HEAPALLOC: v = HL_GuestAlloc(A(2)); break;
@@ -1443,6 +1484,20 @@ G_Outside(const char *name)
     return (uint32_t)(G_WINDOWS + G_NUMWINDOWS + g_numunknown++) * 4;
 }
 
+/* WinSock's functions are asked for by number; and no other library's are */
+static const char *
+G_Numbered(uint32_t number)
+{
+    switch (number) {
+    case 11: return "inet_ntoa";
+    case 52: return "gethostbyname";
+    case 57: return "gethostname";
+    case 115: return "WSAStartup";
+    case 116: return "WSACleanup";
+    }
+    return "a function without a name";
+}
+
 hl_ref_t
 HL_Symbol(const char *name)
 {
@@ -1546,7 +1601,7 @@ G_Load(const byte *file, uint32_t size)
 	from = g_image + (from ? from : G32(g_image + at + 16));
 	for (n = 0; n < 1024 && G32(from); n++, from += 4, to += 4) {
 	    const uint32_t what = G32(from);
-	    P32(to, G_Outside(what >> 31 ? "a function without a name"
+	    P32(to, G_Outside(what >> 31 ? G_Numbered(what & 0xffff)
 			      : HL_StringAt(g_image + what + 2)));
 	}
     }

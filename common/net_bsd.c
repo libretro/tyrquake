@@ -82,8 +82,7 @@ net_landriver_t net_landrivers[] = {
       Link_GetSocketAddr,                   /* GetSocketAddr */
       Link_GetNameFromAddr,                 /* GetNameFromAddr */
       Link_GetAddrFromName,                 /* GetAddrFromName */
-      Link_GetDefaultMTU,                   /* GetDefaultMTU */
-      true                                  /* deferred */
+      Link_GetDefaultMTU                    /* GetDefaultMTU */
    },
    {
       "UDP",                                /* name */
@@ -101,8 +100,7 @@ net_landriver_t net_landrivers[] = {
       UDP_GetSocketAddr,                    /* GetSocketAddr */
       UDP_GetNameFromAddr,                  /* GetNameFromAddr */
       UDP_GetAddrFromName,                  /* GetAddrFromName */
-      UDP_GetDefaultMTU,                    /* GetDefaultMTU */
-      false                                 /* deferred */
+      UDP_GetDefaultMTU                     /* GetDefaultMTU */
    }
 };
 

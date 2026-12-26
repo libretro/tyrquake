@@ -612,6 +612,10 @@ static void Command(hl_edict_t *e)
 	eng.end_section("oem_end_credits");
 	return;
     }
+    if (Same(eng.cmd_argv(0), "test_tell")) {
+	eng.client_printf(e, 0, "TEST told him\n");
+	return;
+    }
     if (Same(eng.cmd_argv(0), "test_say")) {
 	if (speaker)
 	    eng.emit_sound(speaker, 2, "test.wav", 1, 0.8f, 0, 100);

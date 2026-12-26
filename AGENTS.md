@@ -249,6 +249,24 @@ The draw path is everything `retro_run` reaches while a level plays.
   the decals) has a function of its own there, or run-ahead shows
   it wrong.
 
+- **Among several, one console has the game** (`common/hl_net.c`, over
+  Quake's datagrams). Who joins has the same library but runs none of its
+  level: he is sent every entity he can see, once a frame, as the difference
+  from how the level began, and nothing needs what came before. What must
+  arrive (messages, names) goes the reliable way.
+- **His own moves he makes himself**, by the library's `pm_move` through
+  `HL_MovePlayer`, the same function the host uses, and again from each
+  answer. `hl_where` counts how many the game did not agree with: 0, but for
+  being put somewhere. Anything `HL_MovePlayer` reads has to be in `net_own`.
+- **Numbers begin again with each level,** so what is sent once says which
+  level it is of (`HS_OF`, and in `HC_MOVE`): a late one would else stand
+  for the newest.
+- **The player is `HL_ME`, not entity 1,** wherever something is drawn,
+  heard or shown; `HL_PLAYER` is who has the game.
+- **An online service that is no more is answered for as what it is:**
+  Opposing Force's asks for WON are all told that they failed, and the
+  library makes a local game of it.
+
 ## Hexen II
 
 - **Its own server and program, one renderer.** `common/h2_*.c` come from
@@ -429,8 +447,10 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   rate no advance waits for the peer. Nothing is sent or received outside
   `Link_FrameBegin` .. `Link_FrameEnd`, and every `retro_run` makes both.
 - **Nothing waits for an answer.** A reply over the cable arrives a frame
-  later at the earliest: a connection is made over the frames that follow
-  (`net_landriver_t.deferred`, `Datagram_ConnectPoll`), never in a loop.
+  later at the earliest, and over the network when it likes: a connection is
+  made over the frames that follow (`Datagram_ConnectPoll`), never in a loop.
+  What comes over the cable is there for one frame, so whoever waits for
+  something looks every frame.
 - **Addresses are indexes on the bus.** They hold only while the bus's
   membership does; when it changes, every connection over the cable ends.
 - **The cable is on every platform.** `net_dgrm.c` and `net_link.c` know
@@ -439,7 +459,8 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   driver. CI builds that way too and plays a game over it.
 - **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
   to four instances of the core on libretro-common's link bus, host and
-  join, the cable pulled and put back, failing on any breach the bus
+  join, the cable pulled and put back, datagrams damaged (`--damage`),
+  failing on any breach the bus
   counts. `libretro-common/link/link_bus.c`
   is there for that tool alone and is not built into the core.
 

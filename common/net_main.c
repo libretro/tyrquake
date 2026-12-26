@@ -42,6 +42,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "net.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "server.h"
 #include "sys.h"
 #include "zone.h"
@@ -129,6 +130,12 @@ cvar_t hostname = { "hostname", "UNNAMED" };
 net_driver_t *net_driver;
 double net_time;
 
+
+const char *
+NET_GameName(void)
+{
+    return HL_Playable() ? "HALFLIFE" : "QUAKE";
+}
 
 const char *
 NET_AdrToString(const netadr_t *a)
@@ -266,7 +273,7 @@ MaxPlayers_f(void)
 	return;
     }
 
-    if (sv.active) {
+    if (sv.active || HL_Active()) {
 	Con_Printf
 	    ("maxplayers can not be changed while a server is running.\n");
 	return;
@@ -359,7 +366,7 @@ PrintSlistTrailer(void)
     if (hostCacheCount)
 	Con_Printf("== end list ==\n\n");
     else
-	Con_Printf("No Quake servers found.\n\n");
+	Con_Printf("No games found.\n\n");
 }
 
 
@@ -370,7 +377,7 @@ NET_Slist_f(void)
 	return;
 
     if (!slistSilent) {
-	Con_Printf("Looking for Quake servers...\n");
+	Con_Printf("Looking for games...\n");
 	PrintSlistHeader();
     }
 
@@ -378,7 +385,7 @@ NET_Slist_f(void)
     slistStartTime = host_time;
 
     SchedulePollProcedure(&slistSendProcedure, 0.0);
-    SchedulePollProcedure(&slistPollProcedure, 0.1);
+    SchedulePollProcedure(&slistPollProcedure, 0.001);
 
     hostCacheCount = 0;
 }
@@ -425,7 +432,8 @@ Slist_Poll(void *arg)
 	PrintSlist();
 
     if ((host_time - slistStartTime) < 1.5) {
-	SchedulePollProcedure(&slistPollProcedure, 0.1);
+	/* (every frame: what comes over the cable is there for one) */
+	SchedulePollProcedure(&slistPollProcedure, 0.001);
 	return;
     }
 

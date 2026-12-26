@@ -55,12 +55,23 @@ R_StudioPose(const entity_t *e, const studio_t *st, bonemat_t *bones)
     const studioseq_t *seq = Studio_Seq(st, look->pose.sequence);
     const studioseq_t *was = Studio_Seq(st, look->was.sequence);
     float frame = seq ? Studio_Frame(seq, &look->pose, cl.time) : 0;
+    const hl_dress_t *dress = HL_Dress(look);
     vec3_t angles;
 
+    if (dress && dress->on) {	/* a gun: the one who has it is there */
+	static bonemat_t his[STUDIO_BONES];
+	const studio_t *by = Studio_Data(dress->on->model);
+	if (by && dress->on->look && dress->on->look != look) {
+	    R_StudioPose(dress->on, by, his);
+	    Studio_WornBones(st, &look->pose, by, his, bones);
+	    return;
+	}
+    }
     VectorCopy(e->angles, angles);
-    Studio_Bones(st, &look->pose, frame,
-		 look->left > 0 && was ? &look->was : NULL, look->wasframe, look->left,
-		 e->origin, angles, bones);
+    Studio_PersonBones(st, &look->pose, frame,
+		       look->left > 0 && was ? &look->was : NULL, look->wasframe, look->left,
+		       dress ? dress->gait : 0, dress ? dress->gaitframe : 0,
+		       e->origin, angles, bones);
 }
 
 qboolean

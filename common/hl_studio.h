@@ -113,6 +113,16 @@ void Studio_Bones(const studio_t *st, const studiopose_t *pose, float frame,
 		  const studiopose_t *was, float wasframe, float left,
 		  const vec3_t origin, const vec3_t angles, bonemat_t *bones);
 
+/* The same with legs that do something else, in frames of that (gait 0: they
+ * do not); and one in somebody's hand: where he has a bone by the same name,
+ * that is where it is */
+void Studio_PersonBones(const studio_t *st, const studiopose_t *pose, float frame,
+			const studiopose_t *was, float wasframe, float left,
+			int gait, float gaitframe,
+			const vec3_t origin, const vec3_t angles, bonemat_t *bones);
+void Studio_WornBones(const studio_t *st, const studiopose_t *pose, const studio_t *by,
+		      bonemat_t *his, bonemat_t *bones);
+
 /* A move from start to end, of something so big, against the hitboxes, and
  * the group of the one that is hit. */
 void Studio_TraceHitboxes(const studio_t *st, bonemat_t *bones, const vec3_t start,

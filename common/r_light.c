@@ -35,7 +35,7 @@ void R_AnimateLight(void)
 
    /* light animations
     * 'm' is normal light, 'a' is no light, 'z' is double bright */
-   int i = (int)(cl.time * 10);
+   const int i = cl.time > 0 ? (int)(cl.time * 10) : 0;
 
    for (j = 0; j < MAX_LIGHTSTYLES; j++)
    {

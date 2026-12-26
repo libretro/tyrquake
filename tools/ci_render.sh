@@ -1180,6 +1180,12 @@ rm -f "${OUT}/dmg_"*
 status=$?; mv "${OUT}/log2" "${OUT}/log"
 state_ok ${status} "half-life, damaged"
 rm -f "${OUT}/dmg_"*
+rm -rf "${OUT}/lan"
+for i in 0 1 2; do      # (for the link cable, below)
+    mkdir -p "${OUT}/lan/${i}"
+    cp -r "${OUT}/play/installed/valve" "${OUT}/lan/${i}/valve"
+    mkdir -p "${OUT}/lan/${i}/valve/valve"
+done
 rm -rf "${OUT}/play"
 # A saved game of a level with a space in its name ("the Slipgate
 # Complex") loads: the state says what is being played after it.
@@ -1744,6 +1750,64 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
         LINK_CORE="${CORE_NOSOCK}"
         link_case "link cable, core built without sockets"
     fi
+    # Half-Life among several: two join a third over the cable and go with
+    # it to another level.  Each is a player of his own there, his moves are
+    # foreseen as the game has them made, and what the game says to one is
+    # said at his console and at no other.
+    lan() {             # <console> <commands>
+        printf '%b' "${W10}alias w50 \"w10;w10;w10;w10;w10\"\ndeveloper 1\n$2" \
+            > "${OUT}/lan/$1/valve/valve/autoexec.cfg"
+    }
+    lan_run() {         # <core> <consoles> <arguments...>
+        lan_core="$1"; lan_files=""; i=0
+        while [ $i -lt "$2" ]; do
+            lan_files="${lan_files} ${OUT}/lan/${i}/valve/pak0.pak"; i=$((i+1))
+        done
+        shift 2
+        "${OUT}/linktest" "${lan_core}" ${lan_files} --verbose "$@" > "${OUT}/log" 2>&1
+    }
+    LAN_JOIN="w50\nconnect link\nw50\n+forward\nw50\n-forward\nhl_where\ntest_tell\nw50\nw50\nw50\n+forward\nw10\n-forward\nw10\nhl_where\n"
+    if [ -n "${CORE_NOSOCK:-}" ]; then
+        lan 0 "name a\nmaxplayers 3\nlisten 1\nmap hltest2\nw50\nw50\nw50\nw50\nchangelevel hltest3\n"
+        lan 1 "name b\n${LAN_JOIN}"
+        lan 2 "name c\n${LAN_JOIN}"
+        lan_run "${CORE_NOSOCK}" 3 --frames 420
+        status=$?
+        for i in 1 2; do
+            [ "$(grep -a -c "^${i}: PLAYER $((i+1)) " "${OUT}/log")" = 2 ] || status=1
+            [ "$(grep -a -c "^${i}: FORESEEN [0-9]* moves, 0 of them" "${OUT}/log")" = 2 ] || status=1
+            [ "$(grep -a -c "^${i}: TEST told him" "${OUT}/log")" = 1 ] || status=1
+            grep -a -q "^${i}: WHERE hltest2 513 -352 " "${OUT}/log" || status=1
+            grep -a -q "^${i}: WHERE hltest3" "${OUT}/log" || status=1
+        done
+        grep -a -q "^0: TEST told him" "${OUT}/log" && status=1
+        hl_ok ${status} "three on the link cable, and to another level"
+        # The search for games finds one on the cable.
+        lan 0 "hostname lantest\nmaxplayers 2\nlisten 1\nmap hltest2\n"
+        lan 1 "w50\nslist\n"
+        lan_run "${CORE_NOSOCK}" 2 --frames 240 \
+            && grep -a -q "^1: lantest  *hltest2  *1/ 2" "${OUT}/log"
+        hl_ok $? "found on the link cable"
+        lan 0 "maxplayers 3\nlisten 1\nmap hltest2\nw50\nw50\nw50\nw50\nchangelevel hltest3\n"
+        lan 1 "${LAN_JOIN}"
+        # Datagrams damaged on the way: a console may leave over it, and
+        # may not crash.
+        status=0
+        for seed in 1 2 3 4 5 6; do
+            lan_run "${CORE_NOSOCK}" 3 --frames 420 --damage ${seed} || { status=1; break; }
+        done
+        hl_ok ${status} "three on the link cable, with damaged datagrams"
+    fi
+    # Over the network, at an address with its port: it has joined when it
+    # sees what the host sees.
+    lan 0 "developer 0\nport 27963\nr_drawviewmodel 0\nmaxplayers 2\nlisten 1\nmap hltest1\n"
+    lan 1 "developer 0\nr_drawviewmodel 0\nw50\nconnect 127.0.0.1:27963\n"
+    lan_run "${CORE}" 2 --frames 420 --dump "${OUT}/lan/seen" \
+        && mv "${OUT}/lan/seen0.ppm" "${OUT}/lan/a_1.ppm" \
+        && mv "${OUT}/lan/seen1.ppm" "${OUT}/lan/b_1.ppm" \
+        && python3 tools/frames_same.py "${OUT}/lan/a" "${OUT}/lan/b" >> "${OUT}/log" 2>&1
+    hl_ok $? "joined over the network"
+    rm -rf "${OUT}/lan"
 else
     echo "FAIL  link cable (the test does not build)"
     fail=1

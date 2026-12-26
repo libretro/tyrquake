@@ -44,6 +44,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "draw.h"
 #include "hl_decal.h"
 #include "hl_hud.h"
+#include "hl_net.h"
 #include "host.h"
 #include "keys.h"
 #include "screen.h"
@@ -98,6 +99,17 @@ typedef struct {
 } hl_voice_t;
 static hl_voice_t hl_voices[HL_VOICES];
 
+/* The players: how they walk, and what they carry */
+typedef struct {
+    model_t *model;		/* the one he has chosen, or NULL */
+    hl_dress_t legs, gun;
+    hl_look_t gunlook;
+    vec3_t was;			/* where he was, */
+    double when;		/* and when that was */
+    float yaw;			/* the way his legs go */
+} hl_person_t;
+static hl_person_t hl_people[HL_MAXPLAYERS + 1];
+
 static int hl_duck, hl_attack2, hl_reload;
 static char hl_msgnames[256][32];
 static char *hl_sentences;
@@ -150,7 +162,7 @@ HL_ClientMove(hl_usercmd_t *cmd, int msec)
     cmd->forwardmove = q.forwardmove;
     cmd->sidemove = q.sidemove;
     cmd->upmove = q.upmove;
-    cmd->lightlevel = (byte)qclamp(R_LightPoint(cl_entities[1].origin), 0, 255);
+    cmd->lightlevel = (byte)qclamp(R_LightPoint(cl_entities[hl_net.me].origin), 0, 255);
 
     if (!HL_HudFire((in_attack.state & 3) != 0) && (in_attack.state & 3))
 	cmd->buttons |= HL_IN_ATTACK;
@@ -249,7 +261,7 @@ HL_Voice(int ent, const char *name)
     for (i = 0; !v && name && i < HL_VOICES; i++)
 	if (!hl_voices[i].ent)
 	    v = &hl_voices[i];
-    if (!v || ent < 2)
+    if (!v || ent < 1 || ent == hl_net.me)
 	return;
     memset(v, 0, sizeof(*v));
     if (!name)
@@ -460,7 +472,7 @@ HL_ClientSound(int ent, int channel, const char *sample, const float *org,
 	HL_Voice(ent, sample);
     }
     /* (the player is always at his own ears) */
-    S_StartSound(ent == 1 ? cl.viewentity : ent, channel, S_PrecacheSound(sample), at,
+    S_StartSound(ent == hl_net.me ? cl.viewentity : ent, channel, S_PrecacheSound(sample), at,
 		 volume > 1 ? 1 : volume, attenuation);
 }
 
@@ -645,7 +657,7 @@ HL_BeamEnd(int code, vec3_t org)
 
     if (!e)
 	return false;
-    if (num == 1) {
+    if (num == hl_net.me) {
 	/* (out of the gun he holds) */
 	vec3_t f, r, u;
 	AngleVectors(cl.viewangles, f, r, u);
@@ -1088,6 +1100,7 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
     for (i = 0; i < (int)(sizeof(hl_events) / sizeof(hl_events[0])); i++) {
 	const hl_event_t *ev = &hl_events[i];
 	vec3_t eye, f, r, u, end;
+	hl_edict_t *who;
 	int j;
 	if (strcasecmp(stem, ev->name))
 	    continue;
@@ -1096,16 +1109,19 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 		     HL_RandomLong(1, ev->sounds ? ev->sounds : 1));
 	    HL_ClientSound(ent, 1, sound, org, 1, 0.8f, 0, 100);
 	}
-	if (ent != 1)
+	if (!HL_IsPlayer(ent) || (ent != hl_net.me && HL_Edict(ent)->isfree))
 	    break;
-	if (ev->anims)
-	    HL_ViewAnim(ev->anim + (ev->anims > 1 ? HL_RandomLong(0, ev->anims - 1) : 0));
-	cl.punchangle[PITCH] -= ev->kick;
-	VectorAdd(EV1(HL_PLAYER)->origin, EV2(HL_PLAYER)->view_ofs, eye);
+	who = HL_Edict(ent);
+	if (ent == hl_net.me) {
+	    if (ev->anims)
+		HL_ViewAnim(ev->anim + (ev->anims > 1 ? HL_RandomLong(0, ev->anims - 1) : 0));
+	    cl.punchangle[PITCH] -= ev->kick;
+	}
+	VectorAdd(EV1(who)->origin, EV2(who)->view_ofs, eye);
 	AngleVectors(angles, f, r, u);
 	if (ev->shots || ev->kick) {
 	    VectorMA(eye, 16, f, end);
-	    HL_Light(end, 200, 0.05f, 1);
+	    HL_Light(end, 200, 0.05f, ent);
 	}
 	for (j = 0; j < ev->shots; j++) {
 	    const float spread = ev->shots > 1 ? 0.08f : 0.01f;
@@ -1114,7 +1130,7 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 	    for (k = 0; k < 3; k++)
 		end[k] = eye[k] + 4096 * (f[k] + r[k] * HL_RandomFloat(-spread, spread)
 					  + u[k] * HL_RandomFloat(-spread, spread));
-	    tr = HL_Move(eye, vec3_origin, vec3_origin, end, HL_TRACE_NORMAL, HL_PLAYER);
+	    tr = HL_Move(eye, vec3_origin, vec3_origin, end, HL_TRACE_NORMAL, who);
 	    if (tr.fraction < 1 && tr.ent && EV2(tr.ent)->solid == SOLID_BSP) {
 		HL_Sparks(tr.endpos, tr.normal, 5);
 		HL_BulletHole(&tr, ev->name);
@@ -1167,8 +1183,24 @@ HL_GameMessage(const char *name, hl_read_t *r)
     if (!strcmp(name, "TextMsg")) {
 	const int dest = HL_ReadByte(r);
 	const char *s = HL_ReadString(r);
+	static char said[512];
+	size_t n = 0;
 	if (*s == '#')
 	    s = HL_Title(s + 1);
+	/* (what goes in the places for it comes behind) */
+	for (; *s && n < sizeof(said) - 1; s++) {
+	    if (s[0] == '%' && s[1] == 's') {
+		const char *in = HL_ReadString(r);
+		if (*in == '#')
+		    in = HL_Title(in + 1);
+		s++;
+		while (*in && n < sizeof(said) - 1)
+		    said[n++] = *in++;
+	    } else
+		said[n++] = *s;
+	}
+	said[n] = 0;
+	s = said;
 	if (dest == 4)
 	    SCR_CenterPrint(s);
 	else
@@ -1188,6 +1220,12 @@ HL_GameMessage(const char *name, hl_read_t *r)
 	for (i = 0; i < 4; i++)
 	    hl_hud.fade.color[i] = (byte)HL_ReadByte(r);
     } else if (!strcmp(name, "SayText")) {
+	const char *s;
+	HL_ReadByte(r);
+	s = HL_ReadString(r);
+	Con_Printf("%s", *s == 2 ? s + 1 : s);	/* (2: his name is in his colour) */
+	S_LocalSound("common/menu2.wav");
+    } else if (!strcmp(name, "MOTD")) {
 	HL_ReadByte(r);
 	Con_Printf("%s", HL_ReadString(r));
     }
@@ -1206,6 +1244,9 @@ HL_ClientMessage(int type, const byte *data, int size)
 	return;
     }
     switch (type) {
+    case 8:			/* on the console */
+	Con_Printf("%s", HL_ReadString(&r));
+	break;
     case 9:			/* for the console */
 	s = HL_ReadString(&r);
 	Cbuf_AddText("%s", s);
@@ -1267,13 +1308,14 @@ HL_ClientNewMap(void)
     memset(hl_speakers, 0, sizeof(hl_speakers));
     memset(hl_kept, 0, sizeof(hl_kept));
     memset(hl_voices, 0, sizeof(hl_voices));
+    memset(hl_people, 0, sizeof(hl_people));
     hl_num_beams = 0;
     S_StopAllSounds(true);
 
-    cl.maxclients = 1;
-    cl.players = (player_info_t *)Hunk_Alloc(sizeof(*cl.players));
+    cl.maxclients = hl_net.maxplayers;
+    cl.players = (player_info_t *)Hunk_Alloc(HL_MAXPLAYERS * sizeof(*cl.players));
     cl.protocol = PROTOCOL_VERSION_NQ;
-    cl.viewentity = 1;
+    cl.viewentity = hl_net.me;
     cl.num_entities = HL_EDICTS;
     cl.worldmodel = cl_entities[0].model = hls.worldmodel;
     strlcpy(cl.mapname, hls.name, sizeof(cl.mapname));
@@ -1380,10 +1422,10 @@ HL_ClientBegin(void)
 	cl.model_precache[i] = hls.models[i];
     cl.time = cl.oldtime = hls.time;
     cl.mtime[0] = cl.mtime[1] = hls.time;
-    VectorCopy(EV1(HL_PLAYER)->v_angle, cl.viewangles);
-    if (EV2(HL_PLAYER)->fixangle)
-	VectorCopy(EV1(HL_PLAYER)->angles, cl.viewangles);
-    EV2(HL_PLAYER)->fixangle = 0;
+    VectorCopy(EV1(HL_ME)->v_angle, cl.viewangles);
+    if (EV2(HL_ME)->fixangle)
+	VectorCopy(EV1(HL_ME)->angles, cl.viewangles);
+    EV2(HL_ME)->fixangle = 0;
     cls.state = ca_active;
     cls.signon = SIGNONS;
     cls.demonum = -1;
@@ -1448,6 +1490,136 @@ HL_RenderAmount(const hl_edict_t *e, int num)
     return a < 0 ? 0 : a > 255 ? 255 : a;
 }
 
+const hl_dress_t *
+HL_Dress(const hl_look_t *look)
+{
+    int i;
+
+    for (i = 1; i <= hl_net.maxplayers && hl_net.maxplayers > 1; i++) {
+	if (look == &hl_looks[i])
+	    return hl_people[i].legs.gait ? &hl_people[i].legs : NULL;
+	if (look == &hl_people[i].gunlook)
+	    return &hl_people[i].gun;
+    }
+    return NULL;
+}
+
+/* What he is to look like.  (Loaded when he says so, not as he is seen.) */
+void
+HL_ClientPlayerInfo(int num)
+{
+    const char *name = HL_InfoValue(hl_net.infos[num], "model");
+    char path[MAX_QPATH + 8];
+
+    if (hl_net.maxplayers == 1)
+	return;
+    hl_people[num].model = NULL;
+    if (*name && !strpbrk(name, "/\\.:") && strlen(name) < 24) {
+	snprintf(path, sizeof(path), "models/player/%.23s/%.23s.mdl", name, name);
+	if (HL_FileSize(path) > 0)
+	    hl_people[num].model = Mod_ForName(path, false);
+    }
+    if (cl.players && num <= cl.maxclients)
+	strlcpy(cl.players[num - 1].name, HL_InfoValue(hl_net.infos[num], "name"),
+		sizeof(cl.players[0].name));
+}
+
+static float
+HL_Between(float a)		/* -180 and 180 */
+{
+    a = anglemod(a);
+    return a > 180 ? a - 360 : a;
+}
+
+/* A player is put together: his body aims where he looks, his legs go where
+ * he goes, and he is turned between the two. */
+static void
+HL_ShowPlayer(int num, const hl_edict_t *e, entity_t *ent, hl_look_t *look, const studio_t *st)
+{
+    hl_person_t *p = &hl_people[num];
+    const studioseq_t *seq = Studio_Seq(st, look->pose.sequence);
+    const studioseq_t *gait = EV2(e)->gaitsequence > 0
+	? Studio_Seq(st, EV2(e)->gaitsequence) : NULL;
+    const float view = EV1(e)->angles[YAW], pitch = EV1(e)->angles[PITCH] * 3;
+    const float dt = (float)(hls.time - p->when);
+    const int weapon = EV2(e)->weaponmodel
+	? HL_ModelIndex(HL_STRING(EV2(e)->weaponmodel), false) : 0;
+    int i;
+
+    /* up and down is two ways of standing, mixed */
+    ent->angles[PITCH] = 0;
+    if (seq && seq->numblends > 1) {
+	const float lo = seq->blendstart[0], hi = seq->blendend[0];
+	look->pose.blending[0] = (byte)(hi - lo < 0.1f ? 127
+	    : 255 * (qclamp(pitch, lo, hi) - lo) / (hi - lo));
+    }
+    memset(look->pose.controller, 127, 4);
+    p->legs.gait = gait ? EV2(e)->gaitsequence : 0;
+    if (gait) {
+	vec3_t way;
+	float speed, twist, going = 0;
+	VectorSubtract(EV1(e)->origin, p->was, way);
+	way[2] = 0;
+	speed = Length(way);
+	if (dt < 0 || dt > 0.5f || speed > 100) {
+	    p->yaw = view;	/* he has just come */
+	    p->legs.gaitframe = 0;
+	    p->when = hls.time;
+	    VectorCopy(EV1(e)->origin, p->was);
+	} else if (dt > 0) {
+	    if (speed / dt < 5)
+		p->yaw = anglemod(p->yaw + HL_Between(view - p->yaw) * qmin(1.0f, dt * 4));
+	    else {
+		p->yaw = anglemod(atan2f(way[1], way[0]) * (float)(180 / M_PI));
+		going = speed;
+	    }
+	    if (fabsf(HL_Between(view - p->yaw)) > 120) {
+		p->yaw = anglemod(p->yaw + 180);	/* backwards */
+		going = -going;
+	    }
+	    if (gait->linearmovement[0] > 0)
+		p->legs.gaitframe += going / gait->linearmovement[0] * gait->numframes;
+	    else
+		p->legs.gaitframe += gait->fps * dt;
+	    if (gait->numframes > 1)
+		p->legs.gaitframe -= floorf(p->legs.gaitframe / (gait->numframes - 1))
+		    * (gait->numframes - 1);
+	    else
+		p->legs.gaitframe = 0;
+	    p->when = hls.time;
+	    VectorCopy(EV1(e)->origin, p->was);
+	}
+	twist = HL_Between(view - p->yaw);
+	for (i = 0; i < 4; i++)	/* (four of his bones a quarter each, 30 at most) */
+	    look->pose.controller[i] = (byte)(qclamp(twist / 4 + 30, 0.0f, 60.0f) * 255 / 60);
+	ent->angles[YAW] = p->yaw;
+    }
+
+    p->gun.on = NULL;
+    if (weapon && hls.models[weapon] && hls.models[weapon]->type == mod_studio)
+	p->gun.on = ent;
+}
+
+static void
+HL_ShowGun(int num, const hl_edict_t *e, const entity_t *body)
+{
+    hl_person_t *p = &hl_people[num];
+    const int weapon = HL_ModelIndex(HL_STRING(EV2(e)->weaponmodel), false);
+    entity_t gun;
+
+    if (!p->gun.on || cl_numvisedicts >= MAX_VISEDICTS)
+	return;
+    gun = *body;
+    gun.model = hls.models[weapon];
+    gun.motion_id = 0;
+    p->gunlook = *body->look;
+    p->gunlook.left = 0;
+    p->gunlook.pose.sequence = 0;
+    p->gunlook.pose.body = p->gunlook.pose.skin = 0;
+    gun.look = &p->gunlook;
+    cl_visedicts[cl_numvisedicts++] = gun;
+}
+
 /* An edict before the renderer */
 static void
 HL_ShowEntity(int num, const hl_edict_t *e)
@@ -1457,7 +1629,11 @@ HL_ShowEntity(int num, const hl_edict_t *e)
     model_t *m = hls.models[EV2(e)->modelindex];
     const qboolean fresh = hl_seen[num].serial != e->serial
 	|| hl_seen[num].model != EV2(e)->modelindex;
+    const qboolean person = hl_net.maxplayers > 1 && HL_IsPlayer(num)
+	&& m->type == mod_studio;
 
+    if (person && hl_people[num].model && !strcmp(m->name, "models/player.mdl"))
+	m = hl_people[num].model;
     ent->model = m;
     ent->colormap = vid.colormap;
     ent->motion_id = num;
@@ -1489,6 +1665,8 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 	}
 	HL_EdictPose(e, &look->pose);
 	look->pose.mouth = HL_Mouth(num);
+	if (person)
+	    HL_ShowPlayer(num, e, ent, look, st);
 	frame = seq ? Studio_Frame(seq, &look->pose, hls.time) : 0;
 	if (look->left > 0) {
 	    look->left -= (float)host_frametime * 5;
@@ -1510,6 +1688,8 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 
     if (cl_numvisedicts < MAX_VISEDICTS)
 	cl_visedicts[cl_numvisedicts++] = *ent;
+    if (person)
+	HL_ShowGun(num, e, ent);
 }
 
 /* One more to draw, or NULL */
@@ -1689,7 +1869,7 @@ HL_ShowSprites(void)
 static void
 HL_ViewWeapon(void)
 {
-    const hl_edict_t *p = HL_PLAYER;
+    const hl_edict_t *p = HL_ME;
     const int m = EV2(p)->viewmodel ? HL_ModelIndex(HL_STRING(EV2(p)->viewmodel), false) : 0;
     const studio_t *st;
     const studioseq_t *seq;
@@ -1715,14 +1895,14 @@ HL_ViewWeapon(void)
     cl.viewent.look = &hl_viewlook;
     seq = Studio_Seq(st, hl_viewseq);
     frame = seq ? Studio_Frame(seq, &hl_viewlook.pose, hls.time) : 0;
-    HL_StudioEvents(hls.models[m], hl_viewseq, hl_viewevent, frame, 1, EV1(p)->origin);
+    HL_StudioEvents(hls.models[m], hl_viewseq, hl_viewevent, frame, hl_net.me, EV1(p)->origin);
     hl_viewevent = frame;
 }
 
 static void
 HL_PlayerState(void)
 {
-    hl_edict_t *p = HL_PLAYER;
+    hl_edict_t *p = HL_ME;
     cshift_t *c = &cl.cshifts[CSHIFT_BONUS];
     entity_t *ent;
     int i;
@@ -1735,8 +1915,8 @@ HL_PlayerState(void)
     }
     EV2(p)->fixangle = 0;
 
-    cl.viewentity = 1;
-    ent = &cl_entities[1];
+    cl.viewentity = hl_net.me;
+    ent = &cl_entities[hl_net.me];
     VectorCopy(EV1(p)->origin, ent->origin);
     ent->colormap = vid.colormap;
     VectorCopy(EV1(p)->velocity, cl.velocity);
@@ -1791,7 +1971,7 @@ HL_PlayerState(void)
 	VectorMA(eye, 1500, f, end);
 	tr = HL_Move(eye, vec3_origin, vec3_origin, end, HL_TRACE_NORMAL, p);
 	VectorMA(tr.endpos, -8, f, end);
-	HL_Light(end, 160, 0.001f, 1);
+	HL_Light(end, 160, 0.001f, hl_net.me);
     }
 }
 
@@ -1811,7 +1991,7 @@ float
 HL_ViewFov(void)
 {
     static float was;
-    float now = hls.active ? EV3(HL_PLAYER)->fov : 0;
+    float now = hls.active ? EV3(HL_ME)->fov : 0;
 
     if (now >= 90 || now < 5)
 	now = 0;
@@ -1844,7 +2024,7 @@ HL_ReadFromServer(void)
     hl_num_beams = 0;
     if (hls.view && !hls.view->isfree) {
 	/* through a camera */
-	entity_t *ent = &cl_entities[1];
+	entity_t *ent = &cl_entities[hl_net.me];
 	VectorAdd(EV1(hls.view)->origin, EV2(hls.view)->view_ofs, ent->origin);
 	VectorCopy(EV1(hls.view)->angles, ent->angles);
 	ent->angles[PITCH] = EV1(hls.view)->angles[PITCH];
@@ -1856,14 +2036,14 @@ HL_ReadFromServer(void)
 	cl.intermission = 0;
     HL_ViewWeapon();
 
-    VectorCopy(cl_entities[1].origin, eye);
+    VectorCopy(cl_entities[hl_net.me].origin, eye);
     if (cl.intermission != 4)
 	eye[2] += cl.viewheight;
     pvs = Mod_LeafPVS(hls.worldmodel, Mod_PointInLeaf(hls.worldmodel, eye));
-    for (i = 2; i < hls.num_edicts; i++) {
+    for (i = 1; i < hls.num_edicts; i++) {
 	hl_edict_t *e = (HL_Edict(i));
 	int j;
-	if (e->isfree)
+	if (e->isfree || i == hl_net.me)
 	    continue;
 	if (EV2(e)->flags & HL_FL_CUSTOMENTITY) {
 	    HL_ShowBeam(e);

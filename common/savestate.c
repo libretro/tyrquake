@@ -498,7 +498,7 @@ State_Kind(int *kind)
     }
     if (HL_Active()) {
 	*kind = STATE_HALFLIFE;
-	return true;
+	return HL_Alone();
     }
     if (sv.active) {
 	int i;

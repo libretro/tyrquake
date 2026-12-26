@@ -598,6 +598,44 @@ Studio_Bones(const studio_t *st, const studiopose_t *pose, float frame,
 	     const studiopose_t *was, float wasframe, float left,
 	     const vec3_t origin, const vec3_t angles, bonemat_t *bones)
 {
+    Studio_PersonBones(st, pose, frame, was, wasframe, left, 0, 0, origin, angles, bones);
+}
+
+void
+Studio_WornBones(const studio_t *st, const studiopose_t *pose, const studio_t *by,
+		 bonemat_t *his, bonemat_t *bones)
+{
+    static vec3_t pos[STUDIO_BONES];
+    static vec4_t q[STUDIO_BONES];
+    const studiobone_t *bone = AT(st->hdr, st->hdr->bones, studiobone_t);
+    const studiobone_t *body = AT(by->hdr, by->hdr->bones, studiobone_t);
+    const qboolean posed = Studio_Pose(st, pose, 0, pos, q);
+    int i, j;
+
+    for (i = 0; i < st->hdr->numbones; i++) {
+	bonemat_t m;
+	for (j = 0; j < by->hdr->numbones; j++)
+	    if (!strncasecmp(bone[i].name, body[j].name, sizeof(bone[i].name)))
+		break;
+	if (j < by->hdr->numbones) {
+	    memcpy(bones[i], his[j], sizeof(bonemat_t));
+	    continue;
+	}
+	if (!posed || bone[i].parent < 0) {
+	    memcpy(bones[i], his[0], sizeof(bonemat_t));
+	    continue;
+	}
+	Studio_QuatMatrix(q[i], pos[i], m);
+	Studio_Concat(bones[bone[i].parent], m, bones[i]);
+    }
+}
+
+void
+Studio_PersonBones(const studio_t *st, const studiopose_t *pose, float frame,
+		   const studiopose_t *was, float wasframe, float left,
+		   int gait, float gaitframe,
+		   const vec3_t origin, const vec3_t angles, bonemat_t *bones)
+{
     static vec3_t pos[STUDIO_BONES], pos2[STUDIO_BONES];
     static vec4_t q[STUDIO_BONES], q2[STUDIO_BONES];
     const studiobone_t *bone = AT(st->hdr, st->hdr->bones, studiobone_t);
@@ -622,6 +660,18 @@ Studio_Bones(const studio_t *st, const studiopose_t *pose, float frame,
     }
     if (was && left > 0 && Studio_Pose(st, was, wasframe, pos2, q2))
 	Studio_Mix(st->hdr->numbones, pos, q, pos2, q2, left);
+    if (gait > 0) {
+	/* (his legs come first, and up from there he is the body's) */
+	studiopose_t legs = *pose;
+	legs.sequence = gait;
+	if (Studio_Pose(st, &legs, gaitframe, pos2, q2))
+	    for (i = 0; i < st->hdr->numbones; i++) {
+		if (!strncmp(bone[i].name, "Bip01 Spine", sizeof(bone[i].name)))
+		    break;
+		VectorCopy(pos2[i], pos[i]);
+		memcpy(q[i], q2[i], sizeof(q[i]));
+	    }
+    }
 
     for (i = 0; i < st->hdr->numbones; i++) {
 	bonemat_t m;

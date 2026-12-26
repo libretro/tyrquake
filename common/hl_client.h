@@ -29,6 +29,19 @@ typedef struct hl_look_s {
     float scale;
 } hl_look_t;
 
+/* What a model has of another: legs that go another way than the body, or a
+ * place in somebody's hand.  NULL: neither. */
+typedef struct {
+    int gait;			/* the sequence of the legs, 0: the body's */
+    float gaitframe;		/* in frames of it */
+    const struct entity_s *on;	/* whose bones it takes where it has the same */
+} hl_dress_t;
+#ifdef HAVE_HALFLIFE
+const hl_dress_t *HL_Dress(const hl_look_t *look);
+#else
+#define HL_Dress(look) ((const hl_dress_t *)NULL)
+#endif
+
 /* A beam as it is drawn now */
 enum { HL_BEAM_LINE, HL_BEAM_CYLINDER, HL_BEAM_DISK, HL_BEAM_TORUS };
 #define HL_BEAM_SINE     0x10

@@ -176,7 +176,14 @@ void HL_EndLevel(void);
 qboolean HL_LoadWorld(const char *map, const char *spot);
 void HL_SpawnEntities(const char *entities);
 void HL_ActivateLevel(qboolean settle);
-void HL_PutPlayer(void);
+qboolean HL_PutPlayer(int num, const char *address);	/* false: he is not let in */
+void HL_LocalInfo(char *info);
+void HL_PlayerInfo(int num);	/* what he says of himself has changed */
+void HL_PlayerCommand(int num, const char *line);
+qboolean HL_OpenLibrary(void);
+void HL_SetName(int kind, int index, const char *name);	/* see HL_NetName */
+const char *HL_UserMessageName(int type);	/* NULL: there are no more */
+void HL_InfoSet(char *info, const char *key, const char *value);
 void HL_VecToAngles(const vec3_t v, vec3_t angles);
 void HL_ServerCommandText(const char *text);
 const char *HL_InfoValue(const char *info, const char *key);
@@ -236,7 +243,8 @@ void HL_Physics(void);
 void HL_PhysicsInit(void);
 void HL_PhysicsShutdown(void);
 void HL_PhysicsState(state_t *st);
-void HL_RunPlayer(const hl_usercmd_t *cmd);
+void HL_RunPlayer(hl_edict_t *e, const hl_usercmd_t *cmd);
+void HL_MovePlayer(hl_edict_t *e, const hl_usercmd_t *cmd);
 qboolean HL_CheckBottom(hl_edict_t *e);
 int HL_WalkMove(hl_edict_t *e, float yaw, float dist, int mode);
 void HL_MoveToOrigin(hl_edict_t *e, const float *goal, float dist, int mode);
@@ -267,6 +275,7 @@ void HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 		    const float *angles, float f1, float f2, int i1, int i2,
 		    int b1, int b2);
 void HL_ClientLightStyle(int style, const char *val);
+void HL_ClientPlayerInfo(int num);
 
 /* hl_decal.c */
 int HL_ClientDecalIndex(const char *name);	/* -1: there is none */

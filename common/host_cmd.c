@@ -481,6 +481,12 @@ static void Host_Connect_f(void)
       CL_Disconnect();
    }
    strlcpy(name, Cmd_Argv(1), sizeof(name));
+   /* (the console takes "address:port" for three words) */
+   if (Cmd_Argc() == 4 && !strcmp(Cmd_Argv(2), ":"))
+   {
+      strlcat(name, ":", sizeof(name));
+      strlcat(name, Cmd_Argv(3), sizeof(name));
+   }
    CL_EstablishConnection(name);
    Host_Reconnect_f();
 }

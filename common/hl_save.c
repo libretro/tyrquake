@@ -45,6 +45,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "hl_decal.h"
 #include "hl_local.h"
+#include "hl_net.h"
 #include "host.h"
 #include "screen.h"
 
@@ -670,7 +671,7 @@ HL_ChangeLevel(const char *map, const char *spot, qboolean landmark)
     hl_globals.msg_entity = 0;
     HL_ActivateLevel(false);
     if (!EV1(HL_PLAYER)->data)
-	HL_PutPlayer();
+	(void)HL_PutPlayer(1, "loopback");
     HL_ClientBegin();
     return true;
 }
@@ -797,6 +798,10 @@ HL_SaveGame(const char *name)
 
     if (!hls.active)
 	return false;
+    if (hl_net.maxplayers > 1) {
+	Con_Printf("A game with others is not saved\n");
+	return true;
+    }
     if (EV2(HL_PLAYER)->health <= 0 || cl.intermission || HL_GuestParked()) {
 	Con_Printf("Can't save now\n");
 	return true;
@@ -916,6 +921,7 @@ HL_LoadGame(const char *name)
 	return true;
     }
 
+    (void)HL_NetStop();		/* (he is alone in it) */
     Cvar_SetValue("skill", (float)(skill_now - 1));
     if (hl_game.reset_global)
 	hl_game.reset_global();

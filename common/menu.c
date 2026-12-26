@@ -403,7 +403,8 @@ M_ToggleMenu_f(void)
 
 static int m_main_cursor;
 
-#define MAIN_ITEMS (hexen2_game ? 4 : 5)
+/* (Hexen II is played alone; and Half-Life has no pages of help) */
+#define MAIN_ITEMS (hexen2_game || Standin_Active() ? 4 : 5)
 
 static void
 M_Menu_Main_f(void)
@@ -474,7 +475,8 @@ M_Main_Key(int key)
     case K_ENTER:
 	m_entersound = true;
 
-	switch (m_main_cursor + (hexen2_game && m_main_cursor > 0)) {
+	switch (m_main_cursor + ((hexen2_game && m_main_cursor > 0)
+				 || (Standin_Active() && m_main_cursor == 3))) {
 	case 0:
 	    M_Menu_SinglePlayer_f();
 	    break;
@@ -727,6 +729,8 @@ M_HalfLife_Key(int key)
 	    Cbuf_AddText("disconnect\n");
 	if (m_halflife_cursor < 3)
 	    Cbuf_AddText("skill %d\n", m_halflife_cursor);
+	if (!HL_Alone())
+	    Cbuf_AddText("disconnect\n");
 	Cbuf_AddText("maxplayers 1\n");
 	Cbuf_AddText("map \"%s\"\n", COM_HalfLifeStart(m_halflife_cursor == 3));
 	break;
@@ -1038,6 +1042,36 @@ static void M_Menu_Setup_f(void)
 }
 
 
+/* Who one can be in Half-Life */
+static const char *const hlpeople[][2] = {
+    { "gordon", "Gordon Freeman" }, { "barney", "Barney" }, { "gina", "Gina" },
+    { "gman", "The G-Man" }, { "helmet", "Helmet" }, { "hgrunt", "Soldier" },
+    { "recon", "Recon" }, { "robo", "Robot" }, { "scientist", "Scientist" },
+    { "zombie", "Zombie" }, { "shephard", "Shephard" }, { "otis", "Otis" },
+    { "beret", "Beret" }, { "cl_suit", "Clean Suit" }, { "drill", "Drill Sergeant" },
+    { "fassn", "Assassin" }, { "massn", "Black Ops" }, { "grunt", "Grunt" },
+    { "recruit", "Recruit" }, { "tower", "Tower" }
+};
+#define HL_PEOPLE ((int)(sizeof(hlpeople) / sizeof(hlpeople[0])))
+
+/* The one that is set, or the next there is */
+static int
+M_HalfLifePerson(int dir)
+{
+    const char *now = Cvar_VariableString("model");
+    int i, at = 0;
+
+    for (i = 0; i < HL_PEOPLE; i++)
+	if (!strcasecmp(hlpeople[i][0], now))
+	    at = i;
+    for (i = 0; dir && i < HL_PEOPLE; i++) {
+	at = (at + dir + HL_PEOPLE) % HL_PEOPLE;
+	if (COM_FileExists(va("models/player/%s/%s.mdl", hlpeople[at][0], hlpeople[at][0])))
+	    break;
+    }
+    return at;
+}
+
 static void M_Setup_Draw(void)
 {
    const qpic_t *p;
@@ -1053,6 +1087,17 @@ static void M_Setup_Draw(void)
    M_DrawTextBox(160, 48, 16, 1);
    M_Print(168, 56, setup_myname);
 
+   if (HL_Playable()) {
+      M_Print(64, 80, "You look like");
+      M_Print(168, 80, hlpeople[M_HalfLifePerson(0)][1]);
+      M_DrawTextBox(64, 140 - 8, 14, 1);
+      M_Print(72, 140, "Accept Changes");
+      M_DrawCharacter(56, setup_cursor_table[setup_cursor], 12 + ((int)(realtime * 4) & 1));
+      if (setup_cursor < 2)
+         M_DrawCharacter(168 + M_TextWidth(setup_cursor ? setup_myname : setup_hostname),
+               setup_cursor_table[setup_cursor], 10 + ((int)(realtime * 4) & 1));
+      return;
+   }
    M_Print(64, 80, "Shirt color");
    M_Print(64, 104, "Pants color");
 
@@ -1098,12 +1143,16 @@ M_Setup_Key(int k)
 	setup_cursor--;
 	if (setup_cursor < 0)
 	    setup_cursor = NUM_SETUP_CMDS - 1;
+	if (setup_cursor == 3 && HL_Playable())
+	    setup_cursor = 2;	/* (there is one colour of him) */
 	break;
 
     case K_JOY_DOWN:
     case K_DOWNARROW:
 	S_LocalSound("misc/menu1.wav");
 	setup_cursor++;
+	if (setup_cursor == 3 && HL_Playable())
+	    setup_cursor = 4;
 	if (setup_cursor >= NUM_SETUP_CMDS)
 	    setup_cursor = 0;
 	break;
@@ -1113,6 +1162,8 @@ M_Setup_Key(int k)
 	if (setup_cursor < 2)
 	    return;
 	S_LocalSound("misc/menu3.wav");
+	if (HL_Playable() && setup_cursor == 2)
+	    Cvar_Set("model", hlpeople[M_HalfLifePerson(-1)][0]);
 	if (setup_cursor == 2)
 	    setup_top = setup_top - 1;
 	if (setup_cursor == 3)
@@ -1124,6 +1175,8 @@ M_Setup_Key(int k)
 	    return;
       forward:
 	S_LocalSound("misc/menu3.wav");
+	if (HL_Playable() && setup_cursor == 2)
+	    Cvar_Set("model", hlpeople[M_HalfLifePerson(1)][0]);
 	if (setup_cursor == 2)
 	    setup_top = setup_top + 1;
 	if (setup_cursor == 3)
@@ -1143,7 +1196,8 @@ M_Setup_Key(int k)
 	    Cbuf_AddText("name \"%s\"\n", setup_myname);
 	if (strcmp(hostname.string, setup_hostname) != 0)
 	    Cvar_Set("hostname", setup_hostname);
-	if (setup_top != setup_oldtop || setup_bottom != setup_oldbottom)
+	if (!HL_Playable()
+	    && (setup_top != setup_oldtop || setup_bottom != setup_oldbottom))
 	    Cbuf_AddText("color %i %i\n", setup_top, setup_bottom);
 	m_entersound = true;
 	M_Menu_MultiPlayer_f();
@@ -3042,10 +3096,88 @@ M_Menu_GameOptions_f(void)
 }
 
 
+/* Half-Life's: for how many, how long, and where */
+static const char *const hllevels[][2] = {
+    { "crossfire", "Crossfire" }, { "boot_camp", "Boot Camp" }, { "bounce", "Bounce" },
+    { "datacore", "Datacore" }, { "frenzy", "Frenzy" }, { "gasworks", "Gasworks" },
+    { "lambda_bunker", "Lambda Bunker" }, { "rapidcore", "Rapidcore" },
+    { "snark_pit", "Snark Pit" }, { "stalkyard", "Stalkyard" }, { "subtransit", "Subtransit" },
+    { "undertow", "Undertow" }, { "op4_bootcamp", "Boot Camp (Opposing Force)" },
+    { "op4_datacore", "Datacore (Opposing Force)" }, { "op4_demise", "Demise" },
+    { "op4_disposal", "Disposal" }, { "op4_gasworks", "Gasworks (Opposing Force)" },
+    { "op4_kbase", "Kbase" }, { "op4_kndyone", "Kndyone" }, { "op4_meanie", "Meanie" },
+    { "op4_outpost", "Outpost" }, { "op4_park", "Park" }, { "op4_repent", "Repent" },
+    { "op4_rubble", "Rubble" }, { "op4_xendance", "Xendance" }
+};
+#define HL_LEVELS ((int)(sizeof(hllevels) / sizeof(hllevels[0])))
+#define HL_OPTIONS 5
+static int hl_level = -1;
+
+/* The next that is there.  -1: none is. */
+static int
+M_HalfLifeLevel(int at, int dir)
+{
+    int i;
+
+    for (i = 0; i < HL_LEVELS; i++) {
+	at = (at + dir + HL_LEVELS) % HL_LEVELS;
+	if (COM_FileExists(va("maps/%s.bsp", hllevels[at][0])))
+	    return at;
+    }
+    return -1;
+}
+
+static void M_NetStart_Change(int dir);
+
+static void
+M_HalfLifeOptions_Draw(void)
+{
+    static const int rows[HL_OPTIONS] = { 40, 64, 80, 96, 120 };
+
+    M_Title("gfx/p_multi.lmp");
+    if (hl_level < 0)
+	hl_level = M_HalfLifeLevel(-1, 1);
+    M_Print(160, rows[0], "Begin game");
+    M_Print(0, rows[1], "      Max players");
+    M_Print(160, rows[1], va("%i", maxplayers));
+    M_Print(0, rows[2], "       Frag limit");
+    M_Print(160, rows[2], fraglimit.value ? va("%i frags", (int)fraglimit.value) : "none");
+    M_Print(0, rows[3], "       Time limit");
+    M_Print(160, rows[3], timelimit.value ? va("%i minutes", (int)timelimit.value) : "none");
+    M_Print(0, rows[4], "            Level");
+    M_Print(160, rows[4], hl_level < 0 ? "none is here" : hllevels[hl_level][1]);
+    if (gameoptions_cursor >= HL_OPTIONS)
+	gameoptions_cursor = 0;
+    M_DrawCharacter(144, rows[gameoptions_cursor], 12 + ((int)(realtime * 4) & 1));
+}
+
+static void
+M_HalfLifeOptions_Change(int dir)
+{
+    static const int same[HL_OPTIONS] = { 0, 1, 5, 6, -1 };
+
+    if (gameoptions_cursor == HL_OPTIONS - 1) {
+	hl_level = M_HalfLifeLevel(hl_level, dir);
+	return;
+    }
+    if (gameoptions_cursor) {
+	/* (the others are Quake's too, in other places) */
+	const int row = gameoptions_cursor;
+	gameoptions_cursor = same[row];
+	M_NetStart_Change(dir);
+	gameoptions_cursor = row;
+    }
+}
+
 static void
 M_GameOptions_Draw(void)
 {
     int x;
+
+    if (HL_Playable()) {
+	M_HalfLifeOptions_Draw();
+	return;
+    }
 
     M_DrawTransPic(16, 4, Draw_CachePic("gfx/qplaque.lmp"));
     M_Title("gfx/p_multi.lmp");
@@ -3291,6 +3423,14 @@ void M_Game_StartNewGame(void)
    if (sv.active)
       Cbuf_AddText("disconnect\n");
    Cbuf_AddText("listen 0\n");	/* so host_netport will be re-examined */
+   if (HL_Playable()) {
+      if (hl_level < 0)
+         return;
+      if (HL_Active())
+         Cbuf_AddText("disconnect\n");
+      Cbuf_AddText("maxplayers %u\nlisten 1\nmap %s\n", maxplayers, hllevels[hl_level][0]);
+      return;
+   }
    Cbuf_AddText("maxplayers %u\n", maxplayers);
    SCR_BeginLoadingPlaque();
 
@@ -3311,8 +3451,19 @@ void M_Game_StartNewGame(void)
 }
 
 static void
+M_Options_Change(int dir)
+{
+    if (HL_Playable())
+	M_HalfLifeOptions_Change(dir);
+    else
+	M_NetStart_Change(dir);
+}
+
+static void
 M_GameOptions_Key(int key)
 {
+    const int count = HL_Playable() ? HL_OPTIONS : NUM_GAMEOPTIONS;
+
     switch (key) {
 
     case K_JOY_B:
@@ -3325,14 +3476,14 @@ M_GameOptions_Key(int key)
 	S_LocalSound("misc/menu1.wav");
 	gameoptions_cursor--;
 	if (gameoptions_cursor < 0)
-	    gameoptions_cursor = NUM_GAMEOPTIONS - 1;
+	    gameoptions_cursor = count - 1;
 	break;
 
     case K_JOY_DOWN:
     case K_DOWNARROW:
 	S_LocalSound("misc/menu1.wav");
 	gameoptions_cursor++;
-	if (gameoptions_cursor >= NUM_GAMEOPTIONS)
+	if (gameoptions_cursor >= count)
 	    gameoptions_cursor = 0;
 	break;
 
@@ -3341,7 +3492,7 @@ M_GameOptions_Key(int key)
 	if (gameoptions_cursor == 0)
 	    break;
 	S_LocalSound("misc/menu3.wav");
-	M_NetStart_Change(-1);
+	M_Options_Change(-1);
 	break;
 
     case K_JOY_RIGHT:
@@ -3349,7 +3500,7 @@ M_GameOptions_Key(int key)
 	if (gameoptions_cursor == 0)
 	    break;
 	S_LocalSound("misc/menu3.wav");
-	M_NetStart_Change(1);
+	M_Options_Change(1);
 	break;
 
     case K_JOY_A:
@@ -3360,7 +3511,7 @@ M_GameOptions_Key(int key)
       return;
 	}
 
-	M_NetStart_Change(1);
+	M_Options_Change(1);
 	break;
     }
 }
@@ -3409,7 +3560,7 @@ M_Search_Draw(void)
 	return;
     }
 
-    M_PrintWhite((320 / 2) - ((22 * 8) / 2), 64, "No Quake servers found");
+    M_PrintWhite((320 / 2) - ((14 * 8) / 2), 64, "No games found");
     if ((realtime - searchCompleteTime) < 3.0)
 	return;
 

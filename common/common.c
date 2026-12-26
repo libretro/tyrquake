@@ -1209,7 +1209,8 @@ static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
          || !strncmp(filename, "models/", 7) || !strncmp(filename, "sprites/", 8)
          || !strncmp(filename, "gfx/env/", 8))
       return false;
-   if (!strcmp(filename, "titles.txt")
+   if (!strcmp(filename, "titles.txt") || !strcmp(filename, "mapcycle.txt")
+         || !strcmp(filename, "motd.txt")
          || (!strncmp(filename, "skill", 5) && COM_CheckExtension(filename, ".cfg")))
       return false;
    return strchr(filename, '/') || !strcmp(filename, "gfx.wad")

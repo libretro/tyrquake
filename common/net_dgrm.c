@@ -37,6 +37,7 @@ extern int m_state;
 #include "net.h"
 #include "net_dgrm.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "server.h"
 #include "screen.h"
 #include "sys.h"
@@ -184,9 +185,9 @@ SendPacket(qsocket_t *sock, qboolean resend)
 }
 
 /*
- * A connection being made over a LAN driver whose replies take frames to
- * come back (net_landriver_t.deferred).  The socket is handed to the
- * client at once; until the host has accepted it, it carries nothing.
+ * A connection being made.  No reply can come back inside the frame that
+ * asked, and nothing waits for one: the socket is handed to the client at
+ * once, and until the host has accepted it, it carries nothing.
  */
 #define CONNECT_RESEND  1.0
 #define CONNECT_TIMEOUT 10.0
@@ -194,6 +195,7 @@ SendPacket(qsocket_t *sock, qboolean resend)
 static struct {
     qsocket_t *sock;
     netadr_t   to;
+    qboolean   any;        /* whoever answers is meant */
     double     resend;     /* net_time of the next request */
     double     deadline;
 } dg_connect;
@@ -320,7 +322,7 @@ Datagram_ConnectRequest(qsocket_t *sock)
     /* save space for the header, filled in later */
     MSG_WriteLong(&net_message, 0);
     MSG_WriteByte(&net_message, CCREQ_CONNECT);
-    MSG_WriteString(&net_message, "QUAKE");
+    MSG_WriteString(&net_message, NET_GameName());
     MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
     MSG_WriteControlHeader(&net_message);
     sock->landriver->Write(sock->socket, net_message.data,
@@ -361,7 +363,8 @@ Datagram_ConnectPoll(qsocket_t *sock)
 	}
 	if (ret == 0)
 	    break;
-	if (ret < (int)sizeof(int))
+	if (ret < (int)sizeof(int)
+	    || (!dg_connect.any && NET_AddrCompare(&readaddr, &dg_connect.to)))
 	    continue;
 	net_message.cursize = ret;
 	MSG_BeginReading();
@@ -1016,7 +1019,7 @@ _Datagram_CheckNewConnections(net_landriver_t *driver)
 
     command = MSG_ReadByte();
     if (command == CCREQ_SERVER_INFO) {
-	if (strcmp(MSG_ReadString(), "QUAKE") != 0)
+	if (strcmp(MSG_ReadString(), NET_GameName()) != 0)
 	    return NULL;
 
 	SZ_Clear(&net_message);
@@ -1026,8 +1029,9 @@ _Datagram_CheckNewConnections(net_landriver_t *driver)
 	driver->GetSocketAddr(acceptsock, &newaddr);
 	MSG_WriteString(&net_message, NET_AdrToString(&newaddr));
 	MSG_WriteString(&net_message, hostname.string);
-	MSG_WriteString(&net_message, sv.name);
-	MSG_WriteByte(&net_message, net_activeconnections);
+	MSG_WriteString(&net_message, HL_Active() ? HL_LevelName() : sv.name);
+	/* (who has Half-Life's game is in it, with no connection) */
+	MSG_WriteByte(&net_message, net_activeconnections + (HL_Active() ? 1 : 0));
 	MSG_WriteByte(&net_message, svs.maxclients);
 	MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
 	MSG_WriteControlHeader(&net_message);
@@ -1106,7 +1110,7 @@ _Datagram_CheckNewConnections(net_landriver_t *driver)
     if (command != CCREQ_CONNECT)
 	return NULL;
 
-    if (strcmp(MSG_ReadString(), "QUAKE") != 0)
+    if (strcmp(MSG_ReadString(), NET_GameName()) != 0)
 	return NULL;
 
     if (MSG_ReadByte() != NET_PROTOCOL_VERSION) {
@@ -1245,7 +1249,7 @@ _Datagram_SearchForHosts(qboolean xmit, net_landriver_t *driver)
 	/* save space for the header, filled in later */
 	MSG_WriteLong(&net_message, 0);
 	MSG_WriteByte(&net_message, CCREQ_SERVER_INFO);
-	MSG_WriteString(&net_message, "QUAKE");
+	MSG_WriteString(&net_message, NET_GameName());
 	MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
 	MSG_WriteControlHeader(&net_message);
 	driver->Broadcast(driver->controlSock, net_message.data,
@@ -1356,13 +1360,8 @@ static qsocket_t *
 _Datagram_Connect(const char *host, net_landriver_t *driver)
 {
     netadr_t sendaddr;
-    netadr_t readaddr;
     qsocket_t *sock;
     int newsock;
-    int ret;
-    int reps;
-    int control;
-    const char *reason;
 
     /* see if we can resolve the host name */
     if (driver->GetAddrFromName(host, &sendaddr) == -1)
@@ -1373,150 +1372,26 @@ _Datagram_Connect(const char *host, net_landriver_t *driver)
 	return NULL;
 
     sock = NET_NewQSocket();
-    if (sock == NULL)
-	goto ErrorReturn2;
+    if (sock == NULL) {
+	driver->CloseSocket(newsock);
+	return NULL;
+    }
 
     sock->socket = newsock;
     sock->landriver = driver;
     sock->mtu = driver->GetDefaultMTU() - NET_HEADERSIZE;
 
-    if (driver->deferred) {
-	/* Asked now, answered in the frames to come: see
-	 * Datagram_ConnectPoll */
-	Con_Printf("trying...\n");
-	SetNetTime();
-	sock->addr = sendaddr;
-	sock->lastMessageTime = net_time;
-	dg_connect.sock = sock;
-	dg_connect.to = sendaddr;
-	dg_connect.deadline = net_time + CONNECT_TIMEOUT;
-	Datagram_ConnectRequest(sock);
-	return sock;
-    }
-
-    /* send the connection request */
+    /* Asked now, answered in the frames to come: see Datagram_ConnectPoll */
     Con_Printf("trying...\n");
-    SCR_UpdateScreen();
-
-    /* This whole function is a busy-wait that
-     * runs inside a single retro_run.  In the
-     * libretro core net_time / host_time don't
-     * advance during a Host_Frame, so the
-     * historical "(SetNetTime() - start_time) <
-     * 2.5" deadline is unreachable and the inner
-     * loop would spin forever.  Replace with an
-     * iteration cap.  On modern hardware the
-     * driver->Read() call is non-blocking and
-     * returns -1 / 0 / >0 promptly, so 250000
-     * spins is a defensible analogue of the old
-     * 2.5-second timeout (each loop iteration
-     * is a syscall + a few branches; very
-     * approximately 10us at most).  Datagram_
-     * Connect is only invoked from the explicit
-     * `connect <ip>` console command, never
-     * per-frame in normal SP play. */
-    for (reps = 0; reps < 3; reps++) {
-	int connect_iters = 0;
-	SZ_Clear(&net_message);
-	/* save space for the header, filled in later */
-	MSG_WriteLong(&net_message, 0);
-	MSG_WriteByte(&net_message, CCREQ_CONNECT);
-	MSG_WriteString(&net_message, "QUAKE");
-	MSG_WriteByte(&net_message, NET_PROTOCOL_VERSION);
-	MSG_WriteControlHeader(&net_message);
-	driver->Write(newsock, net_message.data, net_message.cursize,
-		     &sendaddr);
-	SZ_Clear(&net_message);
-	do {
-	    ret = driver->Read(newsock, net_message.data, net_message.maxsize,
-			       &readaddr);
-	    /* if we got something, validate it */
-	    if (ret > 0) {
-		/* is it from the right place? */
-		if (NET_AddrCompare(&readaddr, &sendaddr) != 0) {
-#ifdef DEBUG
-		    Con_Printf("wrong reply address\n");
-		    Con_Printf("Expected: %s\n", StrAddr(&sendaddr));
-		    Con_Printf("Received: %s\n", StrAddr(&readaddr));
-		    SCR_UpdateScreen();
-#endif
-		    ret = 0;
-		    continue;
-		}
-
-		if (ret < (int)sizeof(int)) {
-		    ret = 0;
-		    continue;
-		}
-		net_message.cursize = ret;
-
-		MSG_BeginReading();
-		control = MSG_ReadControlHeader();
-		if (control == -1) {
-		    ret = 0;
-		    continue;
-		}
-		if ((control & (~NETFLAG_LENGTH_MASK)) != NETFLAG_CTL) {
-		    ret = 0;
-		    continue;
-		}
-		if ((control & NETFLAG_LENGTH_MASK) != ret) {
-		    ret = 0;
-		    continue;
-		}
-	    }
-	} while (ret == 0 && ++connect_iters < 250000);
-
-	if (ret)
-	    break;
-	Con_Printf("still trying...\n");
-	SCR_UpdateScreen();
-    }
-
-    if (ret == 0) {
-	reason = "No Response";
-	goto ErrorReturn;
-    }
-
-    if (ret == -1) {
-	reason = "Network Error";
-	goto ErrorReturn;
-    }
-
-    ret = MSG_ReadByte();
-    if (ret == CCREP_REJECT) {
-	reason = MSG_ReadString();
-	goto ErrorReturn;
-    }
-
-    if (ret == CCREP_ACCEPT) {
-	sock->addr = sendaddr;
-	NET_SetSocketPort(&sock->addr, MSG_ReadLong());
-    } else {
-	reason = "Bad Response";
-	goto ErrorReturn;
-    }
-
-    driver->GetNameFromAddr(&sendaddr, sock->address);
-
-    Con_Printf("Connection accepted\n");
-    sock->lastMessageTime = SetNetTime();
-    m_return_onerror = false;
-
+    SetNetTime();
+    sock->addr = sendaddr;
+    sock->lastMessageTime = net_time;
+    dg_connect.sock = sock;
+    dg_connect.to = sendaddr;
+    dg_connect.any = !strcmp(host, "link");
+    dg_connect.deadline = net_time + CONNECT_TIMEOUT;
+    Datagram_ConnectRequest(sock);
     return sock;
-
-  ErrorReturn:
-    Con_Printf("%s\n", reason);
-    snprintf(m_return_reason, sizeof(m_return_reason), "%s", reason);
-    NET_FreeQSocket(sock);
-  ErrorReturn2:
-    driver->CloseSocket(newsock);
-    if (m_return_onerror) {
-	key_dest = key_menu;
-	m_state = m_return_state;
-	m_return_onerror = false;
-    }
-    return NULL;
 }
 
 qsocket_t *

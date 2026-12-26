@@ -837,7 +837,8 @@ void CL_SendCmd(void)
 {
    usercmd_t cmd;
 
-   if (cls.state < ca_connected || HL_Active() || H2_Active())
+   if (cls.state < ca_connected || HL_Active() || H2_Active()
+         || HL_Joining())
       return;
 
    if (cls.state == ca_active)
