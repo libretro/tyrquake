@@ -227,15 +227,8 @@ extern void R_RenderView(void);   /* r_main.c -- backend_vk_draw_view
 #include "shaders/generated/spv/sky_cs.h"
 #include "shaders/generated/spv/turb_cs.h"
 #include "shaders/generated/spv/zwiden_cs.h"
-#include "surf_atlas.h"   /* RHI-agnostic brush-atlas allocator;
-                           * Phase 5b-07.  The Vulkan backend owns
-                           * the VkImage + staging buffer that the
-                           * brush compute dispatch samples / uploads
-                           * to; surf_atlas owns the (key -> rect)
-                           * map and the 2D bin-packing.  The
-                           * allocator instance is constructed in
-                           * backend_vk_create_resources and lives as
-                           * long as the resources do. */
+#include "shaders/generated/spv/walls_cs.h"
+#include "gpu_walls.h"
 #include "d_iface.h"      /* particle_t -- the GPU compute particle
                            * rasterizer walks the active linked list
                            * via this typedef.  Also TURB_CYCLE for
@@ -257,12 +250,16 @@ extern void R_RenderView(void);   /* r_main.c -- backend_vk_draw_view
 #include "client.h"       /* cl -- cl.time drives the warp phase. */
 #include "host.h"         /* host_colormap -- the colormap that never changes */
 #include "halflife.h"
+#include "hl_server.h"
+#include "h2_server.h"
+#include "console.h"
 #include <string.h>
 
 /* The SW renderer's own frame and Z buffers (libretro.c), which the
  * staging slots stand in for while the backend is up */
 extern byte  *vid_buffer;
 extern short *zbuffer;
+extern int    sc_size;       /* d_surf.c */
 
 extern retro_environment_t    environ_cb;
 extern retro_log_printf_t     log_cb;
@@ -703,14 +700,6 @@ struct vk_particles_pc {
 static VkImage                vk_zbuffer;
 static VkDeviceMemory         vk_zbuffer_memory;
 static VkImageView            vk_zbuffer_view;
-/* The pass that widens the slot's 16-bit Z staging into vk_zbuffer
- * (zwiden.comp): one set per ring slot, for its staging */
-static VkShaderModule         vk_zwiden_module;
-static VkDescriptorSetLayout  vk_zwiden_dsl;
-static VkDescriptorPool       vk_zwiden_pool;
-static VkDescriptorSet        vk_zwiden_set[VK_FRAME_RING_DEPTH];
-static VkPipelineLayout       vk_zwiden_layout;
-static VkPipeline             vk_zwiden_pipeline;
 /* Phase 5b-08 step 2b: particles SSBO is ring-buffered.
  * dispatch_3d_particles memcpys GpuParticle records into
  * vk_particles_ptr[active_slot] each frame, and the
@@ -1082,60 +1071,6 @@ static VkDescriptorPool       vk_turb_pool;
 static VkDescriptorSet        vk_turb_set[VK_FRAME_RING_DEPTH];
 static VkPipelineLayout       vk_turb_pipeline_layout;
 static VkPipeline             vk_turb_pipeline;
-
-/* --------------------------------------------------------
- * Phase 5b-07: GPU compute brush-surface rasterizer atlas.
- *
- * The brush surface atlas is a single 4096x4096 R8_UINT
- * storage image holding D_CacheSurface composites (already-
- * lit texture x lightmap byte buffers, palette indices) for
- * every brush surface currently in view.  Sized to the
- * cross-API max-texture floor (D3D9 SM2 / GL 2.x guarantee
- * 4096, real Vulkan / D3D11+ hardware goes much higher) so
- * the same atlas dims work unchanged when future rasterized
- * backends are added.
- *
- * Resource layout:
- *   vk_brush_atlas_image       (R8_UINT, 4096x4096, GENERAL
- *                              layout after first frame --
- *                              the compute shader does
- *                              imageLoad + imageStore via a
- *                              storage view, no sampler)
- *   vk_brush_atlas_staging     (HOST_VISIBLE | HOST_COHERENT
- *                              VkBuffer of VK_BRUSH_ATLAS_BYTES,
- *                              permanently mapped; the
- *                              dispatch site memcpy's CPU
- *                              cacheblock contents directly
- *                              into here at the rect offset
- *                              returned by surf_atlas_get,
- *                              and record_frame issues a
- *                              CmdCopyBufferToImage that
- *                              transfers all dirty rects into
- *                              the storage image in one shot)
- *   vk_brush_atlas             (surf_atlas_t *, the RHI-
- *                              agnostic allocator instance --
- *                              tracks the key->rect map and
- *                              the strip free-lists; see
- *                              surf_atlas.h)
- *
- * The strip ladder picks small strips (16/32 tall) heavy and
- * tall strips (256/512) sparse, matching id1 surface-extent
- * distribution at typical mip levels.  All sizing knobs are
- * preprocessor constants; rebalance once the brush dispatch
- * is wired and per-tier utilization stats are available. */
-#define VK_BRUSH_ATLAS_W      4096u
-#define VK_BRUSH_ATLAS_H      4096u
-#define VK_BRUSH_ATLAS_BYTES  ((size_t)VK_BRUSH_ATLAS_W \
-                            *  (size_t)VK_BRUSH_ATLAS_H)
-#define VK_BRUSH_MAX_ENTRIES  512u
-
-static VkImage                vk_brush_atlas_image;
-static VkDeviceMemory         vk_brush_atlas_memory;
-static VkImageView            vk_brush_atlas_view;
-static VkBuffer               vk_brush_atlas_staging;
-static VkDeviceMemory         vk_brush_atlas_staging_memory;
-static void                  *vk_brush_atlas_staging_ptr;
-static surf_atlas_t          *vk_brush_atlas;
 
 /* --------------------------------------------------------
  * Phase 5b-05: GPU compute sprite rasterizer resources.
@@ -2278,13 +2213,29 @@ backend_vk_end_uploads(void)
 }
 
 
-/* The zwiden pass's pipeline and sets, once the Z staging slots and
- * vk_zbuffer's view exist */
+/* A compute shader with what it needs: @images bindings of storage images,
+ * then @buffers of storage buffers, a set for each slot, and two words of
+ * push constants. */
+typedef struct vk_pass_s {
+    VkShaderModule        module;
+    VkDescriptorSetLayout dsl;
+    VkDescriptorPool      pool;
+    VkDescriptorSet       set[VK_FRAME_RING_DEPTH];
+    VkPipelineLayout      layout;
+    VkPipeline            pipeline;
+} vk_pass_t;
+
+#define VK_PASS_BINDINGS 8
+
+/* views[n], and buffers[n][slot] */
 static qboolean
-backend_vk_create_zwiden(void)
+backend_vk_pass_create(vk_pass_t *pass, const char *what,
+        const uint32_t *code, size_t code_size,
+        const VkImageView *views, unsigned images,
+        const VkBuffer *buffers, unsigned num_buffers)
 {
     VkShaderModuleCreateInfo        sm;
-    VkDescriptorSetLayoutBinding    b[2];
+    VkDescriptorSetLayoutBinding    b[VK_PASS_BINDINGS];
     VkDescriptorSetLayoutCreateInfo dsl;
     VkDescriptorPoolSize            ps[2];
     VkDescriptorPoolCreateInfo      pool;
@@ -2293,83 +2244,84 @@ backend_vk_create_zwiden(void)
     VkPushConstantRange             pcr;
     VkPipelineLayoutCreateInfo      pl;
     VkComputePipelineCreateInfo     cp;
-    VkDescriptorBufferInfo          bi[VK_FRAME_RING_DEPTH];
-    VkDescriptorImageInfo           ii;
-    VkWriteDescriptorSet            w[2 * VK_FRAME_RING_DEPTH];
-    unsigned                        i;
+    unsigned                        i, k;
+    const unsigned                  n = images + num_buffers;
     VkResult                        r;
 
     memset(&sm, 0, sizeof(sm));
     sm.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-    sm.codeSize = spv_zwiden_cs_size;
-    sm.pCode    = spv_zwiden_cs;
+    sm.codeSize = code_size;
+    sm.pCode    = code;
     if ((r = vk_fn.CreateShaderModule(vk_device, &sm, NULL,
-                &vk_zwiden_module)) != VK_SUCCESS)
+                &pass->module)) != VK_SUCCESS)
         goto fail;
 
     memset(b, 0, sizeof(b));
-    b[0].binding         = 0;
-    b[0].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    b[0].descriptorCount = 1;
-    b[0].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
-    b[1].binding         = 1;
-    b[1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    b[1].descriptorCount = 1;
-    b[1].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    for (i = 0; i < n; i++) {
+        b[i].binding         = i;
+        b[i].descriptorType  = i < images ? VK_DESCRIPTOR_TYPE_STORAGE_IMAGE
+                                          : VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags      = VK_SHADER_STAGE_COMPUTE_BIT;
+    }
     memset(&dsl, 0, sizeof(dsl));
     dsl.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-    dsl.bindingCount = 2;
+    dsl.bindingCount = n;
     dsl.pBindings    = b;
     if ((r = vk_fn.CreateDescriptorSetLayout(vk_device, &dsl, NULL,
-                &vk_zwiden_dsl)) != VK_SUCCESS)
+                &pass->dsl)) != VK_SUCCESS)
         goto fail;
 
-    ps[0].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-    ps[0].descriptorCount = VK_FRAME_RING_DEPTH;
-    ps[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-    ps[1].descriptorCount = VK_FRAME_RING_DEPTH;
+    ps[0].type            = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+    ps[0].descriptorCount = images * VK_FRAME_RING_DEPTH;
+    ps[1].type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    ps[1].descriptorCount = num_buffers * VK_FRAME_RING_DEPTH;
     memset(&pool, 0, sizeof(pool));
     pool.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     pool.maxSets       = VK_FRAME_RING_DEPTH;
     pool.poolSizeCount = 2;
     pool.pPoolSizes    = ps;
     if ((r = vk_fn.CreateDescriptorPool(vk_device, &pool, NULL,
-                &vk_zwiden_pool)) != VK_SUCCESS)
+                &pass->pool)) != VK_SUCCESS)
         goto fail;
 
     for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
-        layouts[i] = vk_zwiden_dsl;
+        layouts[i] = pass->dsl;
     memset(&alloc, 0, sizeof(alloc));
     alloc.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-    alloc.descriptorPool     = vk_zwiden_pool;
+    alloc.descriptorPool     = pass->pool;
     alloc.descriptorSetCount = VK_FRAME_RING_DEPTH;
     alloc.pSetLayouts        = layouts;
     if ((r = vk_fn.AllocateDescriptorSets(vk_device, &alloc,
-                vk_zwiden_set)) != VK_SUCCESS)
+                pass->set)) != VK_SUCCESS)
         goto fail;
 
-    memset(&ii, 0, sizeof(ii));
-    ii.imageView   = vk_zbuffer_view;
-    ii.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-    memset(w, 0, sizeof(w));
     for (i = 0; i < VK_FRAME_RING_DEPTH; i++) {
-        bi[i].buffer = vk_particles_zstaging[i];
-        bi[i].offset = 0;
-        bi[i].range  = VK_WHOLE_SIZE;
-        w[2 * i].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[2 * i].dstSet          = vk_zwiden_set[i];
-        w[2 * i].dstBinding      = 0;
-        w[2 * i].descriptorCount = 1;
-        w[2 * i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w[2 * i].pBufferInfo     = &bi[i];
-        w[2 * i + 1].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w[2 * i + 1].dstSet          = vk_zwiden_set[i];
-        w[2 * i + 1].dstBinding      = 1;
-        w[2 * i + 1].descriptorCount = 1;
-        w[2 * i + 1].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        w[2 * i + 1].pImageInfo      = &ii;
+        VkDescriptorBufferInfo bi[VK_PASS_BINDINGS];
+        VkDescriptorImageInfo  ii[VK_PASS_BINDINGS];
+        VkWriteDescriptorSet   w[VK_PASS_BINDINGS];
+
+        memset(ii, 0, sizeof(ii));
+        memset(w, 0, sizeof(w));
+        for (k = 0; k < n; k++) {
+            w[k].sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            w[k].dstSet          = pass->set[i];
+            w[k].dstBinding      = k;
+            w[k].descriptorCount = 1;
+            w[k].descriptorType  = b[k].descriptorType;
+            if (k < images) {
+                ii[k].imageView   = views[k];
+                ii[k].imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+                w[k].pImageInfo   = &ii[k];
+            } else {
+                bi[k].buffer = buffers[(k - images) * VK_FRAME_RING_DEPTH + i];
+                bi[k].offset = 0;
+                bi[k].range  = VK_WHOLE_SIZE;
+                w[k].pBufferInfo = &bi[k];
+            }
+        }
+        vk_fn.UpdateDescriptorSets(vk_device, n, w, 0, NULL);
     }
-    vk_fn.UpdateDescriptorSets(vk_device, 2 * VK_FRAME_RING_DEPTH, w, 0, NULL);
 
     memset(&pcr, 0, sizeof(pcr));
     pcr.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -2377,51 +2329,188 @@ backend_vk_create_zwiden(void)
     memset(&pl, 0, sizeof(pl));
     pl.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
     pl.setLayoutCount         = 1;
-    pl.pSetLayouts            = &vk_zwiden_dsl;
+    pl.pSetLayouts            = &pass->dsl;
     pl.pushConstantRangeCount = 1;
     pl.pPushConstantRanges    = &pcr;
     if ((r = vk_fn.CreatePipelineLayout(vk_device, &pl, NULL,
-                &vk_zwiden_layout)) != VK_SUCCESS)
+                &pass->layout)) != VK_SUCCESS)
         goto fail;
 
     memset(&cp, 0, sizeof(cp));
     cp.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
     cp.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     cp.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
-    cp.stage.module = vk_zwiden_module;
+    cp.stage.module = pass->module;
     cp.stage.pName  = "main";
-    cp.layout       = vk_zwiden_layout;
+    cp.layout       = pass->layout;
     if ((r = vk_fn.CreateComputePipelines(vk_device, VK_NULL_HANDLE, 1, &cp,
-                NULL, &vk_zwiden_pipeline)) != VK_SUCCESS)
+                NULL, &pass->pipeline)) != VK_SUCCESS)
         goto fail;
     return true;
 fail:
     if (log_cb)
-        log_cb(RETRO_LOG_ERROR, "rhi-vk: zwiden pipeline failed (%d)\n", (int)r);
+        log_cb(RETRO_LOG_ERROR, "rhi-vk: %s pipeline failed (%d)\n", what, (int)r);
     return false;
 }
 
 static void
-backend_vk_destroy_zwiden(void)
+backend_vk_pass_destroy(vk_pass_t *pass)
 {
-    unsigned i;
-    if (vk_zwiden_pipeline != VK_NULL_HANDLE)
-        vk_fn.DestroyPipeline(vk_device, vk_zwiden_pipeline, NULL);
-    if (vk_zwiden_layout != VK_NULL_HANDLE)
-        vk_fn.DestroyPipelineLayout(vk_device, vk_zwiden_layout, NULL);
-    if (vk_zwiden_pool != VK_NULL_HANDLE)
-        vk_fn.DestroyDescriptorPool(vk_device, vk_zwiden_pool, NULL);
-    if (vk_zwiden_dsl != VK_NULL_HANDLE)
-        vk_fn.DestroyDescriptorSetLayout(vk_device, vk_zwiden_dsl, NULL);
-    if (vk_zwiden_module != VK_NULL_HANDLE)
-        vk_fn.DestroyShaderModule(vk_device, vk_zwiden_module, NULL);
-    vk_zwiden_pipeline = VK_NULL_HANDLE;
-    vk_zwiden_layout   = VK_NULL_HANDLE;
-    vk_zwiden_pool     = VK_NULL_HANDLE;
-    vk_zwiden_dsl      = VK_NULL_HANDLE;
-    vk_zwiden_module   = VK_NULL_HANDLE;
-    for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
-        vk_zwiden_set[i] = VK_NULL_HANDLE;
+    if (pass->pipeline != VK_NULL_HANDLE)
+        vk_fn.DestroyPipeline(vk_device, pass->pipeline, NULL);
+    if (pass->layout != VK_NULL_HANDLE)
+        vk_fn.DestroyPipelineLayout(vk_device, pass->layout, NULL);
+    if (pass->pool != VK_NULL_HANDLE)
+        vk_fn.DestroyDescriptorPool(vk_device, pass->pool, NULL);
+    if (pass->dsl != VK_NULL_HANDLE)
+        vk_fn.DestroyDescriptorSetLayout(vk_device, pass->dsl, NULL);
+    if (pass->module != VK_NULL_HANDLE)
+        vk_fn.DestroyShaderModule(vk_device, pass->module, NULL);
+    memset(pass, 0, sizeof(*pass));
+}
+
+static void
+backend_vk_pass_run(const vk_pass_t *pass, uint32_t c0, uint32_t c1,
+        uint32_t groups)
+{
+    uint32_t pc[2];
+    pc[0] = c0;
+    pc[1] = c1;
+    vk_fn.CmdBindPipeline(vk_cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                          pass->pipeline);
+    vk_fn.CmdBindDescriptorSets(vk_cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
+                                pass->layout, 0, 1,
+                                &pass->set[vk_active_slot], 0, NULL);
+    vk_fn.CmdPushConstants(vk_cmd_buffer, pass->layout,
+                           VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(pc), pc);
+    vk_fn.CmdDispatch(vk_cmd_buffer, groups, 1, 1);
+}
+
+/* The world's surfaces (gpu_walls.h): what a slot's frame hands over, and
+ * the copy of the surface cache, which all of them share. */
+static vk_pass_t      vk_zwiden, vk_walls;
+static VkBuffer       vk_walls_buf[3][VK_FRAME_RING_DEPTH]; /* pieces, surfaces, texels */
+static VkDeviceMemory vk_walls_mem[3][VK_FRAME_RING_DEPTH];
+static void          *vk_walls_ptr[3][VK_FRAME_RING_DEPTH];
+static VkBuffer       vk_walls_cache;
+static VkDeviceMemory vk_walls_cache_mem;
+static unsigned       vk_walls_cache_size;
+
+/* A frame that has more to send leaves the rest to those after it */
+#define VK_WALLS_TEXELS (2 << 20)
+
+static qboolean
+backend_vk_create_walls(void)
+{
+    VkBufferCreateInfo   ci;
+    VkMemoryRequirements req;
+    VkMemoryAllocateInfo ai;
+    VkImageView          views[2];
+    VkBuffer             bufs[3 * VK_FRAME_RING_DEPTH];
+    VkDeviceSize         size[3];
+    unsigned             i, k;
+
+    vk_walls_cache_size = (unsigned)sc_size;
+    size[0] = GPU_WALL_PIECES * sizeof(gpu_piece_t);
+    size[1] = GPU_WALL_SURFS * sizeof(gpu_surf_t);
+    size[2] = VK_WALLS_TEXELS;
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
+            if (!backend_vk_create_host_buffer(size[k],
+                        k == 2 ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                               : VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
+                        &vk_walls_buf[k][i], &vk_walls_mem[k][i],
+                        &vk_walls_ptr[k][i], "walls"))
+                return false;
+
+    memset(&ci, 0, sizeof(ci));
+    ci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
+    ci.size        = (vk_walls_cache_size + 3u) & ~3u;
+    ci.usage       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                   | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vk_fn.CreateBuffer(vk_device, &ci, NULL, &vk_walls_cache) != VK_SUCCESS)
+        return false;
+    memset(&req, 0, sizeof(req));
+    vk_fn.GetBufferMemoryRequirements(vk_device, vk_walls_cache, &req);
+    memset(&ai, 0, sizeof(ai));
+    ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
+    ai.allocationSize  = req.size;
+    ai.memoryTypeIndex = backend_vk_find_memory_type(req.memoryTypeBits,
+            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    if (   ai.memoryTypeIndex == 0xFFFFFFFFu
+        || vk_fn.AllocateMemory(vk_device, &ai, NULL,
+                &vk_walls_cache_mem) != VK_SUCCESS
+        || vk_fn.BindBufferMemory(vk_device, vk_walls_cache,
+                vk_walls_cache_mem, 0) != VK_SUCCESS)
+        return false;
+
+    views[0] = vk_texture_view;
+    views[1] = vk_zbuffer_view;
+    for (i = 0; i < VK_FRAME_RING_DEPTH; i++) {
+        bufs[i]                           = vk_walls_buf[0][i];
+        bufs[VK_FRAME_RING_DEPTH + i]     = vk_walls_buf[1][i];
+        bufs[2 * VK_FRAME_RING_DEPTH + i] = vk_walls_cache;
+    }
+    GpuWalls_Forget();
+    return backend_vk_pass_create(&vk_walls, "walls", spv_walls_cs,
+            spv_walls_cs_size, views, 2, bufs, 3);
+}
+
+static void
+backend_vk_destroy_walls(void)
+{
+    unsigned i, k;
+
+    GpuWalls_End();
+    backend_vk_pass_destroy(&vk_walls);
+    for (k = 0; k < 3; k++)
+        for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
+            backend_vk_destroy_host_buffer(&vk_walls_buf[k][i],
+                    &vk_walls_mem[k][i], &vk_walls_ptr[k][i]);
+    if (vk_walls_cache != VK_NULL_HANDLE)
+        vk_fn.DestroyBuffer(vk_device, vk_walls_cache, NULL);
+    if (vk_walls_cache_mem != VK_NULL_HANDLE)
+        vk_fn.FreeMemory(vk_device, vk_walls_cache_mem, NULL);
+    vk_walls_cache     = VK_NULL_HANDLE;
+    vk_walls_cache_mem = VK_NULL_HANDLE;
+}
+
+/* The blocks of the surface cache that were built since the last frame.
+ * Sent whoever draws the walls: they count as sent. */
+static void
+backend_vk_record_wall_copies(void)
+{
+    VkBufferMemoryBarrier b;
+    unsigned              i;
+
+    if (!gpu_walls.num_copies)
+        return;
+    memset(&b, 0, sizeof(b));
+    b.sType               = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER;
+    b.srcAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.dstAccessMask       = VK_ACCESS_TRANSFER_WRITE_BIT;
+    b.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    b.buffer              = vk_walls_cache;
+    b.size                = VK_WHOLE_SIZE;
+    vk_fn.CmdPipelineBarrier(vk_cmd_buffer,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                           | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             0, 0, NULL, 1, &b, 0, NULL);
+    for (i = 0; i < gpu_walls.num_copies; i++) {
+        VkBufferCopy c;
+        c.srcOffset = gpu_walls.copies[i].from;
+        c.dstOffset = gpu_walls.copies[i].to;
+        c.size      = gpu_walls.copies[i].size;
+        vk_fn.CmdCopyBuffer(vk_cmd_buffer, vk_walls_buf[2][vk_active_slot],
+                            vk_walls_cache, 1, &c);
+    }
+    b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
+    vk_fn.CmdPipelineBarrier(vk_cmd_buffer, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                             VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                             0, 0, NULL, 1, &b, 0, NULL);
 }
 
 static qboolean backend_vk_create_3d(void);
@@ -6128,189 +6217,9 @@ backend_vk_create_liquids(void)
         }
     }
 
-    /* --------------------------------------------------------
-     * Phase 5b-07 step 2: brush surface atlas resources.
-     *
-     * One VkImage of R8_UINT VK_BRUSH_ATLAS_W x VK_BRUSH_ATLAS_H
-     * = 16 MiB.  Used as a storage image by the brush compute
-     * dispatch (imageLoad via a uimage2D view, see brush.comp in
-     * step 3) and as a transfer destination during the per-frame
-     * staging upload.  Initial layout UNDEFINED; record_frame
-     * transitions to TRANSFER_DST during the upload step then
-     * back to GENERAL for the compute dispatch.
-     *
-     * One staging VkBuffer of VK_BRUSH_ATLAS_BYTES = 16 MiB,
-     * host-visible coherent, permanently mapped.  The dispatch
-     * site memcpys cacheblock contents into here at the rect
-     * offset surf_atlas_get returned; record_frame batches all
-     * dirty rects into one CmdCopyBufferToImage.  Note that
-     * Phase 5b-07 step 2 lands the resources only -- without
-     * the brush dispatch wired (step 3) the staging buffer is
-     * never written and the CopyBufferToImage is never emitted.
-     *
-     * The surf_atlas_t instance carries the strip free-lists,
-     * the (key -> rect) cache, and LRU-eviction state.  Strip
-     * ladder is the recommended Quake distribution from
-     * surf_atlas.h: 32 x 16h, 16 x 32h, 16 x 64h, 8 x 128h,
-     * 2 x 256h, 1 x 512h -- summing to VK_BRUSH_ATLAS_H. */
-    {
-        VkImageCreateInfo            ba_ci;
-        VkMemoryRequirements         ba_mem_req;
-        VkMemoryAllocateInfo         ba_mem_ai;
-        VkImageViewCreateInfo        ba_view_ci;
-        VkBufferCreateInfo           ba_buf_ci;
-        VkMemoryRequirements         ba_buf_mem_req;
-        VkMemoryAllocateInfo         ba_buf_mem_ai;
-        uint32_t                     ba_mem_type;
-        uint32_t                     ba_buf_mem_type;
-        surf_atlas_config_t          ba_cfg;
-        static const surf_atlas_strip_desc_t k_brush_strip_desc[] = {
-            {  16, 32 },  /* 512  px */
-            {  32, 16 },  /* 512  px */
-            {  64, 16 },  /* 1024 px */
-            { 128,  8 },  /* 1024 px */
-            { 256,  2 },  /* 512  px */
-            { 512,  1 }   /* 512  px */
-            /* total              4096 px = VK_BRUSH_ATLAS_H */
-        };
-
-        /* Atlas storage image. */
-        memset(&ba_ci, 0, sizeof(ba_ci));
-        ba_ci.sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        ba_ci.imageType     = VK_IMAGE_TYPE_2D;
-        ba_ci.format        = VK_FORMAT_R8_UINT;
-        ba_ci.extent.width  = VK_BRUSH_ATLAS_W;
-        ba_ci.extent.height = VK_BRUSH_ATLAS_H;
-        ba_ci.extent.depth  = 1;
-        ba_ci.mipLevels     = 1;
-        ba_ci.arrayLayers   = 1;
-        ba_ci.samples       = VK_SAMPLE_COUNT_1_BIT;
-        ba_ci.tiling        = VK_IMAGE_TILING_OPTIMAL;
-        ba_ci.usage         = VK_IMAGE_USAGE_STORAGE_BIT
-                            | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-        ba_ci.sharingMode   = VK_SHARING_MODE_EXCLUSIVE;
-        ba_ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        r = vk_fn.CreateImage(vk_device, &ba_ci, NULL,
-                              &vk_brush_atlas_image);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: CreateImage (brush atlas) failed (%d)\n", (int)r);
-            return false;
-        }
-
-        vk_fn.GetImageMemoryRequirements(vk_device, vk_brush_atlas_image,
-                                         &ba_mem_req);
-        ba_mem_type = backend_vk_find_memory_type(ba_mem_req.memoryTypeBits,
-                                                  VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-        if (ba_mem_type == UINT32_MAX) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: no DEVICE_LOCAL memory type for brush atlas\n");
-            return false;
-        }
-        memset(&ba_mem_ai, 0, sizeof(ba_mem_ai));
-        ba_mem_ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ba_mem_ai.allocationSize  = ba_mem_req.size;
-        ba_mem_ai.memoryTypeIndex = ba_mem_type;
-        r = vk_fn.AllocateMemory(vk_device, &ba_mem_ai, NULL,
-                                 &vk_brush_atlas_memory);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: AllocateMemory (brush atlas) failed (%d)\n", (int)r);
-            return false;
-        }
-        vk_fn.BindImageMemory(vk_device, vk_brush_atlas_image,
-                              vk_brush_atlas_memory, 0);
-
-        memset(&ba_view_ci, 0, sizeof(ba_view_ci));
-        ba_view_ci.sType    = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        ba_view_ci.image    = vk_brush_atlas_image;
-        ba_view_ci.viewType = VK_IMAGE_VIEW_TYPE_2D;
-        ba_view_ci.format   = VK_FORMAT_R8_UINT;
-        ba_view_ci.subresourceRange.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-        ba_view_ci.subresourceRange.levelCount = 1;
-        ba_view_ci.subresourceRange.layerCount = 1;
-        r = vk_fn.CreateImageView(vk_device, &ba_view_ci, NULL,
-                                  &vk_brush_atlas_view);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: CreateImageView (brush atlas) failed (%d)\n", (int)r);
-            return false;
-        }
-
-        /* Staging buffer.  HOST_VISIBLE | HOST_COHERENT,
-         * permanently mapped; the dispatch site writes
-         * directly into the mapped pointer at the rect's
-         * byte offset.  TRANSFER_SRC for the
-         * CmdCopyBufferToImage that ships its contents to
-         * vk_brush_atlas_image. */
-        memset(&ba_buf_ci, 0, sizeof(ba_buf_ci));
-        ba_buf_ci.sType       = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        ba_buf_ci.size        = VK_BRUSH_ATLAS_BYTES;
-        ba_buf_ci.usage       = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-        ba_buf_ci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-        r = vk_fn.CreateBuffer(vk_device, &ba_buf_ci, NULL,
-                               &vk_brush_atlas_staging);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: CreateBuffer (brush atlas staging) failed (%d)\n",
-                (int)r);
-            return false;
-        }
-        vk_fn.GetBufferMemoryRequirements(vk_device,
-                                          vk_brush_atlas_staging,
-                                          &ba_buf_mem_req);
-        ba_buf_mem_type = backend_vk_find_memory_type(
-            ba_buf_mem_req.memoryTypeBits,
-              VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT
-            | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
-        if (ba_buf_mem_type == UINT32_MAX) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: no HOST_VISIBLE|COHERENT memory type "
-                "for brush atlas staging\n");
-            return false;
-        }
-        memset(&ba_buf_mem_ai, 0, sizeof(ba_buf_mem_ai));
-        ba_buf_mem_ai.sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
-        ba_buf_mem_ai.allocationSize  = ba_buf_mem_req.size;
-        ba_buf_mem_ai.memoryTypeIndex = ba_buf_mem_type;
-        r = vk_fn.AllocateMemory(vk_device, &ba_buf_mem_ai, NULL,
-                                 &vk_brush_atlas_staging_memory);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: AllocateMemory (brush atlas staging) failed (%d)\n",
-                (int)r);
-            return false;
-        }
-        vk_fn.BindBufferMemory(vk_device, vk_brush_atlas_staging,
-                               vk_brush_atlas_staging_memory, 0);
-        r = vk_fn.MapMemory(vk_device, vk_brush_atlas_staging_memory,
-                            0, VK_WHOLE_SIZE, 0,
-                            &vk_brush_atlas_staging_ptr);
-        if (r != VK_SUCCESS) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: MapMemory (brush atlas staging) failed (%d)\n",
-                (int)r);
-            return false;
-        }
-
-        /* RHI-agnostic allocator.  Lives at module scope; freed
-         * in backend_vk_destroy_resources. */
-        memset(&ba_cfg, 0, sizeof(ba_cfg));
-        ba_cfg.width            = VK_BRUSH_ATLAS_W;
-        ba_cfg.height           = VK_BRUSH_ATLAS_H;
-        ba_cfg.max_entries      = VK_BRUSH_MAX_ENTRIES;
-        ba_cfg.strip_desc_count = (uint16_t)(sizeof(k_brush_strip_desc)
-                                  / sizeof(k_brush_strip_desc[0]));
-        ba_cfg.strip_desc       = k_brush_strip_desc;
-        vk_brush_atlas = surf_atlas_create(&ba_cfg);
-        if (!vk_brush_atlas) {
-            if (log_cb) log_cb(RETRO_LOG_ERROR,
-                "rhi-vk: surf_atlas_create failed (brush atlas)\n");
-            return false;
-        }
-    }
-
-    if (!backend_vk_create_zwiden())
+    if (!backend_vk_pass_create(&vk_zwiden, "zwiden", spv_zwiden_cs,
+                spv_zwiden_cs_size, &vk_zbuffer_view, 1, vk_particles_zstaging, 1)
+        || !backend_vk_create_walls())
         return false;
 
     vk_resources_ready = true;
@@ -6354,7 +6263,8 @@ backend_vk_destroy_resources(void)
         vk_queue_unlock();
     }
 
-    backend_vk_destroy_zwiden();
+    backend_vk_pass_destroy(&vk_zwiden);
+    backend_vk_destroy_walls();
 
     /* Before the staging goes that the SW renderer drew into */
     backend_vk_own_buffers();
@@ -6764,48 +6674,6 @@ backend_vk_destroy_resources(void)
     vk_turb_tex_count       = 0;
     vk_turb_tex_upload_first= 0;
     vk_turb_tex_upload_last = 0;
-
-    /* Phase 5b-07 step 2: brush atlas teardown.  Allocator first
-     * (frees its strip free-lists + entry pool); then map / buffer
-     * / memory for staging; then view / image / memory for the
-     * atlas storage image.  Mirrors the create-order in reverse
-     * with the same null-guard pattern as the turb teardown
-     * above. */
-    if (vk_brush_atlas) {
-        surf_atlas_destroy(vk_brush_atlas);
-        vk_brush_atlas = NULL;
-    }
-    if (vk_brush_atlas_staging_memory != VK_NULL_HANDLE
-        && vk_brush_atlas_staging_ptr) {
-        if (vk_fn.UnmapMemory)
-            vk_fn.UnmapMemory(vk_device, vk_brush_atlas_staging_memory);
-        vk_brush_atlas_staging_ptr = NULL;
-    }
-    if (vk_brush_atlas_staging != VK_NULL_HANDLE) {
-        if (vk_fn.DestroyBuffer)
-            vk_fn.DestroyBuffer(vk_device, vk_brush_atlas_staging, NULL);
-        vk_brush_atlas_staging = VK_NULL_HANDLE;
-    }
-    if (vk_brush_atlas_staging_memory != VK_NULL_HANDLE) {
-        if (vk_fn.FreeMemory)
-            vk_fn.FreeMemory(vk_device, vk_brush_atlas_staging_memory, NULL);
-        vk_brush_atlas_staging_memory = VK_NULL_HANDLE;
-    }
-    if (vk_brush_atlas_view != VK_NULL_HANDLE) {
-        if (vk_fn.DestroyImageView)
-            vk_fn.DestroyImageView(vk_device, vk_brush_atlas_view, NULL);
-        vk_brush_atlas_view = VK_NULL_HANDLE;
-    }
-    if (vk_brush_atlas_image != VK_NULL_HANDLE) {
-        if (vk_fn.DestroyImage)
-            vk_fn.DestroyImage(vk_device, vk_brush_atlas_image, NULL);
-        vk_brush_atlas_image = VK_NULL_HANDLE;
-    }
-    if (vk_brush_atlas_memory != VK_NULL_HANDLE) {
-        if (vk_fn.FreeMemory)
-            vk_fn.FreeMemory(vk_device, vk_brush_atlas_memory, NULL);
-        vk_brush_atlas_memory = VK_NULL_HANDLE;
-    }
 
     if (vk_sky_pipeline != VK_NULL_HANDLE) {
         if (vk_fn.DestroyPipeline)
@@ -8489,6 +8357,46 @@ backend_vk_queue_2d_piece_entry(int x, int y, const qpic_t *pic, int s, int t,
 #endif
 }
 
+/* Its tiles lie as they would over the whole screen */
+static void
+backend_vk_queue_tiles(int x, int y, int x1, int y1, const qpic_t *tile)
+{
+    int u, v, across, down;
+
+    for (v = y; v < y1; v += down) {
+        down = qmin(tile->height - v % tile->height, y1 - v);
+        for (u = x; u < x1; u += across) {
+            across = qmin(tile->width - u % tile->width, x1 - u);
+            backend_vk_queue_2d_piece_entry(u, v, tile, u % tile->width,
+                                            v % tile->height, across, down, 1);
+        }
+    }
+}
+
+/* The view is drawn after it (SCR_EraseCenterString) and the 2D is drawn
+ * over the view: what the view covers is left out. */
+static void
+backend_vk_queue_2d_tile_clear_entry(int x, int y, int w, int h, const qpic_t *tile)
+{
+    const int x1 = x + w, y1 = y + h;
+    int left, right, up, down;
+
+    if (!tile || tile->width <= 0 || tile->height <= 0)
+        return;
+    left  = qclamp(scr_vrect.x, x, x1);
+    right = qclamp(scr_vrect.x + scr_vrect.width, x, x1);
+    up    = qclamp(scr_vrect.y, y, y1);
+    down  = qclamp(scr_vrect.y + scr_vrect.height, y, y1);
+    if (con_forcedup || left >= right || up >= down) {
+        backend_vk_queue_tiles(x, y, x1, y1, tile);
+        return;
+    }
+    backend_vk_queue_tiles(x, y, x1, up, tile);
+    backend_vk_queue_tiles(x, up, left, down, tile);
+    backend_vk_queue_tiles(right, up, x1, down, tile);
+    backend_vk_queue_tiles(x, down, x1, y1, tile);
+}
+
 /*
  * Vtable entry point for queue_2d_pic_scaled.  Same
  * #ifdef pattern.
@@ -9171,6 +9079,13 @@ backend_vk_begin_frame(void)
             vid.buffer = vid.conbuffer = (pixel_t *)vk_staging_ptr[vk_active_slot];
         if (vk_particles_zstaging_ptr[vk_active_slot])
             D_SetZBuffer((short *)vk_particles_zstaging_ptr[vk_active_slot]);
+        /* (Half-Life and Hexen II have the CPU draw over every view) */
+        if (g_rhi_compute_rendering && !HL_Active() && !hexen2_game
+              && vk_walls_cache_size == (unsigned)sc_size)
+            GpuWalls_Begin((gpu_piece_t *)vk_walls_ptr[0][vk_active_slot],
+                           (gpu_surf_t *)vk_walls_ptr[1][vk_active_slot],
+                           (byte *)vk_walls_ptr[2][vk_active_slot],
+                           VK_WALLS_TEXELS);
     }
 
     /* Phase 3c: nothing to do.  The clear command buffer is
@@ -9210,17 +9125,6 @@ backend_vk_begin_frame(void)
                 backend_vk_free_overlay_slot(slot);
         }
     }
-
-    /* Phase 5b-07 step 2: advance the brush atlas's LRU clock.
-     * Entries last touched on previous frames become eviction-
-     * eligible for this frame's allocations.  Safe before
-     * resources are ready -- the guard checks the allocator
-     * was constructed (gated on vk_brush_atlas != NULL rather
-     * than vk_resources_ready, since the atlas is created in
-     * the same create_resources path and stays alive until
-     * destroy_resources). */
-    if (vk_brush_atlas)
-        surf_atlas_begin_frame(vk_brush_atlas);
 #endif
 }
 
@@ -9529,6 +9433,7 @@ backend_vk_record_frame(void)
     qboolean                  alias_active;
     qboolean                  turb_active;
     qboolean                  zbuf_active;
+    qboolean                  walls;     /* the GPU draws them */
     VkResult                  r;
 
     /* Phase 5b-02 + 5b-05 + 5b-06 + 5b-07b: latch all per-
@@ -9553,7 +9458,8 @@ backend_vk_record_frame(void)
     turb_active      = vk_turb_surface_count > 0;
     /* Sky spans are drawn only here (d_edge.c skips their SW
      * draw once queued), so they open the compute path too */
-    zbuf_active      = particles_active || sprites_active
+    walls            = gpu_walls.on && gpu_walls.num_surfs > 0;
+    zbuf_active      = particles_active || sprites_active || walls
                     || alias_active     || turb_active
                     || vk_sky_collected_count > 0;
 
@@ -9567,6 +9473,8 @@ backend_vk_record_frame(void)
             log_cb(RETRO_LOG_ERROR, "rhi-vk: BeginCommandBuffer failed (%d)\n", (int)r);
         return false;
     }
+
+    backend_vk_record_wall_copies();
 
     /* Phase 5b-07a step 1: sky texture upload.  Conditional
      * on vk_sky_upload_pending: notify_sky_texture set it on
@@ -9725,7 +9633,8 @@ backend_vk_record_frame(void)
     regions[0].imageExtent.height              = height;
     regions[0].imageExtent.depth               = 1;
 
-    vk_fn.CmdCopyBufferToImage(vk_cmd_buffer,
+    if (!walls)
+        vk_fn.CmdCopyBufferToImage(vk_cmd_buffer,
                                vk_staging_buffer[vk_active_slot],
                                vk_texture,
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -9752,10 +9661,6 @@ backend_vk_record_frame(void)
     /* Phase 5b-02: when particles are active, also copy
      * d_pzbuffer (staged earlier in end_frame) into the
      * GPU vk_zbuffer.  Same TRANSFER_DST_OPTIMAL layout
-     * the barrier above prepared. */
-    /* Phase 5b-02: when particles are active, also copy
-     * d_pzbuffer (staged earlier in end_frame) into the
-     * GPU vk_zbuffer.  Same TRANSFER_DST_OPTIMAL layout
      * the barrier above prepared.  Phase 5b-05 widens
      * the gate to zbuf_active so sprites trigger the
      * upload too (the d_pzbuffer staging is shared
@@ -9765,33 +9670,30 @@ backend_vk_record_frame(void)
      * passes that test against it. The discard waits for an
      * earlier frame's passes still reading vk_zbuffer. */
     if (zbuf_active) {
-        uint32_t zpc[2];
         barriers[2].srcAccessMask = 0;
-        barriers[2].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barriers[2].dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT
+                                  | VK_ACCESS_TRANSFER_WRITE_BIT;
         barriers[2].oldLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
         barriers[2].newLayout     = VK_IMAGE_LAYOUT_GENERAL;
         vk_fn.CmdPipelineBarrier(vk_cmd_buffer,
                                  VK_EARLIER_READS_STAGES,
-                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                               | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                  0,
                                  0, NULL,
                                  0, NULL,
                                  1, &barriers[2]);
-        zpc[0] = width;
-        zpc[1] = height;
-        vk_fn.CmdBindPipeline(vk_cmd_buffer, VK_PIPELINE_BIND_POINT_COMPUTE,
-                              vk_zwiden_pipeline);
-        vk_fn.CmdBindDescriptorSets(vk_cmd_buffer,
-                                    VK_PIPELINE_BIND_POINT_COMPUTE,
-                                    vk_zwiden_layout, 0, 1,
-                                    &vk_zwiden_set[vk_active_slot], 0, NULL);
-        vk_fn.CmdPushConstants(vk_cmd_buffer, vk_zwiden_layout,
-                               VK_SHADER_STAGE_COMPUTE_BIT, 0,
-                               sizeof(zpc), zpc);
         /* Two pixels (a word) to an invocation, 64 to a group */
-        vk_fn.CmdDispatch(vk_cmd_buffer,
-                          (((uint32_t)width * height + 1u) / 2u + 63u) / 64u,
-                          1, 1);
+        if (walls) {
+            /* Where sky and liquid are, no wall says how far it is */
+            VkClearColorValue zero;
+            memset(&zero, 0, sizeof(zero));
+            vk_fn.CmdClearColorImage(vk_cmd_buffer, vk_zbuffer,
+                    VK_IMAGE_LAYOUT_GENERAL, &zero,
+                    1, &barriers[2].subresourceRange);
+        } else
+            backend_vk_pass_run(&vk_zwiden, width, height,
+                    (((uint32_t)width * height + 1u) / 2u + 63u) / 64u);
     }
 
     if (zbuf_active) {
@@ -9831,7 +9733,8 @@ backend_vk_record_frame(void)
 
         /* vk_zbuffer: written by zwiden, read and written by
          * the passes below */
-        barriers[2].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+        barriers[2].srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT
+                                  | VK_ACCESS_TRANSFER_WRITE_BIT;
         barriers[2].dstAccessMask = VK_ACCESS_SHADER_READ_BIT
                                   | VK_ACCESS_SHADER_WRITE_BIT;
         barriers[2].oldLayout     = VK_IMAGE_LAYOUT_GENERAL;
@@ -9849,6 +9752,13 @@ backend_vk_record_frame(void)
                                  0, NULL,
                                  0, NULL,
                                  3, barriers);
+
+        /* An invocation for each piece of a span */
+        if (walls) {
+            backend_vk_pass_run(&vk_walls, gpu_walls.num_pieces, 0,
+                    (gpu_walls.num_pieces + 63u) / 64u);
+            backend_vk_compute_barrier();
+        }
 
         /* Phase 5b-07a step 3: sky compute dispatch.
          *
@@ -10629,11 +10539,12 @@ backend_vk_submit_frame(void)
      * staging needs fresh content too.  Pass-2 turb needs
      * the actual SW pass-1 wall Z values uploaded so its
      * imageLoad-based z-test sees the wall depths. */
-    if (vk_pending_particle_count > 0
-     || vk_sprite_count > 0
-     || vk_alias_count > 0
-     || vk_turb_surface_count > 0
-     || vk_sky_collected_count > 0) {
+    if (   (!gpu_walls.on || !gpu_walls.num_surfs)
+        && (vk_pending_particle_count > 0
+         || vk_sprite_count > 0
+         || vk_alias_count > 0
+         || vk_turb_surface_count > 0
+         || vk_sky_collected_count > 0)) {
         backend_vk_upload_zbuffer();
     }
 
@@ -10654,6 +10565,7 @@ backend_vk_submit_frame(void)
      * ran inside the prior Host_Frame call. */
 
     if (!backend_vk_record_frame()) {
+        GpuWalls_Forget();
         /* The slots they filled are in use; their images must
          * be uploaded all the same */
         if (ncb) {
@@ -10697,6 +10609,7 @@ backend_vk_submit_frame(void)
     if (r != VK_SUCCESS) {
         if (log_cb)
             log_cb(RETRO_LOG_ERROR, "rhi-vk: QueueSubmit failed (%d)\n", (int)r);
+        GpuWalls_Forget();
         /* The fence was reset for this submit: an empty one
          * signals it, so the slot's next wait returns */
         vk_submit_locked(vk_queue, 0, NULL,
@@ -10744,6 +10657,7 @@ backend_vk_end_frame(void)
 {
     backend_vk_submit_frame();
 #ifdef RHI_HAVE_VULKAN
+    GpuWalls_End();
     backend_vk_own_buffers();
 #endif
 }
@@ -11132,7 +11046,7 @@ const render_backend_t g_rhi_backend_vk = {
     backend_vk_notify_sky_texture,
     backend_vk_dispatch_3d_sky_span,
     backend_vk_dispatch_3d_turb_surface,
-    NULL,               /* queue_2d_tile_clear */
+    backend_vk_queue_2d_tile_clear_entry,
     NULL,               /* queue_2d_part */
     backend_vk_queue_2d_piece_entry
 };

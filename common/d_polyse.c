@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "r_local.h"
 #include "d_local.h"
+#include "gpu_walls.h"
 #include "rhi.h"
 
 /* TODO: put in span spilling to shrink list size */
@@ -391,6 +392,7 @@ D_PolysetDraw(void)
        * vertex index past our remap-table size). */
    }
 
+   GpuWalls_Wanted();
    if (r_affinetridesc.drawtype)
       D_DrawSubdiv();
    else
@@ -411,6 +413,7 @@ D_PolysetDrawFinalVerts(finalvert_t *fv, int nverts)
    int i, z;
    int16_t *zbuf;
 
+   GpuWalls_Wanted();
    for (i = 0; i < nverts; i++, fv++)
    {
       /* valid triangle coordinates for filling can include the bottom and
@@ -1856,6 +1859,7 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
         return;
     if (!d_viewbuffer)
         return;
+    GpuWalls_Wanted();
 
     /* Sort verts top-to-bottom by Y, dragging per-vertex z values
      * along with the position pointers. */

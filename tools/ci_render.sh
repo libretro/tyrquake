@@ -91,6 +91,10 @@ run "vulkan rasteriser, synchronization validation" "${SYNCVAL} HL_UPSCALE_TOGGL
     ${VK} ${UP} --expect "vulkan rasteriser"
 run "vulkan compute"                    "" --vulkan --validate \
     --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+# The world is filled by the GPU, and not by the CPU for it to be sent.
+run "vulkan compute, 1920x1080"         "HL_MOST_PICTURES=30" --vulkan --validate \
+    --opt tyrquake_resolution=1920x1080 --opt tyrquake_compute_rendering=enabled \
+    --expect "vulkan compute"
 # A GPU that has fallen behind: the frame is skipped, never waited for.
 # (Every Vulkan case also fails on any wait for the GPU inside retro_run.)
 run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
@@ -346,7 +350,7 @@ box "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode
 # way are a few pixels.
 same() {
     CFG="$2"
-    SEEN="--opt tyrquake_resolution=320x240 --frames $3 --near 4 --dump $4"
+    SEEN="--opt tyrquake_resolution=${5:-320x240} --frames $3 --near 4 --dump $4"
     run "$1, software"       "" ${SEEN} --out "${OUT}/same_sw" --expect software
     run "$1, vulkan compute" "" --vulkan --validate \
         --opt tyrquake_compute_rendering=enabled ${SEEN} \
@@ -365,6 +369,9 @@ same() {
 same "demo1"       'playdemo demo1\n' 910 100,249,330,438,500,618,700,906
 same "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
 same "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
+same "large"       'playdemo demo3\n' 440 249,330,438 1920x1080
+same "dithered"    'dither_filter 1\nplaydemo demo3\n' 440 249,330,438 1280x960
+same "small view"  'viewsize 60\nplaydemo demo2\n' 710 330,528,708
 same "sky"         'map start\n' 160 60,100,159
 same "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285
 same "Phong"       'r_phongshading 1\nplaydemo demo1\n' 450 200,438

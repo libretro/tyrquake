@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "d_iface.h"
 #include "r_local.h"
 #include "savestate.h"
+#include "gpu_walls.h"
 #include "rhi.h"        /* g_rhi / g_rhi_compute_rendering -- when
                          * the active backend exposes a GPU
                          * particle dispatch and compute rendering
@@ -780,6 +781,8 @@ void R_DrawParticles(void)
       return;
    }
 
+   if (active_particles)
+      GpuWalls_Wanted();
    for (p = active_particles; p; p = p->next)
       if (p->color >= 256 && r_tinttab)
          D_DrawParticleOver(p);

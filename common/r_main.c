@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "sys.h"
 #include "view.h"
+#include "gpu_walls.h"
 #include "rhi.h"      /* g_rhi / g_rhi_compute_rendering /
                        * dispatch_3d_warp_screen -- when GPU warp is
                        * active R_RenderView calls it instead of
@@ -1564,6 +1565,7 @@ R_RenderView(void)
 	return;
     }
 
+    D_NewView();
     R_SetupFrame();
     R_PushDlights (cl.worldmodel->nodes);  /* qbism - moved here from view.c */
     R_MarkSurfaces();		/* done here so we know if we're in water */
@@ -1579,8 +1581,10 @@ R_RenderView(void)
 
     R_LiquidPass();
 
-    if (r_dowarp)
+    if (r_dowarp) {
+	GpuWalls_Wanted();
 	D_WarpScreen();
+    }
     else if (g_rhi && g_rhi->dispatch_3d_warp_screen
                    && RHI_GPU_3D()
                    && r_waterwarp.value

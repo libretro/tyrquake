@@ -12,8 +12,8 @@
  * invocations of one per pixel, which software Vulkan
  * (lavapipe) runs measurably faster.
  *
- *   set 0, binding 0: readonly buffer    u_z16 (width*height shorts)
- *   set 0, binding 1: writeonly uimage2D u_z32 (r32ui, width x height)
+ *   set 0, binding 1: readonly buffer    u_z16 (width*height shorts)
+ *   set 0, binding 0: writeonly uimage2D u_z32 (r32ui, width x height)
  *   push constants:   width, height
  *
  * Dispatch: ceil(width * height / 2 / 64) x 1 x 1.
@@ -26,11 +26,11 @@
 
 layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) readonly buffer Z16 {
+layout(set = 0, binding = 1, std430) readonly buffer Z16 {
     uint words[];
 } u_z16;
 
-layout(set = 0, binding = 1, r32ui) uniform writeonly uimage2D u_z32;
+layout(set = 0, binding = 0, r32ui) uniform writeonly uimage2D u_z32;
 
 layout(push_constant) uniform PC {
     uint width;

@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "d_iface.h"
 #include "draw.h"
+#include "gpu_walls.h"
 #include "h2_server.h"
 #include "hl_font.h"
 #include "quakedef.h"
@@ -440,6 +441,7 @@ void Draw_Character(int x, int y, int num)
 	drawline = 8;
 
     {
+	GpuWalls_Wanted();
 	dest = vid.conbuffer + y * vid.conrowbytes + x;
 
 	while (drawline--)
@@ -496,6 +498,12 @@ static void Draw_Pixel(int x, int y, byte color)
           || (unsigned)x >= vid.width
           || (unsigned)y >= vid.height)
          return;
+      if (g_rhi && g_rhi->queue_2d_fill)
+      {
+         g_rhi->queue_2d_fill(x, y, 1, 1, color);
+         return;
+      }
+      GpuWalls_Wanted();
       dest = vid.conbuffer + y * vid.conrowbytes + x;
       *dest = view_map[color];
 }
@@ -585,6 +593,7 @@ void Draw_Pic(int x, int y, const qpic_t *pic)
 
    source = pic->data;
 
+   GpuWalls_Wanted();
    dest = vid.buffer + y * vid.rowbytes + x;
 
    for (v = 0; v < pic->height; v++)
@@ -633,6 +642,7 @@ void Draw_TransPic(int x, int y, const qpic_t *pic)
    source = pic->data;
 
    {
+      GpuWalls_Wanted();
       dest = vid.buffer + y * vid.rowbytes + x;
 
       if (pic->width & 7) {	/* general */
@@ -696,6 +706,7 @@ void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
    source = pic->data;
 
    {
+      GpuWalls_Wanted();
       dest = vid.buffer + y * vid.rowbytes + x;
 
       if (pic->width & 7) {	/* general */
@@ -813,6 +824,7 @@ Draw_PicScaled(int x, int y, const qpic_t *pic, int scale)
     }
 
     source = pic->data;
+    GpuWalls_Wanted();
     dest = vid.buffer + y * vid.rowbytes + x;
 
     /* Each source row scaled across once, then copied down: the
@@ -863,6 +875,7 @@ Draw_TransPicScaled(int x, int y, const qpic_t *pic, int scale)
     }
 
     source = pic->data;
+    GpuWalls_Wanted();
     dest = vid.buffer + y * vid.rowbytes + x;
 
     for (v = 0; v < pic->height; v++) {
@@ -919,6 +932,7 @@ Draw_TransPicTranslateScaled(int x, int y, const qpic_t *pic,
     }
 
     source = pic->data;
+    GpuWalls_Wanted();
     dest = vid.buffer + y * vid.rowbytes + x;
 
     for (v = 0; v < pic->height; v++) {
@@ -975,6 +989,7 @@ Draw_CharacterScaled(int x, int y, int num, int scale)
     source = draw_chars + (row << 10) + (col << 3);
 
     drawline = 8;
+    GpuWalls_Wanted();
     dest = vid.conbuffer + y * vid.conrowbytes + x;
 
     while (drawline--) {
@@ -1029,6 +1044,7 @@ Draw_PartNow(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	g_rhi->queue_2d_piece(x, y, pic, part->s, part->t, part->w, part->h, scale);
 	return;
     }
+    GpuWalls_Wanted();
     if (tint)
 	for (i = 0; i < 256; i++)
 	    for (j = 0; j < 3; j++)
@@ -1164,6 +1180,7 @@ Draw_ConsoleBackground(int lines)
     {
 	int lastv = -1;
 
+	GpuWalls_Wanted();
 	dest = vid.conbuffer;
 
 	for (y = 0; y < lines; y++, dest += vid.conrowbytes) {
@@ -1209,6 +1226,7 @@ static void R_DrawRect8(vrect_t *prect, int rowbytes, const byte *psrc, int tran
     int srcdelta = rowbytes - prect->width;
     int destdelta = vid.rowbytes - prect->width;
 
+    GpuWalls_Wanted();
     if (transparent)
     {
 	for (i = 0; i < prect->height; i++)
@@ -1344,6 +1362,7 @@ void Draw_Fill(int x, int y, int w, int h, int c)
 
     {
 	const byte colour = view_map[c & 255];
+	GpuWalls_Wanted();
 	dest = vid.buffer + y * vid.rowbytes + x;
 	for (v = 0; v < h; v++, dest += vid.rowbytes)
 	    for (u = 0; u < w; u++)
@@ -1373,6 +1392,7 @@ void Draw_FadeScreen(void)
       return;
    }
 
+   GpuWalls_Wanted();
    for (y = 0; y < vid.height; y++)
    {
       byte *pbuf = (byte *)(vid.buffer + vid.rowbytes * y);

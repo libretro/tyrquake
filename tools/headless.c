@@ -44,7 +44,8 @@
  * frames in every N, as a GPU that has fallen behind would: the core is
  * to skip those frames and carry on.  The run fails as well when a
  * descriptor set is written to that a frame in flight reads, or memory
- * that it copies from.
+ * that it copies from.  HL_MOST_PICTURES=N fails it when more than N
+ * frames were sent a picture as large as they are, which the CPU then drew.
  *
  * HL_AUDIO_LUMPY=1 has the frontend take no audio two frames in every
  * fifty: with --expect-audio the run fails unless the core still gets
@@ -423,6 +424,7 @@ typedef struct { VkBuffer buf; const uint8_t *from; size_t size; uint64_t hash; 
 static struct hl_cmd { VkCommandBuffer cb; VkFence fence; unsigned n; hl_copy_t c[HL_COPIES]; }
    *hl_cmds[HL_CMDS];
 static unsigned copies_changed, copies_seen;
+static unsigned whole_pictures;       /* that the CPU drew and the GPU was sent */
 
 static struct hl_cmd *hl_cmd_of(VkCommandBuffer cb)
 {
@@ -524,6 +526,9 @@ static VKAPI_ATTR void VKAPI_CALL hl_CmdCopyBufferToImage(VkCommandBuffer cb, Vk
 {
    uint32_t i;
    /* (a byte a pixel at the least: what the format is, is not known here) */
+   for (i = 0; i < n; i++)
+      if (last_pixels && r[i].imageExtent.width * r[i].imageExtent.height == last_pixels)
+         whole_pictures++;
    for (i = 0; i < n; i++)
       hl_copied(cb, b, r[i].bufferOffset, (size_t)r[i].imageExtent.height
             * (r[i].bufferRowLength ? r[i].bufferRowLength : r[i].imageExtent.width));
@@ -2017,6 +2022,11 @@ int main(int argc, char **argv)
          fprintf(stderr, "a descriptor set was written to %u times while a frame could read it\n",
                sets_in_use);
          return 11;
+      }
+      if (getenv("HL_MOST_PICTURES") && whole_pictures > (unsigned)atoi(getenv("HL_MOST_PICTURES")))
+      {
+         fprintf(stderr, "%u pictures were drawn by the CPU\n", whole_pictures);
+         return 13;
       }
       if (copies_changed)
       {

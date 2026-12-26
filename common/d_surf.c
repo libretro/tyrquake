@@ -28,9 +28,20 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 #include "sys.h"
 
+#include "gpu_walls.h"
 #include "host.h"
 
 float surfscale;
+
+/* The view that is drawn: what was built for it is as it should be */
+static unsigned d_view;
+
+void D_NewView(void)
+{
+   if (!++d_view)
+      d_view = 1;
+   GpuWalls_NewView();
+}
 
 int sc_size;
 surfcache_t *sc_rover, *sc_base;
@@ -96,6 +107,8 @@ D_InitCaches(void *buffer, int size)
     sc_base->next = NULL;
     sc_base->owner = NULL;
     sc_base->size = sc_size;
+    sc_base->gpu_frame = 0;
+    GpuWalls_Forget();
 
     D_ClearCacheGuard();
 }
@@ -113,6 +126,8 @@ D_FlushCaches(void)
 
    if (!sc_base)
       return;
+
+   GpuWalls_Wanted();	/* (while the blocks are there) */
 
    for (c = sc_base; c; c = c->next)
    {
@@ -152,6 +167,7 @@ D_SCAlloc(int width, int size)
       sc_rover = sc_base;
    /* colect and free surfcache_t blocks until the rover block is large enough */
    new_surf = sc_rover;
+   GpuWalls_BlockGoes(sc_rover);
    if (sc_rover->owner)
       *sc_rover->owner = NULL;
 
@@ -160,6 +176,7 @@ D_SCAlloc(int width, int size)
       sc_rover = sc_rover->next;
       if (!sc_rover)
          Host_Error("%s: hit the end of memory", __func__);
+      GpuWalls_BlockGoes(sc_rover);
       if (sc_rover->owner)
          *sc_rover->owner = NULL;
 
@@ -174,6 +191,7 @@ D_SCAlloc(int width, int size)
       sc_rover->next = new_surf->next;
       sc_rover->width = 0;
       sc_rover->owner = NULL;
+      sc_rover->gpu_frame = 0;
       new_surf->next = sc_rover;
       new_surf->size = size;
    } else
@@ -184,6 +202,7 @@ D_SCAlloc(int width, int size)
       new_surf->height = (size - sizeof(*new_surf) + sizeof(new_surf->data)) / width;
 
    new_surf->owner = NULL;		/* should be set properly after return */
+   new_surf->gpu_frame = 0;
 
    return new_surf;
 }
@@ -215,7 +234,8 @@ D_CacheSurface(const entity_t *e, msurface_t *surface, int miplevel)
    /* see if the cache holds apropriate data */
    cache = surface->cachespots[miplevel];
 
-   if (cache && !cache->dlight && surface->dlightframe != r_framecount
+   if (cache && ((!cache->dlight && surface->dlightframe != r_framecount)
+            || cache->built == d_view)
          && cache->texture == r_drawsurf.texture
          && cache->lightadj[0] == r_drawsurf.lightadj[0]
          && cache->lightadj[1] == r_drawsurf.lightadj[1]
@@ -245,6 +265,10 @@ D_CacheSurface(const entity_t *e, msurface_t *surface, int miplevel)
       cache->dlight = 1;
    else
       cache->dlight = 0;
+
+   GpuWalls_BlockGoes(cache);
+   cache->gpu_copy = 0;
+   cache->built = d_view;
 
    r_drawsurf.surfdat = (pixel_t *)cache->data;
 

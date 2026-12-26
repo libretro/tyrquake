@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 #include "hl_client.h"
 #include "rhi.h"
+#include "gpu_walls.h"
 
 #include "client.h"
 
@@ -219,6 +220,7 @@ void D_DrawSurfaces(void)
          }
          else
          {
+            GpuWalls_Wanted();
             D_DrawSkyScans8(s->spans);
             D_DrawZSpans(s->spans);
          }
@@ -240,8 +242,11 @@ void D_DrawSurfaces(void)
          d_zistepv = 0;
          d_ziorigin = -0.9;
 
-         D_DrawSolidSurface(s, (int)r_clearcolor.value & 0xFF);
-         D_DrawZSpans(s->spans);
+         if (!GpuWalls_Plain(s->spans, (int)r_clearcolor.value & 0xFF))
+         {
+            D_DrawSolidSurface(s, (int)r_clearcolor.value & 0xFF);
+            D_DrawZSpans(s->spans);
+         }
       }
       else if (s->flags & SURF_DRAWTURB)
       {
@@ -483,6 +488,7 @@ void D_DrawSurfaces(void)
          }
          else
          {
+            GpuWalls_Wanted();
             Turbulent8(s->spans);
             /* Z-write semantics:
              *   - Single-pass mode (pass 0): write z so alias models
@@ -546,10 +552,18 @@ void D_DrawSurfaces(void)
 
          D_CalcGradients(pface);
          if (r_renderpass == 4)
+         {
+            GpuWalls_Wanted();
             D_DrawGlassSpans(s->spans, e->look);
+         }
          else if (s->flags & SURF_DRAWFENCE)
+         {
+            GpuWalls_Wanted();
             D_DrawFenceSpans(s->spans);
-         else
+         }
+         else if (!GpuWalls_Surface(s->spans, pcurrentcache,
+                  D_DrawSpans == D_DrawSpans16QbDither
+                  && pcurrentcache->mipscale >= 1.0f))
          {
             D_DrawSpans(s->spans);
             D_DrawZSpans(s->spans);

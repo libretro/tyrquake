@@ -148,6 +148,7 @@ void D_DrawParticleOver(const particle_t *p);	/* one that shines through */
 void D_DrawSprite(void);
 void D_DrawSurfaces(void);
 void D_EndParticles(void);
+void D_NewView(void);
 void D_Init(void);
 void D_ViewChanged(void);
 /* The Z buffer the span drawers use, and the row table into it */

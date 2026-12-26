@@ -172,6 +172,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   software renderer's own arithmetic, whole steps between the same
   points; what they cannot do is drawn by the software renderer, whose
   Z they respect.
+- **The compute renderer fills the world on the GPU** (`gpu_walls.c`,
+  `walls.comp`): the CPU finds out which surface is seen where and hands
+  over the spans. Whatever still draws into `vid.buffer`, or reads the view
+  or its Z, calls `GpuWalls_Wanted()` first: the CPU then draws the walls of
+  that frame after all. Each such place is work left to move over.
 - **No picture depends on which thread comes first.** A compute pass that
   tests the Z and then stores a colour does two things: either one
   invocation has the pixel to itself until the next barrier (models,

@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "render.h"
 #include "hl_api.h"
 #include "hl_client.h"
+#include "gpu_walls.h"
 #include "rhi.h"
 
 static int sprite_height;
@@ -571,6 +572,7 @@ D_DrawSprite(void)
          255);
       return;
    }
+   GpuWalls_Wanted();
    /* find the top and bottom vertices, and make sure there's at least one scan to */
    /* draw */
    ymin = FLT_MAX;

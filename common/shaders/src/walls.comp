@@ -1,0 +1,135 @@
+/*
+ * The world's surfaces: D_DrawSpans16Qb, D_DrawSpans16QbDither and
+ * D_DrawZSpans of d_scan.c, step for step.  An invocation has one piece of a
+ * span, 64 pixels at most (gpu_walls.h).  Every pixel is in one span, so
+ * nothing is tested and no two invocations meet.
+ *
+ * What the CPU adds up along a span is added up here too, from its first
+ * pixel, so that it is rounded where it is there.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 The libretro team
+ */
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct Piece {
+    uint at;            /* u, v << 16 */
+    uint len;           /* the span's pixels, the piece's number << 16 */
+    uint surf;
+};
+
+struct Surf {
+    vec4  s;            /* s/z: origin, step along u, along v; 1/z: origin */
+    vec4  t;            /* t/z likewise; 1/z: step along u */
+    float zi_stepv;
+    int   zi_step;
+    int   sadjust, tadjust;
+    int   bbextents, bbextentt;
+    uint  texels, width;
+    uint  flags, pad0, pad1, pad2;
+};
+
+layout(set = 0, binding = 0, r8ui)   uniform writeonly uimage2D u_output;
+layout(set = 0, binding = 1, r32ui)  uniform writeonly uimage2D u_zbuffer;
+layout(set = 0, binding = 2, std430) readonly buffer Pieces { Piece pieces[]; };
+layout(set = 0, binding = 3, std430) readonly buffer Surfs  { Surf surfs[]; };
+layout(set = 0, binding = 4, std430) readonly buffer Texels { uint texels[]; };
+
+layout(push_constant) uniform PC { uint num_pieces; uint pad; } pc;
+
+const uint DITHER = 1u, PLAIN = 2u;
+
+/* dither_kernel[][][] of d_scan.c */
+const ivec2 kernel[4] = ivec2[4](ivec2(16384, 0), ivec2(49152, 32768),
+                                 ivec2(32768, 49152), ivec2(0, 16384));
+
+uint texel(uint at)
+{
+    return (texels[at >> 2] >> ((at & 3u) * 8u)) & 255u;
+}
+
+void main()
+{
+    if (gl_GlobalInvocationID.x >= pc.num_pieces)
+        return;
+
+    Piece p      = pieces[gl_GlobalInvocationID.x];
+    Surf  f      = surfs[p.surf];
+    int   u      = int(p.at & 0xffffu), v = int(p.at >> 16);
+    int   count  = int(p.len & 0xffffu);
+    int   x      = int(p.len >> 16) * 64;
+    int   end    = min(count, x + 64);
+    bool  dither = (f.flags & DITHER) != 0u;
+    float du     = float(u), dv = float(v);
+    int   i, k;
+
+    precise float zi = f.s.w + dv * f.zi_stepv + du * f.t.w;
+    int izi = int(zi * 2147483648.0) + x * f.zi_step;
+
+    if ((f.flags & PLAIN) != 0u) {
+        for (i = x; i < end; i++, izi += f.zi_step) {
+            imageStore(u_output, ivec2(u + i, v), uvec4(f.texels));
+            imageStore(u_zbuffer, ivec2(u + i, v), uvec4(max(izi >> 16, 0)));
+        }
+        return;
+    }
+
+    precise float sdivz = f.s.x + dv * f.s.z + du * f.s.y;
+    precise float tdivz = f.t.x + dv * f.t.z + du * f.t.y;
+    precise float sstep16 = f.s.y * 16.0, tstep16 = f.t.y * 16.0, zstep16 = f.t.w * 16.0;
+    ivec2 adjust = ivec2(f.sadjust, f.tadjust);
+    ivec2 most   = ivec2(f.bbextents, f.bbextentt);
+
+    for (k = 0; k < x; k += 16) {
+        sdivz += sstep16;
+        tdivz += tstep16;
+        zi    += zstep16;
+    }
+    precise float z = 65536.0 / zi;
+    ivec2 st = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                     ivec2(x == 0 ? 0 : 16), most);
+
+    while (x < end) {
+        ivec2 next, st_step = ivec2(0);
+        int   run = min(count - x, 16);
+
+        /* The one goes by what a run of 16 ends at, the other by its own
+         * last pixel where nothing comes after it */
+        if (dither ? count - x > 16 : count - x >= 16) {
+            sdivz += sstep16;
+            tdivz += tstep16;
+            zi    += zstep16;
+            z      = 65536.0 / zi;
+            next   = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                           ivec2(16), most);
+            st_step = (next - st) >> 4;
+        } else {
+            float last = float(run - 1);
+            sdivz += f.s.y * last;
+            tdivz += f.t.y * last;
+            zi    += f.t.w * last;
+            z      = 65536.0 / zi;
+            next   = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                           ivec2(16), most);
+            if (run > 1)
+                st_step = (next - st) / (run - 1);
+        }
+
+        int row = (u + run) & 1;
+        for (i = 0; i < run; i++, st += st_step, izi += f.zi_step) {
+            ivec2 at = st >> 16;
+            if (dither) {
+                int odd = (run - i) & 1;
+                at  = (st + kernel[(row ^ odd) * 2 + (v & 1)]) >> 16;
+                at -= ivec2(notEqual(at, ivec2(0)));
+            }
+            imageStore(u_output, ivec2(u + x + i, v),
+                       uvec4(texel(f.texels + uint(at.x + at.y * int(f.width)))));
+            imageStore(u_zbuffer, ivec2(u + x + i, v), uvec4(max(izi >> 16, 0)));
+        }
+        st = next;
+        x += run;
+    }
+}

@@ -163,7 +163,7 @@ SOURCES_C :=  \
 	$(CORE_DIR)/common/sbar.c \
 	$(CORE_DIR)/common/screen.c \
 	$(CORE_DIR)/common/shell.c \
-	$(CORE_DIR)/common/surf_atlas.c \
+	$(CORE_DIR)/common/gpu_walls.c \
 	$(CORE_DIR)/common/bgmusic.c \
 	$(CORE_DIR)/common/snd_codec.c \
 	$(CORE_DIR)/common/snd_mikmod.c \
