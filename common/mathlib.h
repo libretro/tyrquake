@@ -55,11 +55,18 @@ typedef int fixed16_t;
 
 extern vec3_t vec3_origin;
 
-/* IS_NAN — true if x is NaN or Infinity. The original implementation
- * type-punned a float through an int pointer and ANDed against
- * nanmask (the IEEE-754 single-precision exponent bits 0x7f800000),
- * which evaluates true for both NaN and Infinity. */
-#define IS_NAN(x) (!((x) >= -FLT_MAX && (x) <= FLT_MAX))
+/*
+ * IS_NAN: true if x is NaN or Infinity, by its bits: the exponent all ones,
+ * 0x7f800000.  It is not done by comparisons, !(x >= -FLT_MAX && x <= FLT_MAX),
+ * nor by one function that takes the float and tests its bits: built with
+ * -ffast-math (-ffinite-math-only), as the Android core is, a compiler takes
+ * a float to be finite, and an argument of such a function too, and the test
+ * is folded to "never".  The bits are taken in one function and tested in
+ * another, which takes an integer and has nothing to assume.
+ */
+uint32_t Q_FloatBits(float x);
+int Q_BitsNotFinite(uint32_t bits);
+#define IS_NAN(x) Q_BitsNotFinite(Q_FloatBits(x))
 
 extern int32_t nanmask;
 
