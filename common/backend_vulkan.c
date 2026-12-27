@@ -8357,6 +8357,7 @@ backend_vk_queue_2d_piece_entry(int x, int y, const qpic_t *pic, int s, int t,
 #endif
 }
 
+#ifdef RHI_HAVE_VULKAN
 /* Its tiles lie as they would over the whole screen */
 static void
 backend_vk_queue_tiles(int x, int y, int x1, int y1, const qpic_t *tile)
@@ -8372,12 +8373,14 @@ backend_vk_queue_tiles(int x, int y, int x1, int y1, const qpic_t *tile)
         }
     }
 }
+#endif /* RHI_HAVE_VULKAN */
 
 /* The view is drawn after it (SCR_EraseCenterString) and the 2D is drawn
  * over the view: what the view covers is left out. */
 static void
 backend_vk_queue_2d_tile_clear_entry(int x, int y, int w, int h, const qpic_t *tile)
 {
+#ifdef RHI_HAVE_VULKAN
     const int x1 = x + w, y1 = y + h;
     int left, right, up, down;
 
@@ -8395,6 +8398,9 @@ backend_vk_queue_2d_tile_clear_entry(int x, int y, int w, int h, const qpic_t *t
     backend_vk_queue_tiles(x, up, left, down, tile);
     backend_vk_queue_tiles(right, up, x1, down, tile);
     backend_vk_queue_tiles(x, down, x1, y1, tile);
+#else
+    (void)x; (void)y; (void)w; (void)h; (void)tile;
+#endif
 }
 
 /*
