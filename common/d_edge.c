@@ -177,50 +177,7 @@ void D_DrawSurfaces(void)
 
       if (s->flags & SURF_DRAWSKY)
       {
-         /* Phase 5b-07a: when the RHI exposes a sky-span
-          * dispatch entry, queue each span for GPU compute
-          * raster.  The SW D_DrawSkyScans8 is skipped in
-          * that branch -- sky.comp writes directly into
-          * vk_texture at end_frame, overwriting whatever
-          * vid.buffer's sky pixels held (which is fine
-          * because nothing else reads vid.buffer at those
-          * pixels in the RHI compose path).
-          *
-          * Sky compute also imageStores Z=0 (the "infinity"
-          * sentinel for the atomicMax Z-test) directly into
-          * vk_zbuffer at each sky pixel, so the SW D_Draw-
-          * ZSpans call is unneeded on this branch for the
-          * downstream alias / particle / sprite compute Z-
-          * tests.
-          *
-          * d_pzbuffer at sky pixels is then memset to 0
-          * per span as a cheap follow-up: the pass-2
-          * translucent SW raster (water / slime / lava
-          * stippled over what's behind them) reads
-          * d_pzbuffer to decide stipple pass/fail, so
-          * leaving it stale would mis-stipple the rare
-          * sky+water overlap case.  memset to 0 matches
-          * the same "infinity" sentinel sky.comp writes to
-          * vk_zbuffer and costs only the SIMD memset
-          * bandwidth -- far cheaper than D_DrawZSpans'
-          * per-pixel float-fma + cast + 16-bit store. */
-         /* (and what is seen through holes stays where the holes are
-          * cut, on the CPU: the GPU's sky would cover the bars) */
-         if (g_rhi && g_rhi->dispatch_3d_sky_span && !cl.worldmodel->fences)
-         {
-            const espan_t *p;
-            GpuWalls_Hole(s->spans);
-            for (p = s->spans; p; p = p->pnext)
-            {
-               g_rhi->dispatch_3d_sky_span(p->u, p->v, p->count);
-               if (!gpu_walls.on)
-                  memset(d_pzbuffer + (size_t)d_zwidth * (size_t)p->v
-                      + (size_t)p->u,
-                      0,
-                      (size_t)p->count * sizeof(short));
-            }
-         }
-         else
+         if (!GpuWalls_Sky(s->spans))
          {
             GpuWalls_Wanted();
             D_DrawSkyScans8(s->spans);
@@ -362,155 +319,33 @@ void D_DrawSurfaces(void)
          }
 
          D_CalcGradients(pface);
-         /* Phase 5b-07b + followup: route turb surfaces to GPU
-          * compute when the RHI exposes a turb dispatch entry.
-          * Two modes covered, discriminated by r_renderpass:
-          *
-          *   r_renderpass != 2 AND alpha == 255 AND blend == 0:
-          *     single-pass opaque (Phase 5b-07b).  Backend
-          *     writes color + per-pixel 1/z; downstream
-          *     atomicMax-Z paths see the actual water Z.
-          *
-          *   r_renderpass == 2:
-          *     pass-2 of two-pass translucent mode.  Backend
-          *     z-tests against vk_zbuffer (= pass-1 opaque-
-          *     world Z), optionally Bayer-stipples (alpha <
-          *     255 with blendmode == 1), writes color only,
-          *     never updates Z -- exactly mirroring SW pass-
-          *     2's no-z-write semantics.  This case is
-          *     entered only by the opaque-with-z-test branch
-          *     (alpha == 255, blendmode != 1) and the
-          *     stipple branch (alpha < 255, blendmode == 1)
-          *     in D_DrawTurbulent8Span.
-          *
-          *   Pass 1 of two-pass (r_renderpass == 1) is
-          *   filtered out before reaching SURF_DRAWTURB --
-          *   r_main.c excludes liquids from the opaque-world
-          *   pass entirely -- so we don't need to handle it.
-          *
-          * memset d_pzbuffer to 0 per span fires in single-
-          * pass mode only (see the inline comment at the
-          * memset site for the rationale).  Pass-2 mode
-          * MUST preserve d_pzbuffer's pass-1 Z at lava-span
-          * pixels so the GPU pass-2 turb shader's imageLoad-
-          * based z-test can see closer walls and skip drawing
-          * lava through them.
-          *
-          * SW-only mode (no RHI / vtable entry NULL) is
-          * unaffected -- the else-branch runs Turbulent8 +
-          * D_DrawZSpans exactly as before. */
-         if (g_rhi && g_rhi->dispatch_3d_turb_surface && !r_ownwater
-             && ((r_renderpass != 2 && !cl.worldmodel->fences
-                  && r_turb_alpha == 255
-                  && r_turb_blendmode == 0)
-                 || r_renderpass == 2))
          {
-            rhi_turb_gradient_t grad;
-            const espan_t *p;
-            int phase;
-            int is_pass2 = (r_renderpass == 2) ? 1 : 0;
-            /* Mirror the SW driver's blend-mode dispatch:
-             * D_DrawTurbulent8Span treats `alpha >= 255 ||
-             * blendmode != 1` as the no-stipple path, so any
-             * `r_liquidblend` value other than 1 (currently 0 =
-             * off and 2+ = reserved future colormap-blend modes
-             * that fall back to opaque) must NOT stipple even
-             * when `r_turb_alpha < 255`.  The shader's stipple
-             * trigger is just `alpha < 255`, so clamp the alpha
-             * we ship to 255 here whenever blendmode isn't 1.
-             * Result: blendmode 1 stipples (SW + GPU agree),
-             * blendmode 0 / 2+ takes the opaque-with-ztest
-             * branch (SW + GPU agree).  Z-test gating in pass-2
-             * is unaffected -- the shader z-tests whenever
-             * is_pass2 is set, independent of alpha. */
-            int gpu_alpha = (r_turb_blendmode == 1)
-                            ? r_turb_alpha : 255;
+            const int alpha = r_turb_blendmode == 1 ? r_turb_alpha : 255;
 
-            grad.sdivzorigin = d_sdivzorigin;
-            grad.sdivzstepu  = d_sdivzstepu;
-            grad.sdivzstepv  = d_sdivzstepv;
-            grad.tdivzorigin = d_tdivzorigin;
-            grad.tdivzstepu  = d_tdivzstepu;
-            grad.tdivzstepv  = d_tdivzstepv;
-            grad.ziorigin    = d_ziorigin;
-            grad.zistepu     = d_zistepu;
-            grad.zistepv     = d_zistepv;
-            grad.sadjust     = (int32_t)sadjust;
-            grad.tadjust     = (int32_t)tadjust;
-            grad.bbextents   = (int32_t)bbextents;
-            grad.bbextentt   = (int32_t)bbextentt;
-
-            phase = (int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1);
-
-            g_rhi->dispatch_3d_turb_surface(s->spans, &grad,
-                                            (const byte *)cacheblock,
-                                            phase,
-                                            gpu_alpha,
-                                            is_pass2);
-
-            /* Single-pass mode only: clear d_pzbuffer at lava-
-             * span pixels to 0 so subsequent SW raster of OTHER
-             * liquid surfaces in the same frame (mixed alpha /
-             * blend in single-pass) doesn't read stale Z at
-             * compute-rendered turb pixels.  Mirrors sky.comp's
-             * pattern.
-             *
-             * NEVER in pass-2 mode (r_renderpass == 2).  In
-             * two-pass translucent rendering, R_MarkSurfaces
-             * extends visibility to every non-solid leaf when
-             * liquid is in the camera's PVS (r_main.c:740) --
-             * the no-cull pass.  As a consequence the lava
-             * surface's edge-rastered spans include pixels
-             * BEHIND closer walls / floors (pass 2's edge list
-             * contains liquids only, so the edge raster has no
-             * opaque occluders to clip against).  Pass 1
-             * already wrote the closer-surface Z into
-             * d_pzbuffer at those very pixels (that's the
-             * design -- the SW comment below in the else-branch
-             * says it explicitly: "Pass 1 already wrote the
-             * opaque world's z-buffer; we want to preserve
-             * those depths").  Pass-2 turb's job, both in SW
-             * (D_DrawTurbulent8Span's ztest path) and on GPU
-             * (turb.comp's pass-2 imageLoad-based z-test), is
-             * to z-TEST against that pass-1 Z and skip drawing
-             * where the wall is closer.  A memset to 0 here
-             * would destroy the wall Z that pass-2 turb needs
-             * to z-test against, and lava would render through
-             * every wall in view.  This is what Lib's screenshot
-             * with r_liquidblend=1 was showing -- a full-screen
-             * lava bleed past the difficulty-room arch in
-             * start.bsp. */
-            if (!is_pass2) {
-               if (gpu_walls.on)
-                  GpuWalls_Hole(s->spans);
-               else
-               for (p = s->spans; p; p = p->pnext)
-                  memset(d_pzbuffer + (size_t)d_zwidth * (size_t)p->v
-                         + (size_t)p->u,
-                         0,
-                         (size_t)p->count * sizeof(short));
+            if (r_ownwater || r_turb_blendmode == 2
+                  || !GpuWalls_Turb(s->spans,
+                     (int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1),
+                     alpha, r_turb_ztest != 0))
+            {
+               GpuWalls_Wanted();
+               Turbulent8(s->spans);
+               /* Z-write semantics:
+                *   - Single-pass mode (pass 0): write z so alias models
+                *     behind opaque liquid are occluded normally.
+                *   - Pass 1 of two-pass: SURF_DRAWTURB is filtered out
+                *     before reaching here, so this case can't happen.
+                *   - Pass 2 of two-pass: NEVER write z.  Pass 1 already
+                *     wrote the opaque world's z-buffer; we want to
+                *     preserve those depths so alias models drawn between
+                *     passes (R_DrawEntitiesOnList runs after pass 1's
+                *     R_EdgeDrawing) z-test correctly against opaque
+                *     world.  Writing liquid z over wall z would corrupt
+                *     the buffer at pixels where liquid lost the z-test
+                *     (D_DrawZSpans writes every pixel in the span
+                *     regardless of compare result). */
+               if (!liquids_translucent && r_renderpass != 2)
+                  D_DrawZSpans(s->spans);
             }
-         }
-         else
-         {
-            GpuWalls_Wanted();
-            Turbulent8(s->spans);
-            /* Z-write semantics:
-             *   - Single-pass mode (pass 0): write z so alias models
-             *     behind opaque liquid are occluded normally.
-             *   - Pass 1 of two-pass: SURF_DRAWTURB is filtered out
-             *     before reaching here, so this case can't happen.
-             *   - Pass 2 of two-pass: NEVER write z.  Pass 1 already
-             *     wrote the opaque world's z-buffer; we want to
-             *     preserve those depths so alias models drawn between
-             *     passes (R_DrawEntitiesOnList runs after pass 1's
-             *     R_EdgeDrawing) z-test correctly against opaque
-             *     world.  Writing liquid z over wall z would corrupt
-             *     the buffer at pixels where liquid lost the z-test
-             *     (D_DrawZSpans writes every pixel in the span
-             *     regardless of compare result). */
-            if (!liquids_translucent && r_renderpass != 2)
-               D_DrawZSpans(s->spans);
          }
 
          if (s->insubmodel)

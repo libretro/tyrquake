@@ -441,7 +441,7 @@ void retro_set_rumble_touch(unsigned intensity, float duration)
  * frontend's log rather than Quake's in-game console.  Same
  * extern convention as environ_cb below. */
 retro_log_printf_t log_cb;
-/* video_cb is non-static so HW backends (backend_vulkan.c) can
+/* video_cb is non-static so HW backends (hw_render.c) can
  * call it directly from their end_frame with
  * RETRO_HW_FRAME_BUFFER_VALID -- the frontend reads the HW
  * image set via the per-API interface, so the core just needs
@@ -1266,7 +1266,7 @@ static void resolution_option_show(int show)
    environ_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, &d);
 }
 
-/* did_flip is non-static so HW backends (backend_vulkan.c) can
+/* did_flip is non-static so HW backends (hw_render.c) can
  * set it from their end_frame after handing a frame to the
  * frontend via video_cb(RETRO_HW_FRAME_BUFFER_VALID, ...) --
  * suppresses the dupe-last-frame path below in retro_run. */
@@ -1999,7 +1999,7 @@ void VID_SetPalette(unsigned char *palette)
 
    /* Populate both the 16bpp (RGB565) lookup the SW present
     * path uses in VID_Update and the 32bpp (RGBA8) lookup
-    * HW backends like backend_vulkan.c use to display
+    * the compute renderer uses to display
     * vid.buffer.  Keeping both in sync means palette shifts
     * (damage flash, bonus flash, underwater, quad damage)
     * propagate to whichever backend is active.

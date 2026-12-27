@@ -22,6 +22,10 @@
 #include "vulkan/vulkan_core.h"
 #include <libretro_vulkan.h>
 
+#include "shaders/generated/spv/cs_spans_cs.h"
+#include "shaders/generated/spv/cs_pixels_cs.h"
+#include "shaders/generated/spv/cs_final_vs.h"
+#include "shaders/generated/spv/cs_final_fs.h"
 #include "shaders/generated/spv/hw_vs.h"
 #include "shaders/generated/spv/hw_model_vs.h"
 #include "shaders/generated/spv/hw_particle_vs.h"
@@ -63,7 +67,8 @@ extern retro_log_printf_t  log_cb;
     X(CreateDescriptorSetLayout) X(DestroyDescriptorSetLayout) \
     X(CreateDescriptorPool) X(DestroyDescriptorPool) \
     X(AllocateDescriptorSets) X(FreeDescriptorSets) X(UpdateDescriptorSets) \
-    X(CmdCopyBufferToImage) X(CmdCopyBuffer) X(CmdCopyImage) X(CmdBindDescriptorSets)
+    X(CmdCopyBufferToImage) X(CmdCopyBuffer) X(CmdCopyImage) X(CmdBindDescriptorSets) \
+    X(CreateComputePipelines) X(CmdDispatch) X(CmdPushConstants)
 
 static struct {
 #define X(n) PFN_vk##n n;
@@ -84,7 +89,7 @@ static struct {
 
 #define VK_MAX_SLOTS    8
 #define VK_MAX_VBS      16
-#define VK_STAGING_SIZE (16u * 1024u * 1024u)
+#define VK_STAGING_SIZE HW_CS_DATA_SIZE
 #define VK_MAX_EXTRA    64
 #define VK_MAX_GARBAGE  HW_MAX_TEXTURES   /* a level has no more to let go of */
 
@@ -158,6 +163,15 @@ static vk_slot_t       *vk_cur;
 static int              vk_w, vk_h;
 static vk_tex_t         vk_tex[HW_MAX_TEXTURES];
 static vk_buffer_t      vk_vbs[VK_MAX_VBS];
+
+/* The compute renderer's (hw_cs_t) */
+static VkPipeline            vk_cs_pipe[HW_CS_COUNT], vk_cs_final;
+static VkShaderModule        vk_cs_mod[HW_CS_COUNT], vk_cs_vs, vk_cs_fs;
+static VkDescriptorSetLayout vk_cs_set_layout;
+static VkPipelineLayout      vk_cs_layout;
+static VkDescriptorPool      vk_cs_pool;
+static VkDescriptorSet       vk_cs_set[VK_FRAME_SLOTS];
+static vk_buffer_t           vk_cs_frame, vk_cs_texels;
 
 /* ------------------------------------------------------------------ */
 
@@ -885,7 +899,7 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     }
 
     /* The upscaler: whether it takes this frame, and at what size. */
-    if (vk_up && vk_up->get_request)
+    if (vk_up && vk_up->get_request && !hw_cs)
     {
         struct retro_hw_upscaler_request rq;
         memset(&rq, 0, sizeof(rq));
@@ -941,6 +955,8 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 
     vk_cur         = s;
     vk_num_lent    = 0;
+    if (hw_cs)
+        hw_cs->data = (unsigned char *)s->staging.ptr;
     frame->verts   = (hw_vertex_t *)s->verts.ptr;
     frame->indices = (unsigned *)s->indices.ptr;
     /* The blocks are written straight into the slot's uniform buffer. */
@@ -1040,6 +1056,63 @@ static void vk_grab(vk_slot_t *s, vk_tex_t *t, VkRenderPassBeginInfo *rp)
     vkf.CmdBeginRenderPass(s->cmd, rp, VK_SUBPASS_CONTENTS_INLINE);
 }
 
+#define VK_CS_STAGES (VK_SHADER_STAGE_COMPUTE_BIT | VK_SHADER_STAGE_FRAGMENT_BIT)
+
+static void vk_cs_barrier(VkPipelineStageFlags src, VkAccessFlags src_access,
+                          VkPipelineStageFlags dst, VkAccessFlags dst_access)
+{
+    VkMemoryBarrier b;
+    memset(&b, 0, sizeof(b));
+    b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+    b.srcAccessMask = src_access;
+    b.dstAccessMask = dst_access;
+    vkf.CmdPipelineBarrier(vk_cur->cmd, src, dst, 0, 1, &b, 0, NULL, 0, NULL);
+}
+
+/* The compute renderer's frame: the view is made in its buffer */
+static void vk_cs_record(vk_slot_t *s)
+{
+    VkBufferCopy c[64];
+    unsigned i, n = 0;
+
+    /* (the frames before this one read and write the same two) */
+    vk_cs_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                  VK_ACCESS_SHADER_WRITE_BIT,
+                  VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                  VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT
+                  | VK_ACCESS_SHADER_WRITE_BIT);
+    for (i = 0; i < hw_cs->num_copies; i++)
+    {
+        c[n].srcOffset = hw_cs->copies[i].from;
+        c[n].dstOffset = hw_cs->copies[i].to;
+        c[n].size      = hw_cs->copies[i].size;
+        if (++n == 64 || i + 1 == hw_cs->num_copies)
+        {
+            vkf.CmdCopyBuffer(s->cmd, s->staging.buf, vk_cs_texels.buf, n, c);
+            n = 0;
+        }
+    }
+    if (hw_cs->num_copies)
+        vk_cs_barrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                      | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
+    vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_cs_layout,
+                              0, 1, &vk_cs_set[s - vk_slots], 0, NULL);
+    for (i = 0; i < hw_cs->num_jobs; i++)
+    {
+        const hw_cs_job_t *j = &hw_cs->jobs[i];
+
+        if (!i || j->what != j[-1].what)
+            vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_COMPUTE, vk_cs_pipe[j->what]);
+        vkf.CmdPushConstants(s->cmd, vk_cs_layout, VK_CS_STAGES, 0, sizeof(j->push), j->push);
+        vkf.CmdDispatch(s->cmd, j->groups, 1, 1);
+        vk_cs_barrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                      VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                      | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                      VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
+    }
+}
+
 static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_verts, unsigned num_indices,
                            unsigned num_consts, const int *scissor)
@@ -1059,6 +1132,8 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (!s)
         return;
     vk_lent_flush();
+    if (hw_cs)
+        vk_cs_record(s);
 
     memset(clear, 0, sizeof(clear));
     clear[0].color.float32[3]   = 1.0f;
@@ -1088,6 +1163,16 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                                     ? vk_w - view.offset.x : scissor[2]);
     view.extent.height = (uint32_t)(scissor[3] > vk_h - view.offset.y
                                     ? vk_h - view.offset.y : scissor[3]);
+    if (hw_cs)
+    {
+        vkf.CmdSetScissor(s->cmd, 0, 1, &full);
+        vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_final);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_layout,
+                                  0, 1, &vk_cs_set[s - vk_slots], 0, NULL);
+        vkf.CmdPushConstants(s->cmd, vk_cs_layout, VK_CS_STAGES, 0,
+                             sizeof(hw_cs->final_push), hw_cs->final_push);
+        vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
+    }
     if (num_draws)
         vkf.CmdBindIndexBuffer(s->cmd, s->indices.buf, 0, VK_INDEX_TYPE_UINT32);
 
@@ -1261,7 +1346,7 @@ static VkShaderModule vk_module(const uint32_t *code, size_t size)
 
 static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
                               const hw_pipe_desc_t *desc, VkRenderPass pass,
-                              qboolean vertex_input)
+                              qboolean vertex_input, VkPipelineLayout layout)
 {
     VkPipelineShaderStageCreateInfo stages[2];
     static const uint32_t bindings[HW_IN_ALL] = { 1, 3, 2, 5, 3 };
@@ -1413,7 +1498,7 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     ci.pDepthStencilState  = &ds;
     ci.pColorBlendState    = &cb;
     ci.pDynamicState       = &dyn;
-    ci.layout              = vk_pipe_layout;
+    ci.layout              = layout;
     ci.renderPass          = pass;
     vkf.CreateGraphicsPipelines(vk_dev, VK_NULL_HANDLE, 1, &ci, NULL, &p);
     return p;
@@ -1482,6 +1567,139 @@ static qboolean vk_render_passes(void)
     sub.pDepthStencilAttachment = NULL;
     ci.attachmentCount          = 1;
     return vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_mv_pass) == VK_SUCCESS;
+}
+
+/* The buffers and pipelines of the compute renderer, once there are slots */
+static qboolean vk_cs_create(void)
+{
+    static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
+    VkDescriptorSetLayoutBinding    b[3];
+    VkDescriptorSetLayoutCreateInfo lci;
+    VkPipelineLayoutCreateInfo      plci;
+    VkPushConstantRange             range;
+    VkDescriptorPoolSize            size;
+    VkDescriptorPoolCreateInfo      dpci;
+    VkComputePipelineCreateInfo     ci;
+    unsigned i, k;
+
+    if (   !vk_buffer_create(&vk_cs_frame, hw_cs->frame_size,
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, false)
+        || !vk_buffer_create(&vk_cs_texels, hw_cs->texels_size,
+                             VK_BUFFER_USAGE_STORAGE_BUFFER_BIT
+                             | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false))
+        return false;
+    memset(b, 0, sizeof(b));
+    for (i = 0; i < 3; i++)
+    {
+        b[i].binding         = i;
+        b[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        b[i].descriptorCount = 1;
+        b[i].stageFlags      = VK_CS_STAGES;
+    }
+    memset(&lci, 0, sizeof(lci));
+    lci.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
+    lci.bindingCount = 3;
+    lci.pBindings    = b;
+    if (vkf.CreateDescriptorSetLayout(vk_dev, &lci, NULL, &vk_cs_set_layout) != VK_SUCCESS)
+        return false;
+    range.stageFlags = VK_CS_STAGES;
+    range.offset     = 0;
+    range.size       = sizeof(hw_cs->final_push);
+    memset(&plci, 0, sizeof(plci));
+    plci.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
+    plci.setLayoutCount         = 1;
+    plci.pSetLayouts            = &vk_cs_set_layout;
+    plci.pushConstantRangeCount = 1;
+    plci.pPushConstantRanges    = &range;
+    if (vkf.CreatePipelineLayout(vk_dev, &plci, NULL, &vk_cs_layout) != VK_SUCCESS)
+        return false;
+
+    size.type            = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    size.descriptorCount = 3 * VK_FRAME_SLOTS;
+    memset(&dpci, 0, sizeof(dpci));
+    dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+    dpci.maxSets       = VK_FRAME_SLOTS;
+    dpci.poolSizeCount = 1;
+    dpci.pPoolSizes    = &size;
+    if (vkf.CreateDescriptorPool(vk_dev, &dpci, NULL, &vk_cs_pool) != VK_SUCCESS)
+        return false;
+    for (i = 0; i < vk_num_slots; i++)
+    {
+        VkDescriptorSetAllocateInfo ai;
+        VkDescriptorBufferInfo bi[3];
+        VkWriteDescriptorSet w;
+
+        memset(&ai, 0, sizeof(ai));
+        ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool     = vk_cs_pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts        = &vk_cs_set_layout;
+        if (vkf.AllocateDescriptorSets(vk_dev, &ai, &vk_cs_set[i]) != VK_SUCCESS)
+            return false;
+        bi[0].buffer = vk_cs_frame.buf;
+        bi[1].buffer = vk_slots[i].staging.buf;
+        bi[2].buffer = vk_cs_texels.buf;
+        for (k = 0; k < 3; k++)
+        {
+            bi[k].offset = 0;
+            bi[k].range  = VK_WHOLE_SIZE;
+        }
+        memset(&w, 0, sizeof(w));
+        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+        w.dstSet          = vk_cs_set[i];
+        w.descriptorCount = 3;
+        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        w.pBufferInfo     = bi;
+        vkf.UpdateDescriptorSets(vk_dev, 1, &w, 0, NULL);
+    }
+
+    vk_cs_mod[HW_CS_SPANS]  = vk_module(spv_cs_spans_cs, spv_cs_spans_cs_size);
+    vk_cs_mod[HW_CS_PIXELS] = vk_module(spv_cs_pixels_cs, spv_cs_pixels_cs_size);
+    for (i = 0; i < HW_CS_COUNT; i++)
+    {
+        memset(&ci, 0, sizeof(ci));
+        ci.sType        = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
+        ci.stage.sType  = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        ci.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+        ci.stage.module = vk_cs_mod[i];
+        ci.stage.pName  = "main";
+        ci.layout       = vk_cs_layout;
+        if (vkf.CreateComputePipelines(vk_dev, VK_NULL_HANDLE, 1, &ci, NULL,
+                                       &vk_cs_pipe[i]) != VK_SUCCESS)
+            return false;
+    }
+    vk_cs_vs    = vk_module(spv_cs_final_vs, spv_cs_final_vs_size);
+    vk_cs_fs    = vk_module(spv_cs_final_fs, spv_cs_final_fs_size);
+    vk_cs_final = vk_pipeline(vk_cs_vs, vk_cs_fs, &final_desc, vk_pass, false, vk_cs_layout);
+    return vk_cs_final != VK_NULL_HANDLE;
+}
+
+static void vk_cs_destroy(void)
+{
+    unsigned i;
+
+    for (i = 0; i < HW_CS_COUNT; i++)
+    {
+        if (vk_cs_pipe[i])
+            vkf.DestroyPipeline(vk_dev, vk_cs_pipe[i], NULL);
+        if (vk_cs_mod[i])
+            vkf.DestroyShaderModule(vk_dev, vk_cs_mod[i], NULL);
+        vk_cs_pipe[i] = VK_NULL_HANDLE;
+        vk_cs_mod[i]  = VK_NULL_HANDLE;
+    }
+    if (vk_cs_final)      vkf.DestroyPipeline(vk_dev, vk_cs_final, NULL);
+    if (vk_cs_vs)         vkf.DestroyShaderModule(vk_dev, vk_cs_vs, NULL);
+    if (vk_cs_fs)         vkf.DestroyShaderModule(vk_dev, vk_cs_fs, NULL);
+    if (vk_cs_pool)       vkf.DestroyDescriptorPool(vk_dev, vk_cs_pool, NULL);
+    if (vk_cs_layout)     vkf.DestroyPipelineLayout(vk_dev, vk_cs_layout, NULL);
+    if (vk_cs_set_layout) vkf.DestroyDescriptorSetLayout(vk_dev, vk_cs_set_layout, NULL);
+    vk_cs_final      = VK_NULL_HANDLE;
+    vk_cs_vs         = vk_cs_fs = VK_NULL_HANDLE;
+    vk_cs_pool       = VK_NULL_HANDLE;
+    vk_cs_layout     = VK_NULL_HANDLE;
+    vk_cs_set_layout = VK_NULL_HANDLE;
+    vk_buffer_destroy(&vk_cs_frame);
+    vk_buffer_destroy(&vk_cs_texels);
 }
 
 static qboolean vk_resources_create(void)
@@ -1611,11 +1829,12 @@ static qboolean vk_resources_create(void)
     for (i = 0; i < HW_PIPE_COUNT; i++)
     {
         vk_pipes[i] = vk_pipeline(vk_vs[hw_pipe_desc[i].input], vk_fs[hw_pipe_desc[i].fs],
-                                  &hw_pipe_desc[i], vk_pass, true);
+                                  &hw_pipe_desc[i], vk_pass, true, vk_pipe_layout);
         if (!vk_pipes[i])
             return false;
     }
-    vk_mv_pipe = vk_pipeline(vk_mv_vs, vk_mv_fs, &mv_desc, vk_mv_pass, false);
+    vk_mv_pipe = vk_pipeline(vk_mv_vs, vk_mv_fs, &mv_desc, vk_mv_pass, false,
+                             vk_pipe_layout);
     if (!vk_mv_pipe)
         return false;
     vk_motion_vs[0] = vk_module(spv_hw_motion_vs, spv_hw_motion_vs_size);
@@ -1625,7 +1844,8 @@ static qboolean vk_resources_create(void)
     for (i = 0; i < HW_IN_COUNT; i++)
     {
         vk_motion_pipe[i] = vk_pipeline(vk_motion_vs[i], vk_motion_fs,
-                                        &motion_desc[i], vk_mv_pass, true);
+                                        &motion_desc[i], vk_mv_pass, true,
+                                        vk_pipe_layout);
         if (!vk_motion_pipe[i])
             return false;
     }
@@ -1669,7 +1889,8 @@ static qboolean vk_resources_create(void)
             || !vk_buffer_create(&s->ubo, vk_ubo_stride * (HW_MAX_CONSTS + 1),
                                  VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT, true)
             || !vk_buffer_create(&s->staging, VK_STAGING_SIZE,
-                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true))
+                                 VK_BUFFER_USAGE_TRANSFER_SRC_BIT
+                                 | (hw_cs ? VK_BUFFER_USAGE_STORAGE_BUFFER_BIT : 0), true))
             return false;
         memset(&ai, 0, sizeof(ai));
         ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -1692,7 +1913,7 @@ static qboolean vk_resources_create(void)
         w.pBufferInfo     = &bi;
         vkf.UpdateDescriptorSets(vk_dev, 1, &w, 0, NULL);
     }
-    return true;
+    return !hw_cs || vk_cs_create();
 }
 
 static void vk_resources_destroy(void)
@@ -1702,6 +1923,7 @@ static void vk_resources_destroy(void)
         return;
     vk_wait_idle_locked();
     vk_cur = NULL;
+    vk_cs_destroy();
     for (i = 0; i < (unsigned)vk_num_late_tex; i++)
         vk_tex_free(&vk_late_tex[i]);
     for (i = 0; i < (unsigned)vk_num_late_buf; i++)

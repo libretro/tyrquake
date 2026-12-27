@@ -43,7 +43,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 
 typedef struct {
-    vrect_t rect;
     int width;
     int height;
     const byte *ptexbytes;
@@ -441,7 +440,7 @@ void Draw_Character(int x, int y, int num)
 	drawline = 8;
 
     {
-	GpuWalls_Wanted();
+	GpuWalls_Over(y, drawline);
 	dest = vid.conbuffer + y * vid.conrowbytes + x;
 
 	while (drawline--)
@@ -503,7 +502,7 @@ static void Draw_Pixel(int x, int y, byte color)
          g_rhi->queue_2d_fill(x, y, 1, 1, color);
          return;
       }
-      GpuWalls_Wanted();
+      GpuWalls_Over(y, 1);
       dest = vid.conbuffer + y * vid.conrowbytes + x;
       *dest = view_map[color];
 }
@@ -593,7 +592,7 @@ void Draw_Pic(int x, int y, const qpic_t *pic)
 
    source = pic->data;
 
-   GpuWalls_Wanted();
+   GpuWalls_Over(y, pic->height);
    dest = vid.buffer + y * vid.rowbytes + x;
 
    for (v = 0; v < pic->height; v++)
@@ -642,7 +641,7 @@ void Draw_TransPic(int x, int y, const qpic_t *pic)
    source = pic->data;
 
    {
-      GpuWalls_Wanted();
+      GpuWalls_Over(y, pic->height);
       dest = vid.buffer + y * vid.rowbytes + x;
 
       if (pic->width & 7) {	/* general */
@@ -706,7 +705,7 @@ void Draw_TransPicTranslate(int x, int y, const qpic_t *pic, byte *translation)
    source = pic->data;
 
    {
-      GpuWalls_Wanted();
+      GpuWalls_Over(y, pic->height);
       dest = vid.buffer + y * vid.rowbytes + x;
 
       if (pic->width & 7) {	/* general */
@@ -824,7 +823,7 @@ Draw_PicScaled(int x, int y, const qpic_t *pic, int scale)
     }
 
     source = pic->data;
-    GpuWalls_Wanted();
+    GpuWalls_Over(y, pic->height * scale);
     dest = vid.buffer + y * vid.rowbytes + x;
 
     /* Each source row scaled across once, then copied down: the
@@ -875,7 +874,7 @@ Draw_TransPicScaled(int x, int y, const qpic_t *pic, int scale)
     }
 
     source = pic->data;
-    GpuWalls_Wanted();
+    GpuWalls_Over(y, pic->height * scale);
     dest = vid.buffer + y * vid.rowbytes + x;
 
     for (v = 0; v < pic->height; v++) {
@@ -932,7 +931,7 @@ Draw_TransPicTranslateScaled(int x, int y, const qpic_t *pic,
     }
 
     source = pic->data;
-    GpuWalls_Wanted();
+    GpuWalls_Over(y, pic->height * scale);
     dest = vid.buffer + y * vid.rowbytes + x;
 
     for (v = 0; v < pic->height; v++) {
@@ -989,7 +988,7 @@ Draw_CharacterScaled(int x, int y, int num, int scale)
     source = draw_chars + (row << 10) + (col << 3);
 
     drawline = 8;
-    GpuWalls_Wanted();
+    GpuWalls_Over(y, 8 * scale);
     dest = vid.conbuffer + y * vid.conrowbytes + x;
 
     while (drawline--) {
@@ -1022,9 +1021,9 @@ Draw_StringScaled(int x, int y, char *str, int scale)
     }
 }
 
-static void
-Draw_PartNow(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
-	     const byte *tint, qboolean under)
+void
+Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
+	  const byte *tint)
 {
     const int w = part->w * scale, h = part->h * scale;
     const int first = x < 0 ? -x : 0, up = y < 0 ? -y : 0;
@@ -1040,11 +1039,9 @@ Draw_PartNow(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 			     scale, tint);
 	return;
     }
-    if (g_rhi && g_rhi->queue_2d_piece && pic && !tint && !under) {
-	g_rhi->queue_2d_piece(x, y, pic, part->s, part->t, part->w, part->h, scale);
-	return;
-    }
-    GpuWalls_Wanted();
+    if (tint)
+	GpuWalls_Wanted();	/* (what is there is read) */
+    GpuWalls_Over(y + up, down - up);
     if (tint)
 	for (i = 0; i < 256; i++)
 	    for (j = 0; j < 3; j++)
@@ -1071,19 +1068,6 @@ Draw_PartNow(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	    }
 	}
     }
-}
-
-void
-Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
-	  const byte *tint)
-{
-    Draw_PartNow(x, y, pic, part, scale, tint, false);
-}
-
-void
-Draw_PartUnder(int x, int y, const qpic_t *pic, const drawpart_t *part)
-{
-    Draw_PartNow(x, y, pic, part, 1, NULL, true);
 }
 
 
@@ -1180,7 +1164,7 @@ Draw_ConsoleBackground(int lines)
     {
 	int lastv = -1;
 
-	GpuWalls_Wanted();
+	GpuWalls_Over(0, lines);
 	dest = vid.conbuffer;
 
 	for (y = 0; y < lines; y++, dest += vid.conrowbytes) {
@@ -1214,50 +1198,6 @@ Draw_ConsoleBackground(int lines)
 
 
 /*
-==============
-R_DrawRect8
-==============
-*/
-static void R_DrawRect8(vrect_t *prect, int rowbytes, const byte *psrc, int transparent)
-{
-    byte t;
-    int i, j;
-    byte *pdest = vid.buffer + (prect->y * vid.rowbytes) + prect->x;
-    int srcdelta = rowbytes - prect->width;
-    int destdelta = vid.rowbytes - prect->width;
-
-    GpuWalls_Wanted();
-    if (transparent)
-    {
-	for (i = 0; i < prect->height; i++)
-	{
-	    for (j = 0; j < prect->width; j++)
-	    {
-		t = *psrc;
-		if (t != TRANSPARENT_COLOR)
-		    *pdest = view_map[t];
-
-		psrc++;
-		pdest++;
-	    }
-
-	    psrc += srcdelta;
-	    pdest += destdelta;
-	}
-    }
-    else
-    {
-	for (i = 0; i < prect->height; i++)
-	{
-	    for (j = 0; j < prect->width; j++)
-		pdest[j] = view_map[psrc[j]];
-	    psrc += rowbytes;
-	    pdest += vid.rowbytes;
-	}
-    }
-}
-
-/*
 =============
 Draw_TileClear
 
@@ -1268,9 +1208,10 @@ refresh window.
 void
 Draw_TileClear(int x, int y, int w, int h)
 {
-    int width, height, tileoffsetx, tileoffsety;
+    const int tile_w = r_rectdesc.width, tile_h = r_rectdesc.height;
     const byte *psrc;
-    vrect_t vr;
+    byte *dest;
+    int u, v, n;
 
     if (x < 0 || (unsigned)(x + w) > vid.width ||
 	y < 0 || (unsigned)(y + h) > vid.height) {
@@ -1283,52 +1224,25 @@ Draw_TileClear(int x, int y, int w, int h)
 	return;
     }
 
-    r_rectdesc.rect.x = x;
-    r_rectdesc.rect.y = y;
-    r_rectdesc.rect.width = w;
-    r_rectdesc.rect.height = h;
+    if (w <= 0 || h <= 0)
+	return;
+    GpuWalls_Over(y, h);
+    dest = (byte *)vid.buffer + y * vid.rowbytes + x;
 
-    vr.y = r_rectdesc.rect.y;
-    height = r_rectdesc.rect.height;
-
-    tileoffsety = vr.y % r_rectdesc.height;
-
-    while (height > 0) {
-	vr.x = r_rectdesc.rect.x;
-	width = r_rectdesc.rect.width;
-
-	if (tileoffsety != 0)
-	    vr.height = r_rectdesc.height - tileoffsety;
-	else
-	    vr.height = r_rectdesc.height;
-
-	if (vr.height > height)
-	    vr.height = height;
-
-	tileoffsetx = vr.x % r_rectdesc.width;
-
-	while (width > 0) {
-	    if (tileoffsetx != 0)
-		vr.width = r_rectdesc.width - tileoffsetx;
-	    else
-		vr.width = r_rectdesc.width;
-
-	    if (vr.width > width)
-		vr.width = width;
-
-	    psrc = r_rectdesc.ptexbytes +
-		(tileoffsety * r_rectdesc.rowbytes) + tileoffsetx;
-
-	    R_DrawRect8(&vr, r_rectdesc.rowbytes, psrc, 0);
-
-	    vr.x += vr.width;
-	    width -= vr.width;
-	    tileoffsetx = 0;	/* only the left tile can be left-clipped */
+    /* Each row of the tile once, and only as much of it as there is; what
+     * comes after it, and the rows a tile further down, are the same */
+    for (v = 0; v < h; v++, dest += vid.rowbytes) {
+	if (v >= tile_h) {
+	    memcpy(dest, dest - tile_h * vid.rowbytes, (size_t)w);
+	    continue;
 	}
-
-	vr.y += vr.height;
-	height -= vr.height;
-	tileoffsety = 0;	/* only the top tile can be top-clipped */
+	psrc = r_rectdesc.ptexbytes + ((y + v) % tile_h) * r_rectdesc.rowbytes;
+	for (u = 0; u < w && u < tile_w; u++)
+	    dest[u] = view_map[psrc[(x + u) % tile_w]];
+	for (; u < w; u += n) {
+	    n = u < w - u ? u : w - u;
+	    memcpy(dest + u, dest, (size_t)n);
+	}
     }
 }
 
@@ -1362,7 +1276,7 @@ void Draw_Fill(int x, int y, int w, int h, int c)
 
     {
 	const byte colour = view_map[c & 255];
-	GpuWalls_Wanted();
+	GpuWalls_Over(y, h);
 	dest = vid.buffer + y * vid.rowbytes + x;
 	for (v = 0; v < h; v++, dest += vid.rowbytes)
 	    for (u = 0; u < w; u++)
@@ -1392,7 +1306,7 @@ void Draw_FadeScreen(void)
       return;
    }
 
-   GpuWalls_Wanted();
+   GpuWalls_Over(0, vid.height);
    for (y = 0; y < vid.height; y++)
    {
       byte *pbuf = (byte *)(vid.buffer + vid.rowbytes * y);

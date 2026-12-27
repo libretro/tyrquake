@@ -1473,7 +1473,7 @@ Hud_Shade(int x, int y, int w, int h)
 	for (u = 0; u < w; u += HUD_SHADE) {
 	    part.w = qmin(w - u, HUD_SHADE);
 	    part.h = qmin(h - v, HUD_SHADE);
-	    Draw_PartUnder(x + u, y + v, hud_shade, &part);
+	    Draw_Part(x + u, y + v, hud_shade, &part, 1, NULL);
 	}
 }
 

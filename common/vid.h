@@ -77,7 +77,7 @@ extern	unsigned 	d_8to24table[256];
  * double-tint.
  *
  * HW backends that consume the SW renderer's vid.buffer
- * (backend_vulkan.c) read d_8to24table_shifted so palette
+ * (hw_compute.c) read d_8to24table_shifted so palette
  * shifts propagate through the GPU sampling path. */
 extern	unsigned 	d_8to24table_shifted[256];
 

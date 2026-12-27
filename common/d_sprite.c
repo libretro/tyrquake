@@ -30,7 +30,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_api.h"
 #include "hl_client.h"
 #include "gpu_walls.h"
-#include "rhi.h"
 
 static int sprite_height;
 static int minindex, maxindex;
@@ -546,33 +545,8 @@ D_DrawSprite(void)
     * multiplication and only added one byte instead of one element. */
    static sspan_t spans[MAXHEIGHT + 1];
 
-   /* Phase 5b-05: if the active backend exposes a GPU
-    * sprite dispatch and compute rendering is enabled,
-    * hand off the already-projected polygon
-    * (r_spritedesc.pverts has nump 3..8 vertices with
-    * u, v, s, t, zi -- exactly the rhi_sprite_vert_t
-    * layout) and skip the CPU span generation +
-    * D_SpriteDrawSpans entirely.
-    *
-    * The transparent index is hard-coded 255 in stock
-    * Quake (TRANSPARENT_COLOR; matches the SW path's
-    * `if (btemp != 255)` test in D_SpriteDrawSpans). */
-   if (g_rhi
-       && g_rhi->dispatch_3d_sprite && !r_ownwater_active
-       && RHI_GPU_3D()
-       && r_spritelook.mode == SPRITE_SOLID
-       && r_spritedesc.nump >= 3
-       && r_spritedesc.pspriteframe) {
-      g_rhi->dispatch_3d_sprite(
-         (const rhi_sprite_vert_t *)r_spritedesc.pverts,
-         r_spritedesc.nump,
-         (const byte *)&r_spritedesc.pspriteframe->rdata[0],
-         r_spritedesc.pspriteframe->width,
-         r_spritedesc.pspriteframe->height,
-         255);
-      return;
-   }
-   GpuWalls_Wanted();
+   if (r_spritelook.mode != SPRITE_SOLID)
+      GpuWalls_Wanted();
    /* find the top and bottom vertices, and make sure there's at least one scan to */
    /* draw */
    ymin = FLT_MAX;
@@ -593,6 +567,15 @@ D_DrawSprite(void)
       pverts++;
    }
 
+   if (gpu_walls.on)
+      for (i = 0; i < r_spritedesc.nump; i++)
+      {
+         const emitpoint_t *a = &r_spritedesc.pverts[i];
+
+         GpuPixels_Begin((int)qmin(a->u, r_spritedesc.pverts[0].u) - 1,
+               (int)ymin - 1, (int)qmax(a->u, r_spritedesc.pverts[0].u) + 2,
+               (int)ymax + 2);
+      }
    ymin = ceilf(ymin);
    ymax = ceilf(ymax);
 
@@ -615,4 +598,5 @@ D_DrawSprite(void)
    D_SpriteScanLeftEdge(spans);
    D_SpriteScanRightEdge(spans);
    D_SpriteDrawSpans(spans);
+   GpuPixels_End();
 }

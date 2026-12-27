@@ -35,59 +35,6 @@
  * this header. */
 struct particle_s;
 
-/* Sprite vertex passed to dispatch_3d_sprite.  Layout
- * matches d_iface.h's emitpoint_t exactly (same 5 floats
- * in the same order) so callers can pass an emitpoint_t
- * array directly without per-vertex repacking. */
-typedef struct rhi_sprite_vert_s {
-    float u, v;     /* screen-space pixel position */
-    float s, t;     /* texture coordinates, already in pixels */
-    float zi;       /* 1/z */
-} rhi_sprite_vert_t;
-
-/* Alias-model vertex passed to dispatch_3d_alias.
- * Layout matches d_iface.h's finalvert_t exactly (same
- * six leading int fields + the flags/reserved/n padding
- * that the SW raster uses).  Callers pass an array of
- * finalvert_t via cast without per-vertex repacking;
- * only the first six ints (the v[] array) are read by
- * the backend. */
-typedef struct rhi_alias_vert_s {
-    int32_t v[6];      /* u, v, s, t, l, 1/z -- the only fields read */
-    int32_t flags;     /* matches finalvert_t.flags     -- ignored */
-    float   reserved;  /* matches finalvert_t.reserved  -- ignored */
-    float   n[3];      /* matches finalvert_t.n[3]      -- ignored */
-} rhi_alias_vert_t;
-
-/* Alias-model triangle passed to dispatch_3d_alias.
- * Layout matches model.h's mtriangle_t exactly.  Only
- * vertindex[] is read; facesfront is ignored by the
- * backend (the SW raster used it to swap the
- * skintable lookup for back-facing tris; the GPU port
- * folds that into the CPU's already-set skintable
- * coordinates in r_alias.c). */
-typedef struct rhi_alias_tri_s {
-    int32_t facesfront;   /* matches mtriangle_t.facesfront -- ignored */
-    int32_t vertindex[3]; /* matches mtriangle_t.vertindex[3] */
-} rhi_alias_tri_t;
-
-/* Phase 5b-07b: per-surface turb (water/slime/lava/teleporter)
- * gradient state passed to dispatch_3d_turb_surface.  Mirrors
- * the SW raster's per-surface globals (d_sdivzorigin / stepu /
- * stepv, d_tdivzorigin / stepu / stepv, d_ziorigin / stepu /
- * stepv, sadjust, tadjust, bbextents, bbextentt) that
- * D_CalcGradients populates from the surface's plane + texinfo
- * before Turbulent8 walks the span list.  The backend reads
- * these directly on the dispatch call -- no need to forward
- * the globals into per-frame storage at d_vars.c. */
-typedef struct rhi_turb_gradient_s {
-    float sdivzorigin, sdivzstepu, sdivzstepv;
-    float tdivzorigin, tdivzstepu, tdivzstepv;
-    float ziorigin,    zistepu,    zistepv;
-    int32_t sadjust, tadjust;
-    int32_t bbextents, bbextentt;
-} rhi_turb_gradient_t;
-
 typedef enum {
     RHI_BACKEND_NONE = 0,
     RHI_BACKEND_SOFTWARE,
@@ -333,164 +280,10 @@ typedef struct render_backend_s {
      * falls through to its SW path. */
     void     (*queue_2d_fade_screen)(void);
 
-    /* 3D particle compute dispatch (Phase 5b-02).  GPU
-     * port of D_DrawParticle: backend stages the active
-     * particle list into a GPU SSBO, snapshots the
-     * relevant CPU SW raster state into push constants
-     * (r_origin / r_pright / r_pup / r_ppn / xcenter /
-     * ycenter / d_pix_* / d_vrect*_particle /
-     * d_y_aspect_shift), and records a compute dispatch
-     * that runs the particle rasterizer one workgroup
-     * invocation per particle.  Output is palette-
-     * indexed pixels written into the same compute-
-     * writable target the existing palette compute
-     * pass reads (vk_texture on the Vulkan backend),
-     * Z-tested against a GPU side-channel of d_pzbuffer
-     * uploaded once per frame ahead of the dispatch.
-     *
-     * `head` is the head of the active_particles linked
-     * list (the same pointer R_DrawParticles iterates
-     * via p = p->next).  Backends walk the list internally,
-     * capping at whatever their GPU buffer can hold; any
-     * overflow is silently dropped (no realloc -- the
-     * backend's particle buffer is fixed-size at init,
-     * dimensioned to a comfortable upper bound on Quake's
-     * typical particle counts).
-     *
-     * Called from R_DrawParticles when both
-     * g_rhi_compute_rendering is true and the active
-     * backend exposes this entry; on that branch the SW
-     * for-loop over D_DrawParticle is skipped -- particles
-     * render entirely on the GPU.  When the entry is NULL
-     * (SW backend, or HW backend without compute support)
-     * or compute_rendering is disabled, R_DrawParticles
-     * runs its original CPU SW path unchanged.
-     *
-     * NULL on SW backend / SW-only build.  Stays NULL on
-     * any HW backend that doesn't (yet) implement compute
-     * particle rasterization. */
+    /* A list of particles, for a hardware rasteriser to draw: the active
+     * ones, or those that light comes through.  NULL: R_DrawParticles
+     * draws them itself. */
     void     (*dispatch_3d_particles)(struct particle_s *head);
-
-    /* 3D water-warp compute dispatch (Phase 5b-03).  GPU
-     * port of D_WarpScreen: when the active backend
-     * exposes this entry and g_rhi_compute_rendering is
-     * true, R_SetupFrame suppresses r_dowarp (so the SW
-     * raster renders the 3D view at full resolution into
-     * vid.buffer, not into the downscaled r_warpbuffer),
-     * and R_RenderView calls this entry at the point it
-     * would have called D_WarpScreen.  The backend
-     * records a fused warp + palette-mapping compute
-     * dispatch that replaces this frame's regular
-     * palette compute pass; the warp shader samples the
-     * just-uploaded vk_texture with per-pixel sin
-     * offsets (intsintable[(phase + pixel_coord) & 255])
-     * and writes the palette-mapped RGBA result to the
-     * swapchain image.
-     *
-     * The GPU warp runs at the full render resolution,
-     * not the downscaled r_warpbuffer resolution the SW
-     * path uses.  The SW downscale exists to keep the
-     * per-pixel sin warp tractable on a CPU at high
-     * output resolutions (the r_waterwarp_scale cvar
-     * defaults to 0.5, halving each axis); the
-     * downscale is a workaround, not a feature, and
-     * compute hardware doesn't need it.  Full-res GPU
-     * warp keeps the underlying render's detail intact.
-     *
-     * No arguments: the backend reads cl.time (for the
-     * sin phase), scr_vrect (for the warpable region's
-     * bounds), and the precomputed intsintable[]
-     * (uploaded once at backend init from R_InitTurb's
-     * output) directly.  All of those globals are at
-     * their final values for this frame by the time
-     * R_RenderView reaches its end-of-view warp call
-     * site.
-     *
-     * NULL on SW backend / SW-only build.  When NULL,
-     * R_SetupFrame falls through to its original
-     * r_dowarp computation (sets the flag based on
-     * water content + r_waterwarp cvar), and
-     * R_RenderView's r_dowarp branch runs CPU
-     * D_WarpScreen unchanged. */
-    void     (*dispatch_3d_warp_screen)(void);
-
-    /* 3D sprite compute dispatch (Phase 5b-05).  GPU port
-     * of D_SpriteDrawSpans: the CPU side (R_DrawSprite +
-     * R_SetupAndDrawSprite) handles the backface cull,
-     * worldspace polygon assembly, frustum clip,
-     * viewspace transform, and projection, producing a
-     * convex polygon of 3..8 screen-space vertices with
-     * (u, v, s, t, 1/z) per vertex.  D_DrawSprite calls
-     * this entry instead of generating spans + invoking
-     * D_SpriteDrawSpans, handing over the vertex list,
-     * vertex count, sprite-frame pixel data + dimensions,
-     * and transparent-byte index (255 in stock Quake).
-     *
-     * The backend stages the vertex list + frame pixels
-     * into GPU-visible pools and records a per-sprite
-     * compute dispatch as part of the per-frame command
-     * buffer (similar to dispatch_3d_particles but with
-     * a textured-polygon rasterizer instead of point
-     * splats).  The dispatch writes palette indices into
-     * the same compute target the existing palette pass
-     * reads (vk_texture on the Vulkan backend) and Z-tests
-     * via imageAtomicMax against the same vk_zbuffer the
-     * particle dispatch uses (the per-frame d_pzbuffer
-     * upload is shared between the two subsystems).
-     *
-     * NULL on SW backend / SW-only build.  When NULL,
-     * D_DrawSprite runs the original CPU SW span
-     * rasterizer (D_SpriteCalculateGradients +
-     * D_SpriteScanLeftEdge + D_SpriteScanRightEdge +
-     * D_SpriteDrawSpans) unchanged. */
-    void     (*dispatch_3d_sprite)(const rhi_sprite_vert_t *verts,
-                                   int                      nump,
-                                   const byte              *texdata,
-                                   int                      tex_width,
-                                   int                      tex_height,
-                                   int                      transparent_idx);
-
-    /* 3D alias-model compute dispatch (Phase 5b-06).  GPU
-     * port of D_PolysetDraw / D_PolysetDrawSpans8: the
-     * CPU side (R_AliasDrawModel + R_AliasPreparePoints
-     * + R_AliasClipTriangle) does the entity-pose
-     * interpolation, vertex transform, projection, per-
-     * vertex lighting, frustum clip, and back-face cull,
-     * producing a finalvert_t-shaped per-vertex array
-     * (u, v, s, t, l, 1/z all 16.16 fixed-point) and an
-     * mtriangle_t-shaped index list.  D_PolysetDraw
-     * intercepts at function entry and routes here
-     * instead of generating spans / invoking the SW
-     * raster.
-     *
-     * Each call corresponds to ONE compute dispatch.  The
-     * SW path can invoke D_PolysetDraw either per-
-     * triangle (the partially-unclipped path in
-     * R_AliasDrawModel; numtriangles == 1) or per-model
-     * (the fully-unclipped fast path; numtriangles ==
-     * pahdr->numtris).  Both shapes route through this
-     * entry; the backend stages them into per-frame pools
-     * and records one CmdDispatch per call.
-     *
-     * The backend deduplicates skin uploads within a
-     * frame by pointer (the same entity's skin shared
-     * across its many per-triangle calls hits the cache
-     * after the first call) and does the same for the
-     * colormap (which is almost always host_colormap
-     * unmodified, so the cache hits trivially after the
-     * first call).
-     *
-     * NULL on SW backend / SW-only build.  When NULL,
-     * D_PolysetDraw runs the original D_DrawNonSubdiv /
-     * D_DrawSubdiv span generator unchanged. */
-    void     (*dispatch_3d_alias)(const rhi_alias_vert_t  *verts,
-                                  int                       num_verts,
-                                  const rhi_alias_tri_t   *tris,
-                                  int                       num_tris,
-                                  const byte               *skin,
-                                  int                       skin_width,
-                                  int                       skin_height,
-                                  const byte               *colormap);
 
     /* Phase 5b-06 follow-up: cache-payload-invalidate hook.
      * zone.c calls this (via Cache_SetInvalidateCallback's
@@ -512,101 +305,9 @@ typedef struct render_backend_s {
     /* (NULL and -1: of everything) */
     void     (*notify_cache_invalidate)(const void *data, int size);
 
-    /* Phase 5b-07a: sky texture push (called from R_InitSky at
-     * level load -- one-shot per level, not per-frame).  The
-     * Quake sky texture is 256x128 with the LEFT 128 columns
-     * holding the front (masked overlay) layer and the RIGHT
-     * 128 columns holding the back (opaque) layer; both
-     * `front` and `back` are pointers INTO that 256-wide
-     * texture, so each row in the source advances by 256
-     * bytes but each GPU image is a tightly-packed 128x128.
-     * Backend caches the data on CPU and uploads it on the
-     * next record_frame (the call can predate resources_ready,
-     * since R_InitSky runs during retro_load_game before the
-     * Vulkan context stands up).
-     *
-     * NULL on the SW backend (skyoverlay / skyunderlay
-     * globals in d_sky.c already point at the live texture
-     * cache, which is all the SW renderer needs). */
+    /* The level's sky, 256 by 128 with the layer in front on the left, is
+     * another.  NULL where no copy of it is kept. */
     void     (*notify_sky_texture)(const byte *front, const byte *back);
-
-    /* Phase 5b-07a: queue one sky span for GPU compute
-     * dispatch.  Called from d_edge.c's SURF_DRAWSKY branch
-     * once per espan_t in the surface's linked list, with
-     * the screen-space pixel position (u, v) and run length
-     * (count).
-     *
-     * Backend collects spans across the whole frame and
-     * dispatches a single CmdDispatch (sky.comp) at
-     * record_frame, with the per-pixel work bucketed by
-     * scanline for efficient per-pixel span-list lookup
-     * inside the shader.  Sky.comp writes palette indices
-     * to vk_texture; the existing FS compose stage then
-     * samples through vk_palette_texture so sky pixels
-     * pick up gamma / contrast / brightness uniformly with
-     * the rest of the scene.
-     *
-     * NULL on the SW backend (D_DrawSkyScans8 in d_sky.c
-     * handles it inline; d_edge.c falls back when this
-     * entry is missing). */
-    void     (*dispatch_3d_sky_span)(int u, int v, int count);
-
-    /* Phase 5b-07b: per-surface turb dispatch.  Called from
-     * d_edge.c's SURF_DRAWTURB branch in two cases:
-     *
-     *   1. Single-pass opaque (r_renderpass != 2 AND
-     *      r_turb_alpha == 255 AND r_turb_blendmode == 0):
-     *      alpha = 255, is_pass2 = 0.  Backend writes color
-     *      + per-pixel 1/z; downstream atomicMax-Z paths
-     *      correctly z-test against turb's Z.
-     *   2. Pass-2 of two-pass mode (r_renderpass == 2):
-     *      alpha = r_turb_alpha (255 for the opaque-with-
-     *      ztest branch, <255 for stipple); is_pass2 = 1.
-     *      Backend z-tests against vk_zbuffer (= the pass-1
-     *      opaque-world Z uploaded from d_pzbuffer at end_-
-     *      frame) and optionally Bayer-stipples; NEVER
-     *      writes Z so the downstream atomicMax-Z paths
-     *      preserve the world-only Z that SW pass-2 also
-     *      preserves.
-     *
-     * Pass-1 (two-pass mode opaque world) and pass-2 (two-
-     * pass mode liquids only) of two-pass mode are distin-
-     * guished from single-pass by r_renderpass.  Pass 1 of
-     * two-pass filters SURF_DRAWTURB out before reaching the
-     * dispatch site so we never see it here.
-     *
-     * Other parameters:
-     *   spans_head    The surface's espan_t linked list head
-     *                 (defined in d_iface.h, opaque to the RHI
-     *                 layer).  Backend casts to espan_t * and
-     *                 walks via ->pnext until NULL.
-     *   grad          Per-surface gradient + UV bounds.
-     *   texture       Pointer to the surface's 64x64 mip-0
-     *                 texture (cacheblock = texinfo->texture +
-     *                 texture->offsets[0]).  Backend caches by
-     *                 pointer; the texture data is Hunk-Alloced
-     *                 and stable for the level.
-     *   turb_phase    sintable offset for this frame: (int)
-     *                 (cl.time * TURB_SPEED) & (TURB_CYCLE-1).
-     *   alpha         Bayer-stipple threshold, 0..255.  255
-     *                 disables stipple (the shader's vanilla
-     *                 opaque path); 0..254 enables stipple
-     *                 with `bayer[cy&3][cx&3] < alpha` as the
-     *                 per-pixel gate.
-     *   is_pass2      0 = single-pass mode (write color +
-     *                 Z, no z-test, no stipple);  1 = pass-2
-     *                 mode (z-test against vk_zbuffer,
-     *                 optional stipple, NO Z write).  Read
-     *                 directly from r_renderpass == 2 at the
-     *                 call site.
-     *
-     * NULL on the SW backend. */
-    void     (*dispatch_3d_turb_surface)(const void *spans_head,
-                                         const rhi_turb_gradient_t *grad,
-                                         const byte *texture,
-                                         int turb_phase,
-                                         int alpha,
-                                         int is_pass2);
 
     /* 2D tile intercept: Draw_TileClear's rectangle, filled with the
      * repeating tile pic (the border around a reduced view and beside
@@ -619,10 +320,6 @@ typedef struct render_backend_s {
      * software renderer's picture is the one that is shown. */
     void     (*queue_2d_part)(int x, int y, const qpic_t *pic, int s, int t,
                               int w, int h, int scale, const byte *tint);
-    /* The same, where it shows the software renderer's picture with what is
-     * queued over it: for a part whose bytes are colours. */
-    void     (*queue_2d_piece)(int x, int y, const qpic_t *pic, int s, int t,
-                               int w, int h, int scale);
 } render_backend_t;
 
 /* The active backend.  Set by rhi_init(), read by every
@@ -642,9 +339,11 @@ extern const render_backend_t *g_rhi;
  * etc. -- is undefined, causing rhi.c's auto path to fall
  * through to the next candidate). */
 extern const render_backend_t g_rhi_backend_sw;
-extern const render_backend_t g_rhi_backend_vk;
 /* Hardware rasterisers (hw_render.c), one per device. */
 extern const render_backend_t g_rhi_backend_hw_vk;
+/* The software renderer made by compute shaders (hw_compute.c) */
+extern const render_backend_t g_rhi_backend_cs_vk;
+extern const render_backend_t g_rhi_backend_cs_d3d12;
 extern const render_backend_t g_rhi_backend_hw_d3d9;
 extern const render_backend_t g_rhi_backend_hw_d3d11;
 extern const render_backend_t g_rhi_backend_hw_d3d12;
@@ -653,49 +352,13 @@ extern const render_backend_t g_rhi_backend_hw_metal;
 extern const render_backend_t g_rhi_backend_hw_gl;
 
 /* True while a hardware rasteriser is the active backend: the software
- * pipeline's front end still runs for entities and hands them over
- * through the dispatch_3d_* entries, and nothing may rasterise into
- * vid.buffer. */
+ * pipeline's front end still runs for entities and hands them over, and
+ * nothing may rasterise into vid.buffer. */
 extern qboolean g_rhi_hw_raster;
 
-/* Either GPU path takes the dispatch_3d_* entries. */
-#define RHI_GPU_3D() (g_rhi_compute_rendering || g_rhi_hw_raster)
-
-/* User preference: render the 3D view via GPU compute
- * shaders that port Quake's SW rasterizer line-for-line
- * (Phase 5 onward), rather than via traditional graphics
- * pipelines.  Generic across HW backends -- any backend
- * with compute support (Vulkan today, future D3D12 / GL
- * 4.3+ / Metal) should honor this; backends without
- * compute (SW, hypothetical future GL 3.x / D3D9 /
- * D3D11) ignore it.  Set by the libretro layer from the
- * `tyrquake_compute_rendering` core option; read by each
- * backend's init / draw_view as appropriate.
- *
- * Semantics when honored:
- *
- *   enabled  -> The backend's draw_view runs Quake's SW
- *               rasterizer in a GPU compute shader,
- *               writing the same per-span affine-textured
- *               surface-cached palette-indexed pixels the
- *               CPU SW rasterizer would write to
- *               vid.buffer, but at GPU speed.  Output is
- *               pixel-identical to the SW renderer at the
- *               same resolution (`tyrquake_resolution`).
- *
- *   disabled -> The backend's draw_view records the 3D
- *               view via traditional Vulkan / D3D12 / GL /
- *               Metal graphics pipelines with hardware
- *               rasterization, depth buffer, texture
- *               filtering, etc.  Visually different from
- *               SW (cleaner edges, filtered textures) but
- *               can be faster still.
- *
- * Default is `enabled` -- matches the existing Vulkan-
- * backend behaviour (which runs R_RenderView on the CPU
- * and gives SW-look output) more closely than the
- * graphics path, and lines up with Lib's preference
- * statement that compute is the marquee mode. */
+/* The `tyrquake_compute_rendering` core option: on Vulkan and Direct3D 12 the
+ * picture is the software renderer's, made by compute shaders (hw_compute.c),
+ * and not the hardware rasteriser's. */
 extern qboolean g_rhi_compute_rendering;
 
 /* Backend-selection entry point, called from retro_load_game

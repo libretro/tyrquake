@@ -204,6 +204,38 @@ typedef struct hw_device_s {
     int      (*vb_done)(int vb, unsigned used);
 } hw_device_t;
 
+/* The software renderer's picture made by compute shaders (hw_compute.c)
+ * goes through the same devices: a frame is then no list of draws but these
+ * jobs, and cs_final's triangle over the image.  What they work with is one
+ * buffer of the frame's own, which the CPU writes, and two that the device
+ * keeps.  Vulkan and Direct3D 12. */
+#define HW_CS_DATA_SIZE (16u * 1024u * 1024u)   /* the slot's staging memory */
+enum { HW_CS_SPANS, HW_CS_PIXELS, HW_CS_COUNT };
+
+typedef struct hw_cs_job_s {
+    unsigned what;         /* HW_CS_* */
+    unsigned groups;
+    unsigned push[8];      /* the shader's constants */
+} hw_cs_job_t;
+
+typedef struct hw_cs_copy_s {
+    unsigned from, to, size;    /* in bytes: in data, in texels */
+} hw_cs_copy_t;
+
+typedef struct hw_cs_s {
+    /* Set before the device comes up: how large to make the two, in bytes */
+    unsigned frame_size, texels_size;
+    /* The device's, from a frame_begin on */
+    unsigned char *data;
+    /* For frame_end.  Jobs are done one after another, after the copies. */
+    const hw_cs_copy_t *copies;
+    const hw_cs_job_t *jobs;
+    unsigned num_copies, num_jobs;
+    unsigned final_push[8];
+} hw_cs_t;
+/* NULL: the devices rasterise */
+extern hw_cs_t *hw_cs;
+
 extern const hw_device_t hw_device_vulkan;
 extern const hw_device_t hw_device_d3d9;
 extern const hw_device_t hw_device_d3d11;

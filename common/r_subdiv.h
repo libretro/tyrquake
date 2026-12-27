@@ -53,14 +53,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  *   memory") once several subdivided monsters became visible.  This
  *   cap reproduces the SW-only working behaviour byte-for-byte.
  *
- * - RHI cap (65536 verts / 131072 tris): for the Vulkan compute path.
- *   The GPU-side dispatch absorbs the larger mesh without per-frame
- *   CPU rasterisation cost (the SW raster's spans-and-edges cost
- *   grew quadratically with triangle count for large models;
- *   alias.comp's per-pixel barycentric cost grows only with screen
- *   coverage).  At the higher cap the user-facing r_polysubdiv slider
- *   genuinely takes effect at all three levels for mid-size monsters
- *   (~500 source verts) and at levels 1-2 for max-size source meshes.
+ * - RHI cap (65536 verts / 131072 tris): for a hardware rasteriser,
+ *   which takes the larger mesh without per-frame CPU rasterisation cost.
+ *   At the higher cap the user-facing r_polysubdiv slider genuinely takes
+ *   effect at all three levels for mid-size monsters (~500 source verts)
+ *   and at levels 1-2 for max-size source meshes.
  *
  * Practical effect on the user-facing setting:
  *   - SW path:  3 passes on small models (~150 source verts), 2 on

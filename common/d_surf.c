@@ -128,6 +128,7 @@ D_FlushCaches(void)
       return;
 
    GpuWalls_Wanted();	/* (while the blocks are there) */
+   GpuWalls_Forget();
 
    for (c = sc_base; c; c = c->next)
    {

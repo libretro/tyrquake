@@ -86,6 +86,18 @@ int r_turb_ztest = 0;
 
 void D_DrawTurbulent8Span(void);
 
+/* Which of the @size pixels of a picture is where of the @shown and a few
+ * more that it ripples over, @out: WARP_LINE(shown) */
+void
+D_WarpLine(int *out, int size, int shown)
+{
+   const float ratio = size / (float)shown;
+   int i;
+
+   for (i = 0; i < WARP_LINE(shown); i++)
+      out[i] = (int)((float)i * ratio * size / (size + TURB_SCREEN_AMP * 2));
+}
+
 /*
 =============
 D_WarpScreen
@@ -106,9 +118,6 @@ D_WarpScreen(void)
    int w = r_refdef.vrect.width;
    int h = r_refdef.vrect.height;
 
-   float wratio = w / (float)scr_vrect.width;
-   float hratio = h / (float)scr_vrect.height;
-
    /* Cached row pointer / column tables. The values only depend on the
     * current refdef/screen rectangles, so rebuild the tables only when
     * those change. This avoids two malloc()/free() pairs every frame
@@ -121,8 +130,9 @@ D_WarpScreen(void)
    static int   cached_vrect_x, cached_vrect_y;
    static int   cached_screenwidth;
 
-   int screen_h = scr_vrect.height + TURB_SCREEN_AMP * 2;
-   int screen_w = scr_vrect.width  + TURB_SCREEN_AMP * 2;
+   static int rows[WARP_LINE(MAXHEIGHT)];
+   int screen_h = WARP_LINE(scr_vrect.height);
+   int screen_w = WARP_LINE(scr_vrect.width);
 
    if (rowptr == NULL
        || cached_w != w || cached_h != h
@@ -135,17 +145,12 @@ D_WarpScreen(void)
       rowptr       = (byte **)malloc(screen_h * sizeof(byte *));
       column_cache = (int   *)malloc(screen_w * sizeof(int));
 
+      D_WarpLine(rows, h, scr_vrect.height);
       for (v = 0; v < screen_h; v++)
-      {
-         rowptr[v] = d_viewbuffer + (r_refdef.vrect.y * screenwidth) +
-            (screenwidth * (int)((float)v * hratio * h /
-                                 (h + TURB_SCREEN_AMP * 2)));
-      }
+         rowptr[v] = d_viewbuffer + (r_refdef.vrect.y + rows[v]) * screenwidth;
+      D_WarpLine(column_cache, w, scr_vrect.width);
       for (u = 0; u < screen_w; u++)
-      {
-         column_cache[u] = r_refdef.vrect.x +
-            (int)((float)u * wratio * w / (w + TURB_SCREEN_AMP * 2));
-      }
+         column_cache[u] += r_refdef.vrect.x;
 
       cached_w = w; cached_h = h;
       cached_scr_w = scr_vrect.width; cached_scr_h = scr_vrect.height;

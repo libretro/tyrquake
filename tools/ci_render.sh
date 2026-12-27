@@ -281,6 +281,15 @@ on_metal options "metal"    ""
 on_d3d9 options "d3d9"      ""
 on_d3d11 options "d3d11"      ""
 on_d3d12 options "d3d12"      ""
+# (and with the compute renderer, whose frames are skipped too where the
+# GPU has fallen behind)
+dx12_compute() {
+    options "d3d12 compute" "" "$@" --opt tyrquake_compute_rendering=enabled \
+        --expect "direct3d12 compute"
+    run "d3d12 compute, GPU behind" "HL_BUSY_FENCE=10" "$@" \
+        --opt tyrquake_compute_rendering=enabled --expect "direct3d12 compute"
+}
+on_d3d12 dx12_compute
 options "opengl core"       "" --glcore --opt tyrquake_renderer=opengl
 options "opengl arb2"       "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 options "opengl fixed"      "brightness contrast r_phongshading" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
@@ -354,21 +363,29 @@ box "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode
 # and lava, the sky of the level a session starts with, a view from under
 # water, Phong shading.  Two sums in single precision that round the other
 # way are a few pixels.
+same_as() {         # <name> <size, frames and which> <arguments...>
+    what="$1"; seen="$2"; shift 2
+    case "$*" in *--vulkan*) on=vulkan ;; *) on=direct3d12 ;; esac
+    rm -f "${OUT}"/same_as_*
+    run "${what}, ${on} compute" "" "$@" --opt tyrquake_compute_rendering=enabled \
+        --expect "${on} compute" ${seen} --out "${OUT}/same_as"
+    rm -f "${OUT}"/same_as_00000.ppm
+    if python3 tools/frames_same.py "${OUT}/same_sw" "${OUT}/same_as" 12 \
+           > "${OUT}/log" 2>&1; then
+        echo "ok    ${what}, the same picture, ${on}"
+    else
+        echo "FAIL  ${what}, the same picture, ${on}"
+        tail -5 "${OUT}/log"
+        fail=1
+    fi
+}
 same() {
     CFG="$2"
     SEEN="--opt tyrquake_resolution=${5:-320x240} --frames $3 --near 4 --dump $4"
     run "$1, software"       "" ${SEEN} --out "${OUT}/same_sw" --expect software
-    run "$1, vulkan compute" "" --vulkan --validate \
-        --opt tyrquake_compute_rendering=enabled ${SEEN} \
-        --out "${OUT}/same_vk" --expect "vulkan compute"
-    rm -f "${OUT}"/same_*_00000.ppm
-    if python3 tools/frames_same.py "${OUT}/same_sw" "${OUT}/same_vk" 12 > "${OUT}/log" 2>&1; then
-        echo "ok    $1, the same picture"
-    else
-        echo "FAIL  $1, the same picture"
-        tail -5 "${OUT}/log"
-        fail=1
-    fi
+    rm -f "${OUT}"/same_sw_00000.ppm
+    same_as "$1" "${SEEN}" --vulkan --validate
+    on_d3d12 same_as "$1" "${SEEN}"
     rm -f "${OUT}"/same_*
     CFG='playdemo demo1\n'
 }

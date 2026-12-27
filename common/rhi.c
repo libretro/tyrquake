@@ -31,23 +31,7 @@
 
 const render_backend_t *g_rhi = NULL;
 
-/* User preference (Phase 5 scaffolding) for the 3D-
- * rendering path on backends that support compute
- * shaders.  Default is `true` (Quake-on-compute, SW-look
- * via GPU) -- the libretro layer overwrites this from
- * the `tyrquake_compute_rendering` core option at
- * startup / update.  Read by individual backends in
- * their init / draw_view paths; backends without
- * compute support simply ignore it.
- *
- * Note: this is a *preference*, not a capability flag.
- * Future code that wants to know whether the active
- * backend actually honors the request should query the
- * backend rather than read this directly (no such
- * query exists yet -- the scaffolding lands the
- * preference; capability reporting comes when the
- * second compute-capable backend lands and there's
- * something to disambiguate). */
+/* (rhi.h) */
 qboolean g_rhi_compute_rendering = false;
 
 /* environ_cb / log_cb are owned by libretro.c.  Same extern
@@ -65,14 +49,20 @@ extern retro_log_printf_t  log_cb;
 static const render_backend_t *
 rhi_vulkan_backend(void)
 {
-    return g_rhi_compute_rendering ? &g_rhi_backend_vk : &g_rhi_backend_hw_vk;
+    return g_rhi_compute_rendering ? &g_rhi_backend_cs_vk : &g_rhi_backend_hw_vk;
+}
+
+static const render_backend_t *
+rhi_d3d12_backend(void)
+{
+    return g_rhi_compute_rendering ? &g_rhi_backend_cs_d3d12 : &g_rhi_backend_hw_d3d12;
 }
 
 /* Whether the build has the device a backend draws with. */
 static qboolean
 rhi_compiled_in(const render_backend_t *b)
 {
-    if (b == &g_rhi_backend_vk || b == &g_rhi_backend_hw_vk)
+    if (b == &g_rhi_backend_hw_vk || b == &g_rhi_backend_cs_vk)
 #ifdef RHI_HAVE_VULKAN
         return true;
 #else
@@ -96,7 +86,7 @@ rhi_compiled_in(const render_backend_t *b)
 #else
         return false;
 #endif
-    if (b == &g_rhi_backend_hw_d3d12)
+    if (b == &g_rhi_backend_hw_d3d12 || b == &g_rhi_backend_cs_d3d12)
 #ifdef RHI_HAVE_D3D12
         return true;
 #else
@@ -141,7 +131,7 @@ rhi_pick_backend(void)
     if (value && strcmp(value, "d3d11") == 0)
         return &g_rhi_backend_hw_d3d11;
     if (value && strcmp(value, "d3d12") == 0)
-        return &g_rhi_backend_hw_d3d12;
+        return rhi_d3d12_backend();
     if (value && strcmp(value, "deko3d") == 0)
         return &g_rhi_backend_hw_deko3d;
     if (value && strcmp(value, "metal") == 0)
@@ -163,7 +153,7 @@ rhi_pick_backend(void)
         case RETRO_HW_CONTEXT_D3D11:
             return &g_rhi_backend_hw_d3d11;
         case RETRO_HW_CONTEXT_D3D12:
-            return &g_rhi_backend_hw_d3d12;
+            return rhi_d3d12_backend();
         case RETRO_HW_CONTEXT_DEKO3D:
             return &g_rhi_backend_hw_deko3d;
         case RETRO_HW_CONTEXT_METAL:

@@ -204,6 +204,8 @@ qboolean R_AliasCheckBBox(entity_t *e);
 
 #define	TURB_SURF_AMP	8*0x10000
 #define	TURB_SCREEN_AMP	3
+#define	WARP_LINE(shown) ((shown) + TURB_SCREEN_AMP * 2)
+void D_WarpLine(int *out, int size, int shown);
 #define	TURB_SPEED	20
 
 /* ========================================================= */

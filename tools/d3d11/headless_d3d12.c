@@ -16,7 +16,9 @@
  *
  * It holds the core to what a real one would: a call that fails, a list that
  * cannot be closed, a wait for the device in retro_run, shader bytecode whose checksum is wrong or missing (which
- * Windows refuses), a barrier from a state a target or a texture is not in.
+ * Windows refuses), a barrier from a state a target or a texture is not in, a
+ * buffer used as what it is not at the time, a dispatch that meets what the
+ * one before it wrote with no barrier between them.
  * The exit code is headless.c's: 3 for an error, 4 where --expect was not
  * seen, 6 with no picture.
  */
@@ -254,10 +256,13 @@ static HRESULT WINAPI hld_SetEventOnCompletion(ID3D12Fence *f, UINT64 value, HAN
    return hld_freal.SetEventOnCompletion(f, value, event);
 }
 
+static bool hld_wrote;             /* a dispatch has, since the last barrier */
+
 static void WINAPI hld_ResourceBarrier(ID3D12GraphicsCommandList *l, UINT n, const D3D12_RESOURCE_BARRIER *b)
 {
    UINT i;
    unsigned k;
+   hld_wrote = false;
    for (i = 0; i < n; i++)
    {
       const D3D12_RESOURCE_TRANSITION_BARRIER *t = &b[i].Transition;
@@ -278,8 +283,75 @@ static void WINAPI hld_ResourceBarrier(ID3D12GraphicsCommandList *l, UINT n, con
    hld_lreal.ResourceBarrier(l, n, b);
 }
 
+/* A buffer is in no state when a list begins, and comes to be in one by being
+ * used, or in more than one where they only read. */
+#define HLD_READS (D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE \
+      | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE)
+static void hld_buffer(const ID3D12Resource *res, UINT64 at, D3D12_RESOURCE_STATES as)
+{
+   unsigned k;
+   for (k = 0; k < hld_states_n; k++)
+   {
+      const D3D12_RESOURCE_STATES is = hld_states[k].state;
+      if (!hld_states[k].at || (res ? hld_states[k].res != res
+               : at < hld_states[k].at || at >= hld_states[k].at + hld_states[k].size))
+         continue;
+      if (!is || (!(is & ~HLD_READS) && !(as & ~HLD_READS)))
+         hld_states[k].state |= as;
+      else if ((is & as) != as)
+         hld_error("a buffer in state 0x%x is used as 0x%x", (unsigned)is, (unsigned)as);
+      hld_states[k].used = hld_core_value + 1;
+      return;
+   }
+   hld_error("no buffer is there");
+}
+
+static void WINAPI hld_CopyBufferRegion(ID3D12GraphicsCommandList *l, ID3D12Resource *to, UINT64 at,
+      ID3D12Resource *from, UINT64 from_at, UINT64 n)
+{
+   hld_buffer(to, 0, D3D12_RESOURCE_STATE_COPY_DEST);
+   hld_buffer(from, 0, D3D12_RESOURCE_STATE_COPY_SOURCE);
+   hld_lreal.CopyBufferRegion(l, to, at, from, from_at, n);
+}
+static void WINAPI hld_SetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList *l, UINT root, D3D12_GPU_VIRTUAL_ADDRESS at)
+{
+   hld_buffer(NULL, at, D3D12_RESOURCE_STATE_UNORDERED_ACCESS);
+   hld_lreal.SetComputeRootUnorderedAccessView(l, root, at);
+}
+static void WINAPI hld_SetComputeRootShaderResourceView(ID3D12GraphicsCommandList *l, UINT root, D3D12_GPU_VIRTUAL_ADDRESS at)
+{
+   hld_buffer(NULL, at, D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE);
+   hld_lreal.SetComputeRootShaderResourceView(l, root, at);
+}
+static void WINAPI hld_SetGraphicsRootShaderResourceView(ID3D12GraphicsCommandList *l, UINT root, D3D12_GPU_VIRTUAL_ADDRESS at)
+{
+   hld_buffer(NULL, at, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+   hld_lreal.SetGraphicsRootShaderResourceView(l, root, at);
+}
+static void WINAPI hld_Dispatch(ID3D12GraphicsCommandList *l, UINT x, UINT y, UINT z)
+{
+   if (hld_wrote)
+      hld_error("no barrier between two dispatches");
+   if (!x || x > 65535 || !y || !z)
+      hld_error("a dispatch of %u groups", x);
+   hld_wrote = true;
+   hld_draws++;
+   hld_lreal.Dispatch(l, x, y, z);
+}
+static HRESULT WINAPI hld_CreateComputePipelineState(ID3D12Device *d,
+      const D3D12_COMPUTE_PIPELINE_STATE_DESC *desc, REFIID iid, void **to)
+{
+   hld_bytecode(desc->CS.pShaderBytecode, desc->CS.BytecodeLength);
+   return hld_result(hld_real.CreateComputePipelineState(d, desc, iid, to), "CreateComputePipelineState");
+}
+
 static HRESULT WINAPI hld_Close(ID3D12GraphicsCommandList *l)
 {
+   unsigned k;
+   for (k = 0; k < hld_states_n; k++)
+      if (hld_states[k].at && hld_states[k].state != D3D12_RESOURCE_STATE_GENERIC_READ)
+         hld_states[k].state = D3D12_RESOURCE_STATE_COMMON;
+   hld_wrote = false;
    return hld_result(hld_lreal.Close(l), "Close");
 }
 static void WINAPI hld_DrawIndexedInstanced(ID3D12GraphicsCommandList *l, UINT n, UINT many, UINT first, INT base, UINT at)
@@ -303,6 +375,11 @@ static HRESULT WINAPI hld_CreateCommandList(ID3D12Device *d, UINT mask, D3D12_CO
          hld_lheld.ResourceBarrier      = hld_ResourceBarrier;
          hld_lheld.DrawIndexedInstanced = hld_DrawIndexedInstanced;
          hld_lheld.IASetVertexBuffers   = hld_IASetVertexBuffers;
+         hld_lheld.CopyBufferRegion     = hld_CopyBufferRegion;
+         hld_lheld.Dispatch             = hld_Dispatch;
+         hld_lheld.SetComputeRootUnorderedAccessView = hld_SetComputeRootUnorderedAccessView;
+         hld_lheld.SetComputeRootShaderResourceView  = hld_SetComputeRootShaderResourceView;
+         hld_lheld.SetGraphicsRootShaderResourceView = hld_SetGraphicsRootShaderResourceView;
          hld_lheld.SetGraphicsRootDescriptorTable = hld_SetGraphicsRootDescriptorTable;
          hld_table((void *)l->lpVtbl, &hld_lheld, sizeof(hld_lheld));
       }
@@ -397,6 +474,7 @@ static int hld_start(void)
    hld_real = hld_held = *hld_dev->lpVtbl;
    hld_held.CreateCommittedResource     = hld_CreateCommittedResource;
    hld_held.CreateGraphicsPipelineState = hld_CreateGraphicsPipelineState;
+   hld_held.CreateComputePipelineState  = hld_CreateComputePipelineState;
    hld_held.CreateRootSignature         = hld_CreateRootSignature;
    hld_held.CreateCommandList           = hld_CreateCommandList;
    hld_held.CreateDescriptorHeap        = hld_CreateDescriptorHeap;

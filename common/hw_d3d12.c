@@ -22,6 +22,10 @@
 #include <libretro.h>
 #include <libretro_d3d12.h>
 
+#include "shaders/generated/dxil/cs_spans_cs.h"
+#include "shaders/generated/dxil/cs_pixels_cs.h"
+#include "shaders/generated/dxil/cs_final_vs.h"
+#include "shaders/generated/dxil/cs_final_fs.h"
 #include "shaders/generated/dxil/hw_vs.h"
 #include "shaders/generated/dxil/hw_model_vs.h"
 #include "shaders/generated/dxil/hw_particle_vs.h"
@@ -53,7 +57,7 @@ static const GUID d12_iid_rootsig   = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5
 
 #define D12_MAX_SLOTS    8
 #define D12_MAX_VBS      16
-#define D12_STAGING_SIZE (16u * 1024u * 1024u)
+#define D12_STAGING_SIZE HW_CS_DATA_SIZE
 #define D12_MAX_EXTRA    64
 #define D12_VIEWS        (HW_MAX_TEXTURES * 2)  /* as many in use as let go of */
 #define D12_MAX_DEAD     (D12_VIEWS + 256)
@@ -108,6 +112,10 @@ static int                 d12_w, d12_h;
 static d12_tex_t           d12_tex[HW_MAX_TEXTURES];
 static ID3D12Resource     *d12_vbs[D12_MAX_VBS];
 static unsigned            d12_vb_bytes[D12_MAX_VBS];
+/* The compute renderer's (hw_cs_t) */
+static ID3D12RootSignature *d12_cs_rootsig;
+static ID3D12PipelineState *d12_cs_pso[HW_CS_COUNT], *d12_cs_final;
+static ID3D12Resource      *d12_cs_frame, *d12_cs_texels;
 
 #define D12_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
 
@@ -165,8 +173,9 @@ static struct {
 } d12_dead[D12_MAX_DEAD];
 static unsigned d12_dead_first, d12_num_dead;
 
-static ID3D12Resource *d12_buffer(UINT64 size, qboolean upload, void **ptr,
-                                  D3D12_RESOURCE_STATES state)
+static ID3D12Resource *d12_buffer_flags(UINT64 size, qboolean upload, void **ptr,
+                                        D3D12_RESOURCE_STATES state,
+                                        D3D12_RESOURCE_FLAGS flags)
 {
     D3D12_HEAP_PROPERTIES hp;
     D3D12_RESOURCE_DESC rd;
@@ -181,6 +190,7 @@ static ID3D12Resource *d12_buffer(UINT64 size, qboolean upload, void **ptr,
     rd.DepthOrArraySize = 1;
     rd.MipLevels        = 1;
     rd.SampleDesc.Count = 1;
+    rd.Flags            = flags;
     rd.Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
     if (FAILED(ID3D12Device_CreateCommittedResource(d12_dev, &hp, D3D12_HEAP_FLAG_NONE,
                     &rd, upload ? D3D12_RESOURCE_STATE_GENERIC_READ : state, NULL,
@@ -192,6 +202,12 @@ static ID3D12Resource *d12_buffer(UINT64 size, qboolean upload, void **ptr,
         return NULL;
     }
     return res;
+}
+
+static ID3D12Resource *d12_buffer(UINT64 size, qboolean upload, void **ptr,
+                                  D3D12_RESOURCE_STATES state)
+{
+    return d12_buffer_flags(size, upload, ptr, state, D3D12_RESOURCE_FLAG_NONE);
 }
 
 static ID3D12Resource *d12_texture(int w, int h, int levels, DXGI_FORMAT format,
@@ -610,7 +626,7 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         return false;
     d12_ring++;
 
-    if (d12_up && d12_up->get_request)
+    if (d12_up && d12_up->get_request && !hw_cs)
     {
         struct retro_hw_upscaler_request rq;
         memset(&rq, 0, sizeof(rq));
@@ -660,6 +676,8 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
 
     d12_cur        = s;
     d12_cur_index  = index;
+    if (hw_cs)
+        hw_cs->data = (unsigned char *)s->staging_ptr;
     frame->verts   = (hw_vertex_t *)s->verts_ptr;
     frame->indices = (unsigned *)s->indices_ptr;
     /* The blocks are written straight into the slot's constant buffer. */
@@ -725,6 +743,51 @@ static void d12_bind_vertices(d12_slot_t *s, const hw_draw_t *d, unsigned num_ve
     }
 }
 
+/* The compute renderer's frame: the view is made in its buffer.  (Both
+ * buffers are in no state again when the list is done, as buffers are, and
+ * come to be in their first one by being used.) */
+static void d12_cs_record(d12_slot_t *s)
+{
+    ID3D12GraphicsCommandList *l = s->list;
+    unsigned i;
+
+    for (i = 0; i < hw_cs->num_copies; i++)
+        ID3D12GraphicsCommandList_CopyBufferRegion(l, d12_cs_texels, hw_cs->copies[i].to,
+                s->staging, hw_cs->copies[i].from, hw_cs->copies[i].size);
+    if (hw_cs->num_copies)
+        d12_transition(d12_cs_texels, 0, D3D12_RESOURCE_STATE_COPY_DEST,
+                       D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE
+                       | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    if (!hw_cs->num_jobs)
+        return;
+    ID3D12GraphicsCommandList_SetComputeRootSignature(l, d12_cs_rootsig);
+    ID3D12GraphicsCommandList_SetComputeRootUnorderedAccessView(l, 1,
+            ID3D12Resource_GetGPUVirtualAddress(d12_cs_frame));
+    ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(l, 3,
+            ID3D12Resource_GetGPUVirtualAddress(s->staging));
+    ID3D12GraphicsCommandList_SetComputeRootShaderResourceView(l, 4,
+            ID3D12Resource_GetGPUVirtualAddress(d12_cs_texels));
+    for (i = 0; i < hw_cs->num_jobs; i++)
+    {
+        const hw_cs_job_t *j = &hw_cs->jobs[i];
+
+        if (i)
+        {
+            D3D12_RESOURCE_BARRIER b;
+            memset(&b, 0, sizeof(b));
+            b.Type          = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+            b.UAV.pResource = d12_cs_frame;
+            ID3D12GraphicsCommandList_ResourceBarrier(l, 1, &b);
+        }
+        if (!i || j->what != j[-1].what)
+            ID3D12GraphicsCommandList_SetPipelineState(l, d12_cs_pso[j->what]);
+        ID3D12GraphicsCommandList_SetComputeRoot32BitConstants(l, 0, 8, j->push, 0);
+        ID3D12GraphicsCommandList_Dispatch(l, j->groups, 1, 1);
+    }
+    d12_transition(d12_cs_frame, 0, D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
 static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                             unsigned num_verts, unsigned num_indices,
                             unsigned num_consts, const int *scissor)
@@ -747,6 +810,8 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (!s)
         return;
     l = s->list;
+    if (hw_cs)
+        d12_cs_record(s);
 
     rtv    = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2);
     mv_rtv = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2 + 1);
@@ -779,6 +844,20 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     ID3D12GraphicsCommandList_SetDescriptorHeaps(l, 2, heaps);
     ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, d12_rootsig);
     ID3D12GraphicsCommandList_IASetPrimitiveTopology(l, D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    if (hw_cs)
+    {
+        ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, d12_cs_rootsig);
+        ID3D12GraphicsCommandList_SetPipelineState(l, d12_cs_final);
+        ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[0]);
+        ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(l, 0, 8, hw_cs->final_push, 0);
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(l, 2,
+                ID3D12Resource_GetGPUVirtualAddress(d12_cs_frame));
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(l, 3,
+                ID3D12Resource_GetGPUVirtualAddress(s->staging));
+        ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(l, 4,
+                ID3D12Resource_GetGPUVirtualAddress(d12_cs_texels));
+        ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+    }
     ibv.BufferLocation = ID3D12Resource_GetGPUVirtualAddress(s->indices);
     ibv.SizeInBytes    = (num_indices ? num_indices : 1) * (UINT)sizeof(unsigned);
     ibv.Format         = DXGI_FORMAT_R32_UINT;
@@ -980,6 +1059,12 @@ static void d12_resources_destroy(void)
     D12_RELEASE(d12_mv_pso);
     for (i = 0; i < HW_IN_COUNT; i++)
         D12_RELEASE(d12_motion_pso[i]);
+    for (i = 0; i < HW_CS_COUNT; i++)
+        D12_RELEASE(d12_cs_pso[i]);
+    D12_RELEASE(d12_cs_final);
+    D12_RELEASE(d12_cs_rootsig);
+    D12_RELEASE(d12_cs_frame);
+    D12_RELEASE(d12_cs_texels);
     D12_RELEASE(d12_rootsig);
     D12_RELEASE(d12_srv_heap);
     D12_RELEASE(d12_sampler_heap);
@@ -1008,20 +1093,60 @@ static ID3D12DescriptorHeap *d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE type, UINT coun
 typedef HRESULT (WINAPI *d12_serialize_t)(const D3D12_ROOT_SIGNATURE_DESC *,
         D3D_ROOT_SIGNATURE_VERSION, ID3DBlob **, ID3DBlob **);
 
-static qboolean d12_rootsig_create(void)
+static qboolean d12_rootsig_make(const D3D12_ROOT_SIGNATURE_DESC *desc,
+                                 ID3D12RootSignature **sig)
 {
-    D3D12_DESCRIPTOR_RANGE ranges[4];
-    D3D12_ROOT_PARAMETER params[5];
-    D3D12_ROOT_SIGNATURE_DESC desc;
     ID3DBlob *blob = NULL, *err = NULL;
     HMODULE dll = GetModuleHandleA("d3d12.dll");
     d12_serialize_t serialize = dll
         ? (d12_serialize_t)(void *)GetProcAddress(dll, "D3D12SerializeRootSignature") : NULL;
     HRESULT hr;
-    int i;
 
     if (!serialize)
         return false;
+    hr = serialize(desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err);
+    if (err)
+        ID3D10Blob_Release(err);
+    if (FAILED(hr) || !blob)
+        return false;
+    hr = ID3D12Device_CreateRootSignature(d12_dev, 0, ID3D10Blob_GetBufferPointer(blob),
+            ID3D10Blob_GetBufferSize(blob), &d12_iid_rootsig, (void **)sig);
+    ID3D10Blob_Release(blob);
+    return SUCCEEDED(hr);
+}
+
+/* The compute renderer's: the constants in b1, u0, and t0 to t2 */
+static qboolean d12_cs_rootsig_create(void)
+{
+    D3D12_ROOT_PARAMETER params[5];
+    D3D12_ROOT_SIGNATURE_DESC desc;
+    int i;
+
+    memset(params, 0, sizeof(params));
+    params[0].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
+    params[0].Constants.ShaderRegister = 1;
+    params[0].Constants.Num32BitValues = 8;
+    params[1].ParameterType            = D3D12_ROOT_PARAMETER_TYPE_UAV;
+    for (i = 0; i < 3; i++)
+    {
+        params[2 + i].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_SRV;
+        params[2 + i].Descriptor.ShaderRegister = (UINT)i;
+    }
+    for (i = 0; i < 5; i++)
+        params[i].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
+    memset(&desc, 0, sizeof(desc));
+    desc.NumParameters = 5;
+    desc.pParameters   = params;
+    return d12_rootsig_make(&desc, &d12_cs_rootsig);
+}
+
+static qboolean d12_rootsig_create(void)
+{
+    D3D12_DESCRIPTOR_RANGE ranges[4];
+    D3D12_ROOT_PARAMETER params[5];
+    D3D12_ROOT_SIGNATURE_DESC desc;
+    int i;
+
     memset(ranges, 0, sizeof(ranges));
     memset(params, 0, sizeof(params));
     params[0].ParameterType             = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -1043,21 +1168,14 @@ static qboolean d12_rootsig_create(void)
     desc.NumParameters = 5;
     desc.pParameters   = params;
     desc.Flags         = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT;
-    hr = serialize(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &blob, &err);
-    if (err)
-        ID3D10Blob_Release(err);
-    if (FAILED(hr) || !blob)
-        return false;
-    hr = ID3D12Device_CreateRootSignature(d12_dev, 0, ID3D10Blob_GetBufferPointer(blob),
-            ID3D10Blob_GetBufferSize(blob), &d12_iid_rootsig, (void **)&d12_rootsig);
-    ID3D10Blob_Release(blob);
-    return SUCCEEDED(hr);
+    return d12_rootsig_make(&desc, &d12_rootsig);
 }
 
 static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
                                          const void *fs, size_t fs_len,
                                          const hw_pipe_desc_t *p, DXGI_FORMAT rt,
-                                         qboolean vertex_input, qboolean depth_target)
+                                         qboolean vertex_input, qboolean depth_target,
+                                         ID3D12RootSignature *rootsig)
 {
     static const D3D12_INPUT_ELEMENT_DESC elems[4] = {
         { "TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0 },
@@ -1090,7 +1208,7 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     ID3D12PipelineState *pso = NULL;
 
     memset(&d, 0, sizeof(d));
-    d.pRootSignature     = d12_rootsig;
+    d.pRootSignature     = rootsig;
     d.VS.pShaderBytecode = vs;
     d.VS.BytecodeLength  = vs_len;
     d.PS.pShaderBytecode = fs;
@@ -1132,6 +1250,38 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     d.SampleDesc.Count      = 1;
     ID3D12Device_CreateGraphicsPipelineState(d12_dev, &d, &d12_iid_pso, (void **)&pso);
     return pso;
+}
+
+static qboolean d12_cs_create(void)
+{
+    static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
+    static const void *const code[HW_CS_COUNT] = { dxil_cs_spans_cs, dxil_cs_pixels_cs };
+    static const size_t len[HW_CS_COUNT] = {
+        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs)
+    };
+    unsigned i;
+
+    d12_cs_frame  = d12_buffer_flags(hw_cs->frame_size, false, NULL,
+            D3D12_RESOURCE_STATE_COMMON, D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS);
+    d12_cs_texels = d12_buffer(hw_cs->texels_size, false, NULL, D3D12_RESOURCE_STATE_COMMON);
+    if (!d12_cs_frame || !d12_cs_texels || !d12_cs_rootsig_create())
+        return false;
+    for (i = 0; i < HW_CS_COUNT; i++)
+    {
+        D3D12_COMPUTE_PIPELINE_STATE_DESC d;
+
+        memset(&d, 0, sizeof(d));
+        d.pRootSignature     = d12_cs_rootsig;
+        d.CS.pShaderBytecode = code[i];
+        d.CS.BytecodeLength  = len[i];
+        if (FAILED(ID3D12Device_CreateComputePipelineState(d12_dev, &d, &d12_iid_pso,
+                        (void **)&d12_cs_pso[i])))
+            return false;
+    }
+    d12_cs_final = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_final_fs,
+                                sizeof(dxil_cs_final_fs), &final_desc,
+                                DXGI_FORMAT_R8G8B8A8_UNORM, false, true, d12_cs_rootsig);
+    return d12_cs_final != NULL;
 }
 
 static qboolean d12_resources_create(void)
@@ -1203,25 +1353,25 @@ static qboolean d12_resources_create(void)
         const hw_pipe_desc_t *p = &hw_pipe_desc[i];
         d12_pso[i] = d12_pipeline(vs[p->input], vs_len[p->input],
                                   fs[p->fs], fs_len[p->fs], p,
-                                  DXGI_FORMAT_R8G8B8A8_UNORM, true, true);
+                                  DXGI_FORMAT_R8G8B8A8_UNORM, true, true, d12_rootsig);
         if (!d12_pso[i])
             return false;
     }
     d12_mv_pso = d12_pipeline(dxil_hw_mv_vs, sizeof(dxil_hw_mv_vs), dxil_hw_mv_fs,
                               sizeof(dxil_hw_mv_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, false,
-                              false);
+                              false, d12_rootsig);
     if (!d12_mv_pso)
         return false;
     d12_motion_pso[0] = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[0],
-            DXGI_FORMAT_R16G16_FLOAT, true, false);
+            DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
     d12_motion_pso[1] = d12_pipeline(dxil_hw_motion_model_vs, sizeof(dxil_hw_motion_model_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[1],
-            DXGI_FORMAT_R16G16_FLOAT, true, false);
+            DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
     d12_motion_pso[2] = d12_pipeline(dxil_hw_motion_particle_vs,
             sizeof(dxil_hw_motion_particle_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[2],
-            DXGI_FORMAT_R16G16_FLOAT, true, false);
+            DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
     if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2])
         return false;
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
@@ -1254,7 +1404,7 @@ static qboolean d12_resources_create(void)
         if (!s->verts || !s->indices || !s->consts || !s->staging)
             return false;
     }
-    return true;
+    return !hw_cs || d12_cs_create();
 }
 
 static void hwd12_context_destroy(void)

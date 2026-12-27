@@ -1,0 +1,215 @@
+/*
+ * All that the software renderer draws in spans (gpu_walls.h), an invocation
+ * for each piece of one: the world's surfaces as D_DrawSpans16Qb,
+ * D_DrawSpans16QbDither and D_DrawZSpans do them, liquids as Turbulent8 and
+ * the sky as D_DrawSkyScans8, step for step.  No pixel is twice in one
+ * dispatch, and there is a barrier between any two.
+ *
+ * What the CPU adds up along a span is added up here too, from its first
+ * pixel, so that it is rounded where it is there.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 The libretro team
+ */
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+/* The view: a pixel's colour, and its depth << 16 */
+layout(set = 0, binding = 0, std430) buffer Frame { uint frame[]; };
+/* What the CPU hands over (hw_compute.c has where), and the texels */
+layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
+
+/* a: the first piece, how many, the view's width
+ * b: where in data the pieces, the surfaces and the waves are */
+layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
+
+const uint DITHER = 1u, PLAIN = 2u, TURB = 8u, ZTEST = 16u, SKY = 32u;
+
+uint texel(uint at)
+{
+    return (texels[at >> 2] >> ((at & 3u) * 8u)) & 255u;
+}
+
+float real(uint at)
+{
+    return uintBitsToFloat(data[at]);
+}
+
+/* d_scan.c's dither_kernel[][][] */
+ivec2 kernel(int i)
+{
+    return i == 0 ? ivec2(16384, 0) : i == 1 ? ivec2(49152, 32768)
+         : i == 2 ? ivec2(32768, 49152) : ivec2(0, 16384);
+}
+
+/* and its bayer4[][] */
+uint bayer(int x, int y)
+{
+    int a = x ^ y;
+    int i = ((a & 1) << 3) | ((y & 1) << 2) | (a & 2) | ((y >> 1) & 1);
+    return uint(i) * 16u;
+}
+
+/* D_Sky_uv_To_st: s and t of the layer behind, then of the one before it */
+ivec4 sky_at(uint f, int u, int v)
+{
+    vec3 vpn    = vec3(real(f), real(f + 1u), real(f + 2u));
+    vec3 vright = vec3(real(f + 4u), real(f + 5u), real(f + 6u));
+    vec3 vup    = vec3(real(f + 8u), real(f + 9u), real(f + 10u));
+    precise float wu = (float(u) - real(f + 3u)) / real(f + 11u);
+    precise float wv = (real(f + 7u) - float(v)) / real(f + 12u);
+    precise vec3  e  = vpn + wu * vright + wv * vup;
+    e.z *= 3.0;
+    precise float inv = 1.0 / sqrt(e.x * e.x + e.y * e.y + e.z * e.z);
+    precise vec2  at  = 378.0 * (e.xy * inv);
+    float s1 = real(f + 13u), s2 = real(f + 14u);
+    precise vec4  st  = (vec4(s1, s1, s2, s2) + at.xyxy) * 65536.0;
+    return ivec4(st);
+}
+
+void main()
+{
+    if (gl_GlobalInvocationID.x >= pc.a.y)
+        return;
+
+    uint p     = pc.b.x + (pc.a.x + gl_GlobalInvocationID.x) * 3u;
+    uint f     = pc.b.y + data[p + 2u] * 20u;
+    uint len   = data[p + 1u];
+    uint flags = data[f + 16u];
+    int  u     = int(data[p] & 0xffffu), v = int(data[p] >> 16);
+    int  count = int(len & 0xffffu);
+    int  x     = int(len >> 16) * 64;
+    int  end   = min(count, x + 64);
+    int  row   = v * int(pc.a.z) + u;
+    int  i, k, izi, zi_step;
+
+    float du = float(u), dv = float(v);
+
+    if ((flags & SKY) != 0u) {
+        float zu = real(f + 18u);
+        precise float zsky = real(f + 17u) + dv * real(f + 19u) + du * zu;
+        zi_step = int(zu * 2147483648.0);
+        izi     = int(zsky * 2147483648.0) + x * zi_step;
+        uint base = data[f + 15u];
+        ivec4 st = sky_at(f, u + x, v);
+        while (x < end) {
+            ivec4 next = st, by = ivec4(0);
+            int run = min(count - x, 32);
+            if (count - x > 32) {
+                next = sky_at(f, u + x + 32, v);
+                by   = (next - st) >> 5;
+            } else if (run > 1) {
+                next = sky_at(f, u + x + run - 1, v);
+                by   = (next - st) / (run - 1);
+            }
+            for (i = 0; i < run; i++, st += by, izi += zi_step) {
+                uvec4 at = uvec4((st >> 16) & 127);
+                uint  c  = texel(base + at.w * 256u + at.z);
+                if (c == 0u)
+                    c = texel(base + 128u + at.y * 256u + at.x);
+                frame[row + x + i] = c | (uint(max(izi >> 16, 0)) << 16);
+            }
+            st = next;
+            x += run;
+        }
+        return;
+    }
+
+    vec3  gs = vec3(real(f), real(f + 1u), real(f + 2u));
+    vec3  gt = vec3(real(f + 4u), real(f + 5u), real(f + 6u));
+    vec3  gz = vec3(real(f + 3u), real(f + 7u), real(f + 8u));
+    uint  base  = data[f + 14u];
+    uint  width = data[f + 15u];
+    precise float zi = gz.x + dv * gz.z + du * gz.y;
+    zi_step = int(data[f + 9u]);
+    izi     = int(zi * 2147483648.0) + x * zi_step;
+
+    if ((flags & PLAIN) != 0u) {
+        for (i = x; i < end; i++, izi += zi_step)
+            frame[row + i] = base | (uint(max(izi >> 16, 0)) << 16);
+        return;
+    }
+
+    bool  dither = (flags & DITHER) != 0u, turb = (flags & TURB) != 0u;
+    bool  ztest  = (flags & ZTEST) != 0u;
+    precise float sdivz = gs.x + dv * gs.z + du * gs.y;
+    precise float tdivz = gt.x + dv * gt.z + du * gt.y;
+    precise float sstep16 = gs.y * 16.0, tstep16 = gt.y * 16.0, zstep16 = gz.y * 16.0;
+    ivec2 adjust = ivec2(int(data[f + 10u]), int(data[f + 11u]));
+    ivec2 most   = ivec2(int(data[f + 12u]), int(data[f + 13u]));
+    int   phase  = int(width & 255u);
+    uint  alpha  = width >> 8;
+
+    for (k = 0; k < x; k += 16) {
+        sdivz += sstep16;
+        tdivz += tstep16;
+        zi    += zstep16;
+    }
+    precise float z = 65536.0 / zi;
+    int   least = x == 0 ? 0 : 16;
+    ivec2 st = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                     ivec2(least), most);
+
+    while (x < end) {
+        ivec2 next, by = ivec2(0);
+        int   run = min(count - x, 16);
+
+        if (ztest) {
+            /* (as Turbulent8 has it for its own test) */
+            precise float zsafe = clamp(zi, -0.999, 0.999);
+            izi     = int(zsafe * 2147483648.0);
+            zi_step = int(clamp(gz.y, -0.001, 0.001) * 2147483648.0);
+        }
+        /* The one goes by what a run of 16 ends at, the others by the last
+         * pixel of their own where nothing comes after it */
+        if (dither || turb ? count - x > 16 : count - x >= 16) {
+            sdivz += sstep16;
+            tdivz += tstep16;
+            zi    += zstep16;
+            z      = 65536.0 / zi;
+            next   = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                           ivec2(16), most);
+            by     = (next - st) >> 4;
+        } else {
+            float last = float(run - 1);
+            sdivz += gs.y * last;
+            tdivz += gt.y * last;
+            zi    += gz.y * last;
+            z      = 65536.0 / zi;
+            next   = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
+                           ivec2(16), most);
+            if (run > 1)
+                by = (next - st) / (run - 1);
+        }
+
+        if (turb) {
+            for (i = 0; i < run; i++, st += by, izi += zi_step) {
+                int  at = row + x + i;
+                /* The wave is added before the fraction goes */
+                int  s  = st.x + int(data[pc.b.z + uint(phase + ((st.y >> 16) & 127))]);
+                int  t  = st.y + int(data[pc.b.z + uint(phase + ((st.x >> 16) & 127))]);
+                uint c  = texel(base + uint(((t >> 16) & 63) * 64 + ((s >> 16) & 63)));
+                if (!ztest)
+                    frame[at] = c | (uint(max(izi >> 16, 0)) << 16);
+                else if ((izi >> 16) >= int(frame[at] >> 16)
+                         && (alpha >= 255u || bayer((u + x + i) & 3, v & 3) < alpha))
+                    frame[at] = c | (frame[at] & 0xffff0000u);
+            }
+        } else {
+            int odd = (u + run) & 1;
+            for (i = 0; i < run; i++, st += by, izi += zi_step) {
+                ivec2 at = st >> 16;
+                if (dither) {
+                    at  = (st + kernel((odd ^ ((run - i) & 1)) * 2 + (v & 1))) >> 16;
+                    at -= ivec2(notEqual(at, ivec2(0)));
+                }
+                frame[row + x + i] = texel(base + uint(at.x + at.y * int(width)))
+                                   | (uint(max(izi >> 16, 0)) << 16);
+            }
+        }
+        st = next;
+        x += run;
+    }
+}

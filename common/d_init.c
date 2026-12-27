@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* d_init.c: rasterization driver initialization */
 
+#include "gpu_walls.h"
 #include "quakedef.h"
 #include "d_local.h"
 
@@ -81,6 +82,8 @@ D_SetupFrame(void)
 
    if (r_dowarp)
       d_viewbuffer = r_warpbuffer;
+   else if (gpu_walls.on)
+      d_viewbuffer = (pixel_t *)GpuWalls_Picture();
    else
       d_viewbuffer = (pixel_t*)(void *)(byte *)vid.buffer;
 

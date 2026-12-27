@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* d_part.c: software driver module for drawing particles */
 
+#include "gpu_walls.h"
 #include "quakedef.h"
 #include "halflife.h"
 #include "d_local.h"
@@ -80,8 +81,6 @@ void D_DrawParticle(particle_t *pparticle)
          (u > d_vrectright_particle) || (v < d_vrecty) || (u < d_vrectx))
       return;
 
-   pz = d_pzbuffer + (d_zwidth * v) + u;
-   pdest = d_viewbuffer + d_scantable[v] + u;
    izi = (int)(zi * 0x8000);
 
    pix = izi >> d_pix_shift;
@@ -90,6 +89,11 @@ void D_DrawParticle(particle_t *pparticle)
       pix = d_pix_min;
    else if (pix > d_pix_max)
       pix = d_pix_max;
+
+   if (gpu_walls.on)
+      GpuPixels_Begin(u, v, u + pix, v + (pix << d_y_aspect_shift));
+   pz = d_pzbuffer + (d_zwidth * v) + u;
+   pdest = d_viewbuffer + d_scantable[v] + u;
 
    switch (pix)
    {

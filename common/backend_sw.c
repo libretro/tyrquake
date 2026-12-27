@@ -20,7 +20,7 @@
  * Convention: every internal symbol in this file is static.
  * The only exported symbol is the g_rhi_backend_sw vtable
  * instance, declared in rhi.h.  This pattern carries over to
- * the future single-file HW backends (backend_vulkan.c etc.).
+ * the future single-file HW backends (hw_render.c).
  */
 
 #include "rhi.h"
@@ -95,11 +95,6 @@ const render_backend_t g_rhi_backend_sw = {
     NULL,               /* queue_2d_fill:                 same (Draw_Fill stays SW) */
     NULL,               /* queue_2d_fade_screen:          same (Draw_FadeScreen stays SW) */
     NULL,               /* dispatch_3d_particles:         SW renders particles via D_DrawParticle */
-    NULL,               /* dispatch_3d_warp_screen:       SW renders warp via D_WarpScreen */
-    NULL,               /* dispatch_3d_sprite:            SW renders sprites via D_SpriteDrawSpans */
-    NULL,               /* dispatch_3d_alias:             SW renders alias via D_PolysetDrawSpans8 */
     NULL,               /* notify_cache_invalidate:       SW has no GPU-side pointer cache to invalidate */
-    NULL,               /* notify_sky_texture:            SW reads skyoverlay/skyunderlay globals directly */
-    NULL,               /* dispatch_3d_sky_span:          SW renders sky via D_DrawSkyScans8 in d_edge.c */
-    NULL                /* dispatch_3d_turb_surface:      SW renders turb via Turbulent8 in d_edge.c */
+    NULL                /* notify_sky_texture:            SW reads skyoverlay/skyunderlay globals directly */
 };

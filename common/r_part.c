@@ -28,12 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "r_local.h"
 #include "savestate.h"
 #include "gpu_walls.h"
-#include "rhi.h"        /* g_rhi / g_rhi_compute_rendering -- when
-                         * the active backend exposes a GPU
-                         * particle dispatch and compute rendering
-                         * is enabled, R_DrawParticles routes
-                         * through it and skips the CPU SW
-                         * D_DrawParticle loop (Phase 5b-02). */
+#include "rhi.h"
 
 #define MAX_PARTICLES		2048	/* default max # of particles at one */
 					/*  time */
@@ -752,20 +747,9 @@ void R_DrawParticles(void)
    VectorScale(vup, yscaleshrink, r_pup);
    VectorCopy(vpn, r_ppn);
 
-   /* Phase 5b-02: GPU compute particle rasterizer.  When
-    * the active RHI backend exposes a dispatch entry AND
-    * the user has compute rendering enabled, hand the
-    * active linked-list head over and skip the CPU SW
-    * for-loop entirely -- the backend stages the particles
-    * for a GPU dispatch that runs as part of the per-frame
-    * command buffer in end_frame.  The VectorScale /
-    * VectorCopy above must still happen before the
-    * dispatch call so the SW raster state the backend
-    * snapshots (r_pright / r_pup / r_ppn) reflects this
-    * frame's camera. */
-   if (g_rhi && g_rhi->dispatch_3d_particles && !r_ownwater_active
-            && RHI_GPU_3D()) {
-      if (r_over_particles && g_rhi_hw_raster)
+   /* A hardware rasteriser has the state above, and draws the list itself */
+   if (g_rhi && g_rhi->dispatch_3d_particles && !r_ownwater_active) {
+      if (r_over_particles)
       {
          /* (another way to draw them, over what the first ones are) */
          particle_t *over = *r_over_particles;
@@ -781,13 +765,15 @@ void R_DrawParticles(void)
       return;
    }
 
-   if (active_particles)
-      GpuWalls_Wanted();
    for (p = active_particles; p; p = p->next)
       if (p->color >= 256 && r_tinttab)
+      {
+         GpuWalls_Wanted();
          D_DrawParticleOver(p);
+      }
       else
          D_DrawParticle(p);
+   GpuPixels_End();
 
    D_EndParticles();
 }

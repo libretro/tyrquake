@@ -548,11 +548,10 @@ SubdivOnePass(int *numverts_io, int *numtris_io, int numposes, int skinwidth,
     new_nv = nv + num_edges;
     new_nt = nt * 4;
 
-    /* Cap enforcement: pick the active cap from g_rhi_compute_rendering.
-     * The RHI compute path can absorb a larger mesh -- alias.comp's
-     * per-pixel barycentric cost grows only with screen coverage, not
-     * triangle count -- so models loaded under RHI use the higher cap
-     * (65536 / 131072).  Pure-SW sessions stay on the original
+    /* Cap enforcement: a hardware rasteriser takes a larger mesh, so
+     * models loaded under one use the higher cap (65536 / 131072).
+     * The software renderer, and the compute renderer whose models it
+     * draws, stay on the original
      * 8192 / 16384, which is the level the libretro 32 MB hunk and
      * the SW raster's spans-and-edges inner-loop cost were tuned for.
      *
@@ -561,7 +560,7 @@ SubdivOnePass(int *numverts_io, int *numtris_io, int numposes, int skinwidth,
      * too big" and let the per-pass loop fall back. */
     {
 	int max_verts, max_tris;
-	if (RHI_GPU_3D()) {
+	if (g_rhi_hw_raster) {
 	    max_verts = MAXALIASVERTS_RUNTIME_RHI;
 	    max_tris  = MAXALIASTRIS_RUNTIME_RHI;
 	} else {

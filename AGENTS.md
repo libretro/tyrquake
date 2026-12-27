@@ -166,24 +166,25 @@ The draw path is everything `retro_run` reaches while a level plays.
   is older than its GLSL. The core links no shader compiler
   and translates nothing at run time. Regenerate and commit the headers
   in the change that edits a source.
-- **The software renderer is the reference.** The Vulkan compute
-  renderer is compared against it pixel for pixel; a threaded or GPU
-  path that changes the software image is a defect.  Its shaders do the
-  software renderer's own arithmetic, whole steps between the same
-  points; what they cannot do is drawn by the software renderer, whose
-  Z they respect.
-- **The compute renderer fills the world on the GPU** (`gpu_walls.c`,
-  `walls.comp`): the CPU finds out which surface is seen where and hands
-  over the spans. Whatever still draws into `vid.buffer`, or reads the view
-  or its Z, calls `GpuWalls_Wanted()` first: the CPU then draws the walls of
-  that frame after all. Each such place is work left to move over.
-  A model that the CPU draws need not ask: it is drawn into an empty depth
-  buffer and handed over as pixels with their depth (`GpuPixels_Begin`,
-  `pixels.comp`), and so is what a shadow darkens.
+- **The software renderer is the reference.** The compute renderer
+  (`hw_compute.c`, on Vulkan and Direct3D 12) is compared against it pixel
+  for pixel; a threaded or GPU path that changes the software image is a
+  defect.  Its shaders do the software renderer's own arithmetic, whole
+  steps between the same points.
+- **The compute renderer fills the view on the GPU** (`gpu_walls.c`,
+  `cs_spans.comp`): the CPU finds out what is seen where and hands over the
+  spans.  Whatever still draws over the view on the CPU, or reads it or its
+  Z, calls `GpuWalls_Wanted()` first: the CPU then draws that frame after
+  all. Each such place is work left to move over.  A model that the CPU
+  draws need not ask: it is drawn into an empty depth buffer and handed over
+  as pixels with their depth (`GpuPixels_Begin`, `cs_pixels.comp`), and so is
+  what a shadow darkens.
+- **`vid.buffer` is a layer over that view.** What draws the status bar, the
+  menu or the console there says which rows (`GpuWalls_Over`), or they are
+  not sent.
 - **No picture depends on which thread comes first.** A compute pass that
-  tests the Z and then stores a colour does two things: either one
-  invocation has the pixel to itself until the next barrier (models,
-  sprites), or one atomic word decides both (`particles.comp`).
+  tests the Z and then stores a colour does two things: a pixel is in one
+  dispatch once, and there is a barrier between any two.
 - **No name the Windows headers take.** `near`, `far`, `huge`, `small`,
   `interface`, `pascal`, `cdecl` are defined away there (`int i, near;`
   broke every Windows build), and short common words such as `top` are
@@ -195,9 +196,7 @@ The draw path is everything `retro_run` reaches while a level plays.
 
 - **A texture with holes (`{`) is `SURF_DRAWFENCE`.** The software
   renderer draws those surfaces in a pass of their own (`r_renderpass` 3)
-  after the opaque world, by texel and with the Z tested and written; in a
-  level that has one the compute renderer leaves sky and liquid to the
-  CPU, whose bars they would cover.
+  after the opaque world, by texel and with the Z tested and written.
 
 ## Half-Life levels
 

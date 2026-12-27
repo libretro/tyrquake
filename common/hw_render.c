@@ -3764,9 +3764,8 @@ static void hw_end_frame(void)
         hw_queue_pic, hw_queue_char, hw_queue_pic_scaled,                   \
         hw_queue_console_background, hw_queue_pic_translate_scaled,         \
         hw_queue_fill, hw_queue_fade_screen,                                \
-        hw_dispatch_particles, hw_dispatch_warp, NULL,                      \
-        NULL, hw_notify_invalidate, NULL,                                   \
-        NULL, NULL, hw_queue_tile_clear, hw_queue_part                      \
+        hw_dispatch_particles, hw_notify_invalidate, NULL,                  \
+        hw_queue_tile_clear, hw_queue_part                                  \
     }
 
 HW_BACKEND(g_rhi_backend_hw_vk,    "vulkan rasteriser", RHI_BACKEND_VULKAN, hw_device_vulkan);
