@@ -611,9 +611,16 @@ static int64_t retro_vfs_fp_settle(FILE *fp)
    return pos;
 }
 
+/* A descriptor is read and seeked on the handle under it, both or
+ * neither: a C runtime (Wine's) remembers that _read() met the end, and
+ * goes on returning 0 after a seek it did not make itself. */
+#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#define VFS_FD_HANDLE 1
+#endif
+
 static int64_t retro_vfs_fd_seek64(int fd, int64_t offset, int whence)
 {
-#if defined(_WIN32) && (!defined(WINAPI_FAMILY) || defined(_CRT_USE_WINAPI_FAMILY_DESKTOP_APP))
+#ifdef VFS_FD_HANDLE
    HANDLE h = (HANDLE)_get_osfhandle(fd);
    LONG   hi;
    DWORD  lo;
@@ -1523,7 +1530,10 @@ static int64_t vfs_stable_size(libretro_vfs_implementation_file *stream,
 
 /* Keep the path alive with the handle, including during failed-open
  * cleanup. Only the handle needs clearing before the path is copied. */
-static libretro_vfs_implementation_file *vfs_file_alloc(const char *path)
+/* Only scoped readers supply a spare. Its tail always holds at least
+ * 256 bytes, including when a scheme prefix was stripped before open. */
+static libretro_vfs_implementation_file *vfs_file_alloc(const char *path,
+      void **spare)
 {
    libretro_vfs_implementation_file *stream;
    size_t len;
@@ -1532,7 +1542,14 @@ static libretro_vfs_implementation_file *vfs_file_alloc(const char *path)
    len = strlen(path);
    if (len > SIZE_MAX - sizeof(*stream) - 1)
       return NULL;
-   stream = (libretro_vfs_implementation_file*)malloc(sizeof(*stream) + len + 1);
+   if (spare && *spare && len < 256)
+   {
+      stream = (libretro_vfs_implementation_file*)*spare;
+      *spare = NULL;
+   }
+   else
+      stream = (libretro_vfs_implementation_file*)malloc(sizeof(*stream)
+            + (spare && len < 256 ? 256 : len + 1));
    if (!stream)
       return NULL;
    memset(stream, 0, sizeof(*stream));
@@ -1544,7 +1561,7 @@ static libretro_vfs_implementation_file *vfs_file_alloc(const char *path)
 
 static libretro_vfs_implementation_file *vfs_file_open(
       const char *path, unsigned mode, unsigned hints,
-      struct retro_vfs_file_identity *id)
+      struct retro_vfs_file_identity *id, void **spare)
 {
    int64_t                      stable_size = -1;
    int                                flags = 0;
@@ -1574,7 +1591,7 @@ static libretro_vfs_implementation_file *vfs_file_open(
    if (cdrom)
       path += sizeof("cdrom://") - 1;
 #endif
-   if (!(stream = vfs_file_alloc(path)))
+   if (!(stream = vfs_file_alloc(path, spare)))
       return NULL;
    stream->hints  = hints;
    stream->scheme = VFS_SCHEME_NONE;
@@ -2173,7 +2190,13 @@ error:
 libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       const char *path, unsigned mode, unsigned hints)
 {
-   libretro_vfs_implementation_file *s = vfs_file_open(path, mode, hints, NULL);
+   return retro_vfs_file_open_cached_impl(path, mode, hints, NULL);
+}
+
+libretro_vfs_implementation_file *retro_vfs_file_open_cached_impl(
+      const char *path, unsigned mode, unsigned hints, void **spare)
+{
+   libretro_vfs_implementation_file *s = vfs_file_open(path, mode, hints, NULL, spare);
 #ifdef HAVE_ASSET_MOUNTS
    if (!s && path && mode == RETRO_VFS_FILE_ACCESS_READ)
    {
@@ -2182,7 +2205,7 @@ libretro_vfs_implementation_file *retro_vfs_file_open_impl(
       void *lease = file_archive_acquire(path, &bytes, &size);
       if (lease)
       {
-         s = vfs_file_alloc(path);
+         s = vfs_file_alloc(path, spare);
          if (!s)
          {
             file_archive_release(lease);
@@ -2209,7 +2232,7 @@ libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
       return NULL;
    memset(id, 0, sizeof(*id));
    stream = vfs_file_open(path, RETRO_VFS_FILE_ACCESS_READ,
-         RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE, id);
+         RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE, id, NULL);
    /* A scheme opened another way drops the hint, and fills no id */
    if (stream && !(stream->hints & RETRO_VFS_FILE_ACCESS_HINT_IMPL_STABLE))
    {
@@ -2221,6 +2244,12 @@ libretro_vfs_implementation_file *retro_vfs_file_open_stable_impl(
 }
 
 int retro_vfs_file_close_impl(libretro_vfs_implementation_file *stream)
+{
+   return retro_vfs_file_close_cached_impl(stream, NULL);
+}
+
+int retro_vfs_file_close_cached_impl(libretro_vfs_implementation_file *stream,
+      void **spare)
 {
    int result = 0;
 #ifdef HAVE_ASSET_MOUNTS
@@ -2357,7 +2386,10 @@ netend:
    if (stream->buf)
       free(stream->buf);
 
-   free(stream);
+   if (spare && !*spare)
+      *spare = stream;
+   else
+      free(stream);
 
    return result;
 }
@@ -3729,6 +3761,10 @@ int64_t retro_vfs_file_read_impl(libretro_vfs_implementation_file *stream,
                ? (size_t)VFS_STDIO_IO_CHUNK_MAX : (size_t)len;
 #if defined(VITA)
          ssize_t _got   = (ssize_t)sceIoRead((SceUID)stream->fd, p, (SceSize)_chunk);
+#elif defined(VFS_FD_HANDLE)
+         DWORD   _did   = 0;
+         ssize_t _got   = ReadFile((HANDLE)_get_osfhandle(stream->fd), p,
+               (DWORD)_chunk, &_did, NULL) ? (ssize_t)_did : -1;
 #else
          ssize_t _got   = read(stream->fd, p, (unsigned)_chunk);
 #if defined(_POSIX_VERSION)
