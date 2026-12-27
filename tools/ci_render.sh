@@ -95,6 +95,12 @@ run "vulkan compute"                    "" --vulkan --validate \
 run "vulkan compute, 1920x1080"         "HL_MOST_PICTURES=30" --vulkan --validate \
     --opt tyrquake_resolution=1920x1080 --opt tyrquake_compute_rendering=enabled \
     --expect "vulkan compute"
+# (nor for a model that it does draw)
+SAVED="${CFG}"
+CFG='r_shadows 1\nr_phongshading 1\nr_coloredlight 1\nplaydemo demo1\n'
+run "vulkan compute, the CPU's models"  "HL_MOST_PICTURES=30" --vulkan --validate \
+    --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
+CFG="${SAVED}"
 # A GPU that has fallen behind: the frame is skipped, never waited for.
 # (Every Vulkan case also fails on any wait for the GPU inside retro_run.)
 run "vulkan compute, GPU behind"        "HL_BUSY_FENCE=10" --vulkan --validate \
@@ -371,6 +377,8 @@ same "demo2"       'playdemo demo2\n' 910 100,231,330,402,528,708,906
 same "demo3"       'playdemo demo3\n' 910 100,150,249,285,402,699,762,906
 same "large"       'playdemo demo3\n' 440 249,330,438 1920x1080
 same "dithered"    'dither_filter 1\nplaydemo demo3\n' 440 249,330,438 1280x960
+same "models"      'r_shadows 1\nr_phongshading 1\nplaydemo demo1\n' 440 249,330,438 640x480
+same "coloured"    'r_shadows 1\nr_coloredlight 1\nplaydemo demo1\n' 440 249,330,438 640x480
 same "small view"  'viewsize 60\nplaydemo demo2\n' 710 330,528,708
 same "sky"         'map start\n' 160 60,100,159
 same "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285

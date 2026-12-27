@@ -10,9 +10,14 @@
  * frame.  The surface cache stays where it is, with a copy of it on the GPU
  * that is sent each block as it is built.
  *
- * What the CPU still draws over the world needs the world's pixels: it asks
- * for them (GpuWalls_Wanted), and the frame's surfaces are then drawn here
- * after all, as they were.
+ * A model that the CPU draws (far away, Phong shaded, in coloured light) is
+ * drawn into a depth buffer with nothing in it, and what comes of it is
+ * handed over as pixels, each with its depth, for the GPU to test against
+ * the world (pixels.comp). So are the pixels that a shadow darkens.
+ *
+ * What the CPU otherwise draws over the world needs the world's pixels: it
+ * asks for them (GpuWalls_Wanted), and the frame's surfaces are then drawn
+ * here after all, as they were.
  */
 #ifndef GPU_WALLS_H
 #define GPU_WALLS_H
@@ -37,6 +42,7 @@ typedef struct gpu_piece_s {
 
 #define GPU_WALL_DITHER 1u	/* D_DrawSpans16QbDither */
 #define GPU_WALL_PLAIN  2u	/* one colour, in @texels */
+#define GPU_WALL_HOLE   4u	/* sky or liquid: it is infinitely far */
 
 /* 80 bytes, std430 */
 typedef struct gpu_surf_s {
@@ -56,14 +62,28 @@ typedef struct gpu_copy_s {
     unsigned from, to, size;	/* in the frame's memory, in the cache */
 } gpu_copy_t;
 
-typedef struct gpu_walls_s {
-    /* the backend's, for one frame */
+/* pixels.comp's own */
+typedef struct gpu_pixel_s {
+    unsigned at;		/* u, and v << 16 */
+    unsigned what;		/* the colour, and the depth << 16 */
+} gpu_pixel_t;
+
+/* The backend's, for one frame */
+typedef struct gpu_frame_s {
     gpu_piece_t *pieces;
     gpu_surf_t *surfs;
     byte *texels;
-    unsigned texels_size;
+    gpu_pixel_t *pixels;
+    unsigned texels_size, pixels_size;
+    /* The pixels are drawn, or darkened, after what was handed over before
+     * them and before what comes after. None of them is there twice. */
+    void (*queue_pixels)(unsigned first, unsigned count, qboolean darken);
+} gpu_frame_t;
 
-    unsigned num_pieces, num_surfs, num_copies, texels_used;
+typedef struct gpu_walls_s {
+    gpu_frame_t f;
+
+    unsigned num_pieces, num_surfs, num_copies, texels_used, num_pixels;
     gpu_copy_t copies[GPU_WALL_COPIES];
     /* The GPU draws the walls of this frame */
     qboolean on;
@@ -71,10 +91,11 @@ typedef struct gpu_walls_s {
 
 extern gpu_walls_t gpu_walls;
 
-/* Backend: a frame begins, with its memory; it is over.  The GPU's copy of
- * the surface cache is as good as empty. */
-void GpuWalls_Begin(gpu_piece_t *pieces, gpu_surf_t *surfs, byte *texels,
-		    unsigned texels_size);
+/* Backend: what is kept for a resolution; a frame begins, with its memory;
+ * it is over.  The GPU's copy of the surface cache is as good as empty. */
+qboolean GpuWalls_Init(int width, int height);
+void GpuWalls_Shutdown(void);
+void GpuWalls_Begin(const gpu_frame_t *frame);
 void GpuWalls_End(void);
 /* A view is drawn; one before it in the same frame is covered by it */
 void GpuWalls_NewView(void);
@@ -84,6 +105,14 @@ void GpuWalls_Forget(void);
 qboolean GpuWalls_Surface(const espan_t *spans, struct surfcache_s *cache,
 			  qboolean dither);
 qboolean GpuWalls_Plain(const espan_t *spans, int color);
+/* What the GPU draws there itself has no depth yet */
+void GpuWalls_Hole(const espan_t *spans);
+
+/* The CPU draws a model, or a part of one, within these pixels, as it always
+ * does.  A shadow's pixels: false, darken them here.  The model is complete. */
+void GpuPixels_Begin(int x0, int y0, int x1, int y1);
+qboolean GpuPixels_Shade(int x, int y, int count, float zi, float zi_step);
+void GpuPixels_End(void);
 
 /* @cache is about to be another's, or drawn anew */
 void GpuWalls_BlockGoes(const struct surfcache_s *cache);

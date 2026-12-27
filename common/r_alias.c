@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_alias.c: routines for setting up to draw alias models */
 
+#include "gpu_walls.h"
 #include "forget.h"
 #include "console.h"
 #include "cvar.h"
@@ -1518,6 +1519,7 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    else
       R_AliasPreparePoints(pahdr, pfinalverts, pauxverts);
    d_polyset_holes = ALIAS_SOLID;
+   GpuPixels_End();
 }
 
 
@@ -2015,6 +2017,7 @@ void R_AliasDrawShadow(entity_t *e)
 	D_DrawShadowTriangle(shadow_screen[a], shadow_screen[b], shadow_screen[c],
 	                     shadow_depth[a], shadow_depth[b], shadow_depth[c]);
     }
+    GpuPixels_End();
 }
 
 extern vec3_t lightcolor;	/* r_light.c */

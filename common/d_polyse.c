@@ -236,6 +236,34 @@ D_PolysetDraw
 CACHE_ALIGN_DECL(static spanpackage_t
     d_polyset_spans[CACHE_PAD_ARRAY(DPS_MAXSPANS + 1, spanpackage_t)]);
 
+/* The GPU has the world: what is drawn is handed over to it as pixels.  Glass
+ * is drawn over what is there, which is not here. */
+static void
+D_PolysetPixels(void)
+{
+   const finalvert_t *fv = r_affinetridesc.pfinalverts;
+   const mtriangle_t *tri = r_affinetridesc.ptriangles;
+   int x0 = vid.width, y0 = vid.height, x1 = 0, y1 = 0;
+   int i, j;
+
+   if (d_polyset_holes >= ALIAS_HOLEY)
+   {
+      GpuWalls_Give();
+      return;
+   }
+   for (i = 0; i < r_affinetridesc.numtriangles; i++)
+      for (j = 0; j < 3; j++)
+      {
+         const int *v = fv[tri[i].vertindex[j]].v;
+
+         x0 = qmin(x0, v[0]);
+         y0 = qmin(y0, v[1]);
+         x1 = qmax(x1, v[0] + 1);
+         y1 = qmax(y1, v[1] + 1);
+      }
+   GpuPixels_Begin(x0, y0, x1, y1);
+}
+
 void
 D_PolysetDraw(void)
 {
@@ -392,7 +420,8 @@ D_PolysetDraw(void)
        * vertex index past our remap-table size). */
    }
 
-   GpuWalls_Wanted();
+   if (gpu_walls.on)
+      D_PolysetPixels();
    if (r_affinetridesc.drawtype)
       D_DrawSubdiv();
    else
@@ -413,7 +442,9 @@ D_PolysetDrawFinalVerts(finalvert_t *fv, int nverts)
    int i, z;
    int16_t *zbuf;
 
-   GpuWalls_Wanted();
+   if (gpu_walls.on)
+      for (i = 0; i < nverts; i++)
+         GpuPixels_Begin(fv[i].v[0], fv[i].v[1], fv[i].v[0] + 1, fv[i].v[1] + 1);
    for (i = 0; i < nverts; i++, fv++)
    {
       /* valid triangle coordinates for filling can include the bottom and
@@ -1859,7 +1890,6 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
         return;
     if (!d_viewbuffer)
         return;
-    GpuWalls_Wanted();
 
     /* Sort verts top-to-bottom by Y, dragging per-vertex z values
      * along with the position pointers. */
@@ -1919,7 +1949,7 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
 	float x_a, x_b, z_a, z_b;
 	float z_left, dz_dx;
 	int   xl, xr, x;
-	int16_t *zrow = zspantable[y];
+	int16_t *zrow;
 	byte    *prow = (byte *)d_viewbuffer + d_scantable[y];
 
 	/* Long edge X / Z at this scanline. */
@@ -1952,6 +1982,9 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
 	}
 	if (xr >= r_refdef.vrectright) xr = r_refdef.vrectright - 1;
 	if (xl > xr)           continue;
+	if (gpu_walls.on && GpuPixels_Shade(xl, y, xr - xl + 1, z_left, dz_dx))
+	    continue;
+	zrow = zspantable[y];
 
 	{
 	    /* Colormap row 52 (of 64) for shadow darkness.  Floor

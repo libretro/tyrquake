@@ -177,6 +177,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   over the spans. Whatever still draws into `vid.buffer`, or reads the view
   or its Z, calls `GpuWalls_Wanted()` first: the CPU then draws the walls of
   that frame after all. Each such place is work left to move over.
+  A model that the CPU draws need not ask: it is drawn into an empty depth
+  buffer and handed over as pixels with their depth (`GpuPixels_Begin`,
+  `pixels.comp`), and so is what a shadow darkens.
 - **No picture depends on which thread comes first.** A compute pass that
   tests the Z and then stores a colour does two things: either one
   invocation has the pixel to itself until the next barrier (models,

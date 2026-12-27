@@ -209,10 +209,12 @@ void D_DrawSurfaces(void)
          if (g_rhi && g_rhi->dispatch_3d_sky_span && !cl.worldmodel->fences)
          {
             const espan_t *p;
+            GpuWalls_Hole(s->spans);
             for (p = s->spans; p; p = p->pnext)
             {
                g_rhi->dispatch_3d_sky_span(p->u, p->v, p->count);
-               memset(d_pzbuffer + (size_t)d_zwidth * (size_t)p->v
+               if (!gpu_walls.on)
+                  memset(d_pzbuffer + (size_t)d_zwidth * (size_t)p->v
                       + (size_t)p->u,
                       0,
                       (size_t)p->count * sizeof(short));
@@ -479,6 +481,9 @@ void D_DrawSurfaces(void)
              * lava bleed past the difficulty-room arch in
              * start.bsp. */
             if (!is_pass2) {
+               if (gpu_walls.on)
+                  GpuWalls_Hole(s->spans);
+               else
                for (p = s->spans; p; p = p->pnext)
                   memset(d_pzbuffer + (size_t)d_zwidth * (size_t)p->v
                          + (size_t)p->u,

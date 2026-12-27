@@ -39,7 +39,7 @@ layout(set = 0, binding = 4, std430) readonly buffer Texels { uint texels[]; };
 
 layout(push_constant) uniform PC { uint num_pieces; uint pad; } pc;
 
-const uint DITHER = 1u, PLAIN = 2u;
+const uint DITHER = 1u, PLAIN = 2u, HOLE = 4u;
 
 /* dither_kernel[][][] of d_scan.c */
 const ivec2 kernel[4] = ivec2[4](ivec2(16384, 0), ivec2(49152, 32768),
@@ -57,6 +57,9 @@ void main()
 
     Piece p      = pieces[gl_GlobalInvocationID.x];
     Surf  f      = surfs[p.surf];
+    if ((f.flags & HOLE) != 0u)
+        return;         /* (the depth image was cleared) */
+
     int   u      = int(p.at & 0xffffu), v = int(p.at >> 16);
     int   count  = int(p.len & 0xffffu);
     int   x      = int(p.len >> 16) * 64;

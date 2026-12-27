@@ -116,6 +116,7 @@ regen_shader comp sky              cs
 regen_shader comp turb             cs
 regen_shader comp zwiden           cs
 regen_shader comp walls            cs
+regen_shader comp pixels           cs
 else
     echo "glslang not found: compute renderer shaders left as they are"
 fi

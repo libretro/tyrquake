@@ -228,6 +228,7 @@ extern void R_RenderView(void);   /* r_main.c -- backend_vk_draw_view
 #include "shaders/generated/spv/turb_cs.h"
 #include "shaders/generated/spv/zwiden_cs.h"
 #include "shaders/generated/spv/walls_cs.h"
+#include "shaders/generated/spv/pixels_cs.h"
 #include "gpu_walls.h"
 #include "d_iface.h"      /* particle_t -- the GPU compute particle
                            * rasterizer walks the active linked list
@@ -2388,16 +2389,20 @@ backend_vk_pass_run(const vk_pass_t *pass, uint32_t c0, uint32_t c1,
 
 /* The world's surfaces (gpu_walls.h): what a slot's frame hands over, and
  * the copy of the surface cache, which all of them share. */
-static vk_pass_t      vk_zwiden, vk_walls;
-static VkBuffer       vk_walls_buf[3][VK_FRAME_RING_DEPTH]; /* pieces, surfaces, texels */
-static VkDeviceMemory vk_walls_mem[3][VK_FRAME_RING_DEPTH];
-static void          *vk_walls_ptr[3][VK_FRAME_RING_DEPTH];
+static vk_pass_t      vk_zwiden, vk_walls, vk_pixels;
+/* pieces, surfaces, texels, pixels */
+#define VK_WALLS_BUFS 4
+static VkBuffer       vk_walls_buf[VK_WALLS_BUFS][VK_FRAME_RING_DEPTH];
+static VkDeviceMemory vk_walls_mem[VK_WALLS_BUFS][VK_FRAME_RING_DEPTH];
+static void          *vk_walls_ptr[VK_WALLS_BUFS][VK_FRAME_RING_DEPTH];
 static VkBuffer       vk_walls_cache;
 static VkDeviceMemory vk_walls_cache_mem;
 static unsigned       vk_walls_cache_size;
 
 /* A frame that has more to send leaves the rest to those after it */
 #define VK_WALLS_TEXELS (2 << 20)
+/* As many pixels as half the picture has, and some for a small one */
+#define VK_WALLS_PIXELS ((uint32_t)width * height / 2u + 65536u)
 
 static qboolean
 backend_vk_create_walls(void)
@@ -2407,14 +2412,17 @@ backend_vk_create_walls(void)
     VkMemoryAllocateInfo ai;
     VkImageView          views[2];
     VkBuffer             bufs[3 * VK_FRAME_RING_DEPTH];
-    VkDeviceSize         size[3];
+    VkDeviceSize         size[VK_WALLS_BUFS];
     unsigned             i, k;
 
     vk_walls_cache_size = (unsigned)sc_size;
     size[0] = GPU_WALL_PIECES * sizeof(gpu_piece_t);
     size[1] = GPU_WALL_SURFS * sizeof(gpu_surf_t);
     size[2] = VK_WALLS_TEXELS;
-    for (k = 0; k < 3; k++)
+    size[3] = VK_WALLS_PIXELS * sizeof(gpu_pixel_t);
+    if (!GpuWalls_Init((int)width, (int)height))
+        return false;
+    for (k = 0; k < VK_WALLS_BUFS; k++)
         for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
             if (!backend_vk_create_host_buffer(size[k],
                         k == 2 ? VK_BUFFER_USAGE_TRANSFER_SRC_BIT
@@ -2454,7 +2462,9 @@ backend_vk_create_walls(void)
     }
     GpuWalls_Forget();
     return backend_vk_pass_create(&vk_walls, "walls", spv_walls_cs,
-            spv_walls_cs_size, views, 2, bufs, 3);
+                spv_walls_cs_size, views, 2, bufs, 3)
+        && backend_vk_pass_create(&vk_pixels, "pixels", spv_pixels_cs,
+                spv_pixels_cs_size, views, 2, vk_walls_buf[3], 1);
 }
 
 static void
@@ -2462,9 +2472,10 @@ backend_vk_destroy_walls(void)
 {
     unsigned i, k;
 
-    GpuWalls_End();
+    GpuWalls_Shutdown();
     backend_vk_pass_destroy(&vk_walls);
-    for (k = 0; k < 3; k++)
+    backend_vk_pass_destroy(&vk_pixels);
+    for (k = 0; k < VK_WALLS_BUFS; k++)
         for (i = 0; i < VK_FRAME_RING_DEPTH; i++)
             backend_vk_destroy_host_buffer(&vk_walls_buf[k][i],
                     &vk_walls_mem[k][i], &vk_walls_ptr[k][i]);
@@ -8896,6 +8907,23 @@ backend_vk_alias_cmap_slot(const void *cmap_ptr)
 }
 #endif /* RHI_HAVE_VULKAN */
 
+#ifdef RHI_HAVE_VULKAN
+/* Pixels (gpu_walls.h) go in the models' order: a call with no triangles */
+static void
+backend_vk_queue_pixels(unsigned first, unsigned count, qboolean darken)
+{
+    struct vk_alias_pc *pc = &vk_alias_calls[vk_alias_count];
+
+    if (vk_alias_count >= VK_ALIAS_MAX_PER_FRAME)
+        return;
+    memset(pc, 0, sizeof(*pc));
+    pc->bbox[0] = (int32_t)first;
+    pc->bbox[1] = (int32_t)count;
+    pc->bbox[2] = darken;
+    vk_alias_count++;
+}
+#endif
+
 static void
 backend_vk_dispatch_3d_alias_impl(const rhi_alias_vert_t *verts,
                                   int                      num_verts,
@@ -9087,11 +9115,18 @@ backend_vk_begin_frame(void)
             D_SetZBuffer((short *)vk_particles_zstaging_ptr[vk_active_slot]);
         /* (Half-Life and Hexen II have the CPU draw over every view) */
         if (g_rhi_compute_rendering && !HL_Active() && !hexen2_game
-              && vk_walls_cache_size == (unsigned)sc_size)
-            GpuWalls_Begin((gpu_piece_t *)vk_walls_ptr[0][vk_active_slot],
-                           (gpu_surf_t *)vk_walls_ptr[1][vk_active_slot],
-                           (byte *)vk_walls_ptr[2][vk_active_slot],
-                           VK_WALLS_TEXELS);
+              && vk_walls_cache_size == (unsigned)sc_size) {
+            gpu_frame_t f;
+
+            f.pieces       = (gpu_piece_t *)vk_walls_ptr[0][vk_active_slot];
+            f.surfs        = (gpu_surf_t *)vk_walls_ptr[1][vk_active_slot];
+            f.texels       = (byte *)vk_walls_ptr[2][vk_active_slot];
+            f.pixels       = (gpu_pixel_t *)vk_walls_ptr[3][vk_active_slot];
+            f.texels_size  = VK_WALLS_TEXELS;
+            f.pixels_size  = VK_WALLS_PIXELS;
+            f.queue_pixels = backend_vk_queue_pixels;
+            GpuWalls_Begin(&f);
+        }
     }
 
     /* Phase 3c: nothing to do.  The clear command buffer is
@@ -9297,6 +9332,16 @@ backend_vk_record_entities(void)
 
         if (ai + si)
             backend_vk_compute_barrier();
+        if (!sprite && !vk_alias_calls[ai].dispatch_info[2]) {
+            const struct vk_alias_pc *apc = &vk_alias_calls[ai++];
+
+            backend_vk_pass_run(&vk_pixels, (uint32_t)apc->bbox[0],
+                    (uint32_t)apc->bbox[1]
+                        | (apc->bbox[2] ? 0x80000000u : 0u),
+                    ((uint32_t)apc->bbox[1] + 63u) / 64u);
+            bound = -1;
+            continue;
+        }
         if (bound != sprite) {
             vk_fn.CmdBindPipeline(vk_cmd_buffer,
                                   VK_PIPELINE_BIND_POINT_COMPUTE,
