@@ -25,6 +25,7 @@
 #include "shaders/generated/spv/cs_spans_cs.h"
 #include "shaders/generated/spv/cs_pixels_cs.h"
 #include "shaders/generated/spv/cs_warp_cs.h"
+#include "shaders/generated/spv/cs_models_cs.h"
 #include "shaders/generated/spv/cs_final_vs.h"
 #include "shaders/generated/spv/cs_final_fs.h"
 #include "shaders/generated/spv/hw_vs.h"
@@ -90,7 +91,7 @@ static struct {
 
 #define VK_MAX_SLOTS    8
 #define VK_MAX_VBS      16
-#define VK_STAGING_SIZE HW_CS_DATA_SIZE
+#define VK_STAGING_SIZE (hw_cs ? HW_CS_DATA_SIZE : 16u * 1024u * 1024u)
 #define VK_MAX_EXTRA    64
 #define VK_MAX_GARBAGE  HW_MAX_TEXTURES   /* a level has no more to let go of */
 
@@ -1657,6 +1658,7 @@ static qboolean vk_cs_create(void)
     vk_cs_mod[HW_CS_SPANS]  = vk_module(spv_cs_spans_cs, spv_cs_spans_cs_size);
     vk_cs_mod[HW_CS_PIXELS] = vk_module(spv_cs_pixels_cs, spv_cs_pixels_cs_size);
     vk_cs_mod[HW_CS_WARP]   = vk_module(spv_cs_warp_cs, spv_cs_warp_cs_size);
+    vk_cs_mod[HW_CS_MODELS] = vk_module(spv_cs_models_cs, spv_cs_models_cs_size);
     for (i = 0; i < HW_CS_COUNT; i++)
     {
         memset(&ci, 0, sizeof(ci));

@@ -25,6 +25,7 @@
 #include "shaders/generated/dxil/cs_spans_cs.h"
 #include "shaders/generated/dxil/cs_pixels_cs.h"
 #include "shaders/generated/dxil/cs_warp_cs.h"
+#include "shaders/generated/dxil/cs_models_cs.h"
 #include "shaders/generated/dxil/cs_final_vs.h"
 #include "shaders/generated/dxil/cs_final_fs.h"
 #include "shaders/generated/dxil/hw_vs.h"
@@ -58,7 +59,7 @@ static const GUID d12_iid_rootsig   = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5
 
 #define D12_MAX_SLOTS    8
 #define D12_MAX_VBS      16
-#define D12_STAGING_SIZE HW_CS_DATA_SIZE
+#define D12_STAGING_SIZE (hw_cs ? HW_CS_DATA_SIZE : 16u * 1024u * 1024u)
 #define D12_MAX_EXTRA    64
 #define D12_VIEWS        (HW_MAX_TEXTURES * 2)  /* as many in use as let go of */
 #define D12_MAX_DEAD     (D12_VIEWS + 256)
@@ -1257,10 +1258,11 @@ static qboolean d12_cs_create(void)
 {
     static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
     static const void *const code[HW_CS_COUNT] = {
-        dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_warp_cs
+        dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_warp_cs, dxil_cs_models_cs
     };
     static const size_t len[HW_CS_COUNT] = {
-        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs), sizeof(dxil_cs_warp_cs)
+        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs), sizeof(dxil_cs_warp_cs),
+        sizeof(dxil_cs_models_cs)
     };
     unsigned i;
 

@@ -45,14 +45,17 @@ hw_cs_t *hw_cs;
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
 #define CS_TEXELS_SIZE (2u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
-#define CS_OVERS   (CS_LAYER + MAXWIDTH * MAXHEIGHT)
+#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT)
+#define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
+#define CS_MODELS  (CS_TRIS + GPU_TRIS * 32u)
+#define CS_OVERS   (CS_MODELS + GPU_MODELS * 96u)
 #define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */
 #define CS_PIXELS_COUNT ((HW_CS_DATA_SIZE - CS_PIXELS) / 8u)
 
 /* And in the texels that the device keeps: the surface cache, other
  * textures, the layer */
 #define CS_CACHE_SIZE (10u << 20)
-#define CS_MORE_SIZE  (2u << 20)
+#define CS_MORE_SIZE  (8u << 20)
 #define CS_LAYER_AT   (CS_CACHE_SIZE + CS_MORE_SIZE)
 
 /* The view, in words, and where it is once it has rippled */
@@ -65,6 +68,7 @@ static const hw_device_t *cs_dev;
 static unsigned cs_gen;
 static int cs_width, cs_height;
 static qboolean cs_in_frame;
+static qboolean cs_forgot;	/* the view has no models yet */
 static unsigned cs_view;		/* where it is now: 0, or CS_VIEW */
 static hw_cs_t cs;
 static hw_cs_job_t cs_jobs[CS_JOBS];
@@ -121,6 +125,38 @@ Cs_Pixels(unsigned first, unsigned count)
     push[7] = gpu_walls.colours_at;
 }
 
+/* What models find out about their pixels is in the frame's other half, which
+ * has nothing else until the view ripples into it */
+static void
+Cs_Models(unsigned how, unsigned first, unsigned count, unsigned groups)
+{
+    unsigned *push = Cs_Job(HW_CS_MODELS, groups);
+
+    if (!push)
+	return;
+    push[0] = first;
+    push[1] = count;
+    push[2] = vid.width;
+    push[3] = how;
+    push[4] = how ? CS_ROWS_AT / 4u : (unsigned)scr_vrect.width;
+    push[5] = CS_TRIS / 4u;
+    push[6] = CS_MODELS / 4u;
+    push[7] = CS_VIEW;
+}
+
+static void
+Cs_Rows(unsigned first, unsigned count)
+{
+    if (!cs_forgot) {
+	const unsigned size = (unsigned)(scr_vrect.width * scr_vrect.height);
+
+	cs_forgot = true;
+	Cs_Models(0, (unsigned)scr_vrect.x | (unsigned)scr_vrect.y << 16, size, size);
+    }
+    Cs_Models(1, first, count, count);
+    Cs_Models(2, first, count, count);
+}
+
 static void
 Cs_Warp(void)
 {
@@ -149,6 +185,7 @@ static void
 Cs_Drop(void)
 {
     cs.num_jobs = 0;
+    cs_forgot   = false;
 }
 
 /* The CPU does the jobs after all */
@@ -164,8 +201,10 @@ Cs_Give(void)
 	    GpuWalls_DrawSpans(j->push[0], j->push[1]);
 	else if (j->what == HW_CS_PIXELS)
 	    GpuWalls_DrawPixels(j->push[0], j->push[1]);
-	else
+	else if (j->what == HW_CS_WARP)
 	    GpuWalls_DrawWarp();
+	else if (j->push[3] == 2)
+	    GpuWalls_DrawRows(j->push[0], j->push[1]);
     }
     cs.num_jobs = 0;
 }
@@ -248,6 +287,10 @@ Cs_BeginFrame(void)
     f.pixels_size  = CS_PIXELS_COUNT;
     f.queue_pixels = Cs_Pixels;
     f.queue_spans  = Cs_Spans;
+    f.rows         = (gpu_row_t *)(cs.data + CS_ROWS_AT);
+    f.tris         = (gpu_tri_t *)(cs.data + CS_TRIS);
+    f.models       = (gpu_model_t *)(cs.data + CS_MODELS);
+    f.queue_rows   = Cs_Rows;
     f.give         = Cs_Give;
     f.drop         = Cs_Drop;
     f.more_texels  = CS_MORE_SIZE;
@@ -259,6 +302,7 @@ Cs_DrawView(const refdef_t *rd)
 {
     (void)rd;
     GpuLayer_View();
+    cs_forgot = false;
     if (gpu_walls.on)
 	cs_view = 0;
     R_RenderView();
@@ -339,9 +383,10 @@ Cs_EndFrame(void)
 static void
 Cs_Invalidate(const void *data, int size)
 {
-    (void)size;
     if (!data)
 	GpuWalls_Forget();
+    else
+	GpuWalls_Gone(data, size);
 }
 
 static void

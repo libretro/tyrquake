@@ -207,6 +207,8 @@ int d_polyset_holes;
 qboolean d_polyset_own;	/* the skin's bytes are its own: none shine */
 
 static void D_DrawSubdiv(void);
+static qboolean D_PolysetLook(void);
+static qboolean polyset_rows;
 static void D_DrawNonSubdiv(void);
 static void D_PolysetRecursiveTriangle(int *p1, int *p2, int *p3);
 
@@ -269,7 +271,8 @@ D_PolysetDraw(void)
 {
    a_spans = d_polyset_spans;
 
-   if (gpu_walls.on)
+   polyset_rows = D_PolysetLook();
+   if (gpu_walls.on && !polyset_rows)
       D_PolysetPixels();
    if (r_affinetridesc.drawtype)
       D_DrawSubdiv();
@@ -1360,6 +1363,246 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
    } while (pspanpackage->count != -999999);
 }
 
+/* Whether the GPU fills the triangles that are drawn now */
+static qboolean polyset_rows;
+
+/* What it has to know of the model; false: it cannot fill them */
+static qboolean D_PolysetLook(void)
+{
+   static gpu_look_t look;
+   gpu_model_t *m = &look.m;
+   int i;
+
+   if (!gpu_walls.on || r_affinetridesc.drawtype || d_polyset_holes >= ALIAS_HOLEY
+         || r_affinetridesc.skinwidth <= 0 || r_affinetridesc.skinheight <= 0)
+      return false;
+   memset(m, 0, sizeof(*m));
+   look.skin     = (const byte *)r_affinetridesc.pskin;
+   look.colormap = (const byte *)acolormap;
+   m->width      = (unsigned)r_affinetridesc.skinwidth;
+   m->size       = m->width * (unsigned)r_affinetridesc.skinheight - 1;
+   if (r_lightdither.value != 0.0f)
+      m->flags |= GPU_MODEL_DITHER;
+   if (d_polyset_holes == ALIAS_HOLES)
+      m->flags |= GPU_MODEL_HOLES;
+   if (d_polyset_holes == ALIAS_SOLID && coloredlights)
+   {
+      m->flags |= GPU_MODEL_RGB | (d_polyset_own ? GPU_MODEL_OWN : 0);
+      m->fullbrights = (unsigned)host_fullbrights;
+      for (i = 0; i < 3; i++)
+         m->color[i] = (unsigned)(int)lightcolor[i];
+   }
+   if (d_polyset_holes == ALIAS_SOLID && r_phongshading.value)
+   {
+      m->flags  |= GPU_MODEL_PHONG;
+      m->ambient = r_ambientlight;
+      m->shade   = r_shadelight;
+      VectorCopy(r_plightvec, m->light);
+      if (r_phongshading.value >= 2.0f)
+      {
+         if (specular_lut_exponent != PHONG_SPECULAR_EXPONENT)
+            D_BuildSpecularLUT(PHONG_SPECULAR_EXPONENT);
+         m->flags |= GPU_MODEL_SHINE;
+         VectorCopy(r_phalfvec, m->half);
+         look.specular = specular_lut;
+      }
+   }
+   return GpuRows_Model(&look);
+}
+
+/* The rows that D_PolysetDrawSpans* would draw, from @v down */
+static void D_PolysetHandRows(const spanpackage_t *span, int v)
+{
+   for (; span->count != -999999; span++, v++)
+   {
+      int count = d_aspancount - span->count;
+      int u     = (int)((byte *)span->pdest - (byte *)d_viewbuffer) - v * screenwidth;
+      int texel = (int)(span->ptex - (byte *)r_affinetridesc.pskin);
+      int sfrac = span->sfrac, tfrac = span->tfrac, light = span->light;
+      unsigned zi = (unsigned)span->zi;
+      float normal[3];
+
+      errorterm += erroradjustup;
+      if (errorterm >= 0)
+      {
+         d_aspancount += d_countextrastep;
+         errorterm -= erroradjustdown;
+      }
+      else
+         d_aspancount += ubasestep;
+
+      normal[0] = span->nx;
+      normal[1] = span->ny;
+      normal[2] = span->nz;
+      while (count > 0)
+      {
+         const int n = count > GPU_WALL_PIECE ? GPU_WALL_PIECE : count;
+         gpu_row_t *row = GpuRows_Next(u, v, n);
+         int i;
+
+         row->texel = texel;
+         row->frac  = (unsigned)sfrac | (unsigned)tfrac << 16;
+         row->light = light;
+         row->zi    = (int)zi;
+         VectorCopy(normal, row->normal);
+         count -= n;
+         if (!count)
+            break;
+         u     += n;
+         zi    += (unsigned)n * (unsigned)r_zistepx;
+         light += n * r_lstepx;
+         sfrac += n * a_sstepxfrac;
+         tfrac += n * a_tstepxfrac;
+         texel += n * a_ststepxwhole + (sfrac >> 16)
+            + (tfrac >> 16) * r_affinetridesc.skinwidth;
+         sfrac &= 0xFFFF;
+         tfrac &= 0xFFFF;
+         if (r_phongshading.value)
+            for (i = 0; i < n; i++)
+            {
+               normal[0] += r_nxstepx;
+               normal[1] += r_nystepx;
+               normal[2] += r_nzstepx;
+            }
+      }
+   }
+}
+
+static void D_PolysetDrawSpans(spanpackage_t *spans, int v)
+{
+   if (polyset_rows)
+      D_PolysetHandRows(spans, v);
+   else if (d_polyset_holes >= ALIAS_HOLEY)
+      D_PolysetDrawSpansOver(spans);
+   else if (d_polyset_holes == ALIAS_HOLES)
+      D_PolysetDrawSpansHoles(spans);
+   else if (d_polyset_holes)
+      D_PolysetDrawSpans8(spans);
+   else if (r_phongshading.value && coloredlights)
+      D_PolysetDrawSpansPhongRGB(spans);
+   else if (r_phongshading.value)
+      D_PolysetDrawSpansPhong8(spans);
+   else if (coloredlights)
+      D_PolysetDrawSpansRGB(spans);
+   else
+      D_PolysetDrawSpans8(spans);
+}
+
+/* A triangle's steps are handed over, where there is room for all of it */
+static void D_PolysetHandTriangle(void)
+{
+   const int *a = r_p0, *b = r_p1, *c = r_p2;
+   const int high = qmax(qmax(a[1], b[1]), c[1]) - qmin(qmin(a[1], b[1]), c[1]);
+   const int wide = qmax(qmax(a[0], b[0]), c[0]) - qmin(qmin(a[0], b[0]), c[0]);
+   gpu_tri_t t;
+
+   t.zi_step        = r_zistepx;
+   t.light_step     = r_lstepx;
+   t.texel_step     = a_ststepxwhole;
+   t.frac_step      = (unsigned)a_sstepxfrac | (unsigned)a_tstepxfrac << 16;
+   t.normal_step[0] = r_nxstepx;
+   t.normal_step[1] = r_nystepx;
+   t.normal_step[2] = r_nzstepx;
+   t.model          = 0;
+   if (GpuRows_Tri((high + 1) * (wide / GPU_WALL_PIECE + 2), &t))
+      return;
+   polyset_rows = false;
+   D_PolysetPixels();
+}
+
+/* One of them drawn here after all */
+void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *look)
+{
+   static spanpackage_t span[2];
+   const gpu_model_t *m = &look->m;
+   const int own = d_polyset_own, width = r_affinetridesc.skinwidth;
+   const int zi = r_zistepx, light = r_lstepx, whole = a_ststepxwhole;
+   const int s = a_sstepxfrac, t = a_tstepxfrac, count = d_aspancount;
+   const int extra = d_countextrastep, base = ubasestep;
+   const int term = errorterm, up = erroradjustup, down = erroradjustdown;
+   const int ambient = r_ambientlight;
+   const float shade = r_shadelight;
+   const int at = (int)(row->at >> 16) * screenwidth + (int)(row->at & 0xffff);
+   void *const lights = acolormap;
+   vec3_t color, vec, half, n;
+   int i;
+
+   VectorCopy(lightcolor, color);
+   VectorCopy(r_plightvec, vec);
+   VectorCopy(r_phalfvec, half);
+   n[0] = r_nxstepx;
+   n[1] = r_nystepx;
+   n[2] = r_nzstepx;
+
+   d_polyset_own             = (m->flags & GPU_MODEL_OWN) != 0;
+   r_affinetridesc.skinwidth = (int)m->width;
+   acolormap      = (void *)look->colormap;
+   r_zistepx      = tri->zi_step;
+   r_lstepx       = tri->light_step;
+   a_ststepxwhole = tri->texel_step;
+   a_sstepxfrac   = (int)(tri->frac_step & 0xffff);
+   a_tstepxfrac   = (int)(tri->frac_step >> 16);
+   r_nxstepx      = tri->normal_step[0];
+   r_nystepx      = tri->normal_step[1];
+   r_nzstepx      = tri->normal_step[2];
+   r_ambientlight = m->ambient;
+   r_shadelight   = m->shade;
+   for (i = 0; i < 3; i++)
+      lightcolor[i] = (float)m->color[i];
+   VectorCopy(m->light, r_plightvec);
+   VectorCopy(m->half, r_phalfvec);
+
+   span[0].pdest = (byte *)d_viewbuffer + at;
+   span[0].pz    = d_pzbuffer + at;
+   span[0].count = 0;
+   span[0].ptex  = (byte *)look->skin + row->texel;
+   span[0].sfrac = (int)(row->frac & 0xffff);
+   span[0].tfrac = (int)(row->frac >> 16);
+   span[0].light = row->light;
+   span[0].zi    = row->zi;
+   span[0].nx    = row->normal[0];
+   span[0].ny    = row->normal[1];
+   span[0].nz    = row->normal[2];
+   span[1].count = -999999;
+   d_aspancount  = (int)(row->length & 255);
+   errorterm     = -1;
+   erroradjustup = ubasestep = 0;
+
+   if (m->flags & GPU_MODEL_HOLES)
+      D_PolysetDrawSpansHoles(span);
+   else if ((m->flags & GPU_MODEL_PHONG) && (m->flags & GPU_MODEL_RGB))
+      D_PolysetDrawSpansPhongRGB(span);
+   else if (m->flags & GPU_MODEL_PHONG)
+      D_PolysetDrawSpansPhong8(span);
+   else if (m->flags & GPU_MODEL_RGB)
+      D_PolysetDrawSpansRGB(span);
+   else
+      D_PolysetDrawSpans8(span);
+
+   d_polyset_own             = own;
+   r_affinetridesc.skinwidth = width;
+   acolormap      = lights;
+   r_zistepx      = zi;
+   r_lstepx       = light;
+   a_ststepxwhole = whole;
+   a_sstepxfrac   = s;
+   a_tstepxfrac   = t;
+   r_nxstepx      = n[0];
+   r_nystepx      = n[1];
+   r_nzstepx      = n[2];
+   r_ambientlight = ambient;
+   r_shadelight   = shade;
+   VectorCopy(color, lightcolor);
+   VectorCopy(vec, r_plightvec);
+   VectorCopy(half, r_phalfvec);
+   d_aspancount     = count;
+   d_countextrastep = extra;
+   ubasestep        = base;
+   errorterm        = term;
+   erroradjustup    = up;
+   erroradjustdown  = down;
+}
+
 /*
 ================
 D_RasterizeAliasPolySmooth
@@ -1377,6 +1620,7 @@ void D_RasterizeAliasPolySmooth(void)
    int *pleftbottom = pedgetable->pleftedgevert1;
    int *prightbottom = pedgetable->prightedgevert1;
 
+   const int firstrow = plefttop[1];
    int initialleftheight = pleftbottom[1] - plefttop[1];
    int initialrightheight = prightbottom[1] - prighttop[1];
 
@@ -1384,6 +1628,8 @@ void D_RasterizeAliasPolySmooth(void)
    /* set the s, t, and light gradients, which are consistent across the triangle */
    /* because being a triangle, things are affine */
       D_PolysetCalcGradients(r_affinetridesc.skinwidth);
+   if (polyset_rows)
+      D_PolysetHandTriangle();
 
    /**/
    /* rasterize the polygon */
@@ -1550,21 +1796,7 @@ void D_RasterizeAliasPolySmooth(void)
    originalcount = a_spans[initialrightheight].count;
    a_spans[initialrightheight].count = -999999;	/* mark end of the spanpackages */
 
-   if (d_polyset_holes >= ALIAS_HOLEY)
-      D_PolysetDrawSpansOver(a_spans);
-   else if (d_polyset_holes == ALIAS_HOLES)
-      D_PolysetDrawSpansHoles(a_spans);
-   else if (d_polyset_holes)
-      D_PolysetDrawSpans8(a_spans);
-   else if (r_phongshading.value && coloredlights)
-      D_PolysetDrawSpansPhongRGB(a_spans);
-   else if (r_phongshading.value)
-      D_PolysetDrawSpansPhong8(a_spans);
-   else if (coloredlights)
-      D_PolysetDrawSpansRGB(a_spans);
-   else
-      D_PolysetDrawSpans8(a_spans);
-
+   D_PolysetDrawSpans(a_spans, firstrow);
 
    /* scan out the bottom part of the right edge, if it exists */
    if (pedgetable->numrightedges == 2) {
@@ -1588,20 +1820,7 @@ void D_RasterizeAliasPolySmooth(void)
       a_spans[initialrightheight + height].count = -999999;
       /* mark end of the spanpackages */
 
-      if (d_polyset_holes >= ALIAS_HOLEY)
-         D_PolysetDrawSpansOver(pstart);
-      else if (d_polyset_holes == ALIAS_HOLES)
-         D_PolysetDrawSpansHoles(pstart);
-      else if (d_polyset_holes)
-         D_PolysetDrawSpans8(pstart);
-      else if (r_phongshading.value && coloredlights)
-         D_PolysetDrawSpansPhongRGB(pstart);
-      else if (r_phongshading.value)
-         D_PolysetDrawSpansPhong8(pstart);
-      else if (coloredlights)
-         D_PolysetDrawSpansRGB(pstart);
-      else
-         D_PolysetDrawSpans8(pstart);
+      D_PolysetDrawSpans(pstart, firstrow + initialrightheight);
    }
 }
 

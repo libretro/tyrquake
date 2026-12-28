@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* cl_parse.c  -- parse a message received from the server */
 
+#include "gpu_walls.h"
 #include "forget.h"
 #include "compat/strl.h"
 
@@ -1006,6 +1007,7 @@ CL_NewTranslation(int slot)
    if (slot < 0 || slot >= cl.maxclients)
       Host_Error("%s: slot %i out of range", __func__, slot);
    dest = cl.players[slot].translations;
+   GpuWalls_Gone(dest, sizeof(cl.players[slot].translations));
    source = vid.colormap;
    memcpy(dest, vid.colormap, sizeof(cl.players[slot].translations));
    top = cl.players[slot].topcolor;

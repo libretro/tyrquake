@@ -1,0 +1,148 @@
+/*
+ * The rows of the triangles of models (gpu_walls.h), an invocation for each
+ * stretch of one, filled as d_polyse.c's D_PolysetDrawSpans* do it, step for
+ * step.
+ *
+ * Triangles lie over one another here, so it goes in two: first each pixel
+ * finds out which stretch is drawn there last, the nearest and of equals the
+ * later one, and then each draws those that are its own, where the world is
+ * no nearer.  What a pixel found is kept from model to model and forgotten
+ * when a view begins.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 The libretro team
+ */
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) buffer Frame { uint frame[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
+layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
+
+/* a: the first, how many, the picture's width, and 0 to forget: then the
+ *    first is the view's x | y << 16; 1 to find out, 2 to draw
+ * b: where in data the stretches, the triangles and the models are, or the
+ *    view's width; where in frame what was found is */
+layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
+
+const uint HOLES = 1u, RGB = 2u, PHONG = 4u, SHINE = 8u, DITHER = 16u, OWN = 32u;
+
+uint texel(uint at)
+{
+    return (texels[at >> 2] >> ((at & 3u) * 8u)) & 255u;
+}
+
+float real(uint at)
+{
+    return uintBitsToFloat(data[at]);
+}
+
+/* d_polyse.c's dither_bayer4[][] */
+int bayer(int x, int y)
+{
+    int a = x ^ y;
+    return ((((a & 1) << 3) | ((y & 1) << 2) | (a & 2) | ((y >> 1) & 1))) * 16 - 120;
+}
+
+void main()
+{
+    uint id = gl_GlobalInvocationID.x;
+
+    if (pc.a.w == 0u) {
+        if (id < pc.a.y) {
+            uint x = id % pc.b.x + (pc.a.x & 0xffffu);
+            uint y = id / pc.b.x + (pc.a.x >> 16);
+            frame[pc.b.w + y * pc.a.z + x] = 0u;
+        }
+        return;
+    }
+    if (id >= pc.a.y)
+        return;
+
+    uint me     = pc.a.x + id;
+    uint r      = pc.b.x + me * 9u;
+    uint t      = pc.b.y + (data[r + 1u] >> 8) * 8u;
+    uint m      = pc.b.z + data[t + 7u] * 24u;
+    uint uv     = data[r];
+    int  count  = int(data[r + 1u] & 255u);
+    int  u      = int(uv & 0xffffu), v = int(uv >> 16);
+    uint row    = uint(v) * pc.a.z + uint(u);
+    int  from   = int(data[r + 2u]);
+    uint frac   = data[r + 3u];
+    int  light  = int(data[r + 4u]);
+    int  izi    = int(data[r + 5u]);
+    precise vec3 normal = vec3(real(r + 6u), real(r + 7u), real(r + 8u));
+
+    int  zstep  = int(data[t]), lstep = int(data[t + 1u]);
+    int  whole  = int(data[t + 2u]);
+    uint step   = data[t + 3u];
+    vec3 nstep  = vec3(real(t + 4u), real(t + 5u), real(t + 6u));
+
+    uint flags  = data[m];
+    uint skin   = data[m + 1u];
+    int  width  = int(data[m + 2u]), size = int(data[m + 3u]);
+    uint lights = data[m + 4u];
+    int  i;
+
+    for (i = 0; i < count; i++, izi += zstep, light += lstep, normal += nstep) {
+        uint s  = (frac & 0xffffu) + uint(i) * (step & 0xffffu);
+        uint d  = (frac >> 16) + uint(i) * (step >> 16);
+        int  at = from + i * whole + int(s >> 16) + int(d >> 16) * width;
+        int  z  = izi >> 16;
+
+        if (z < 0)
+            continue;
+
+        uint c   = texel(skin + uint(clamp(at, 0, size)));
+        uint key = (uint(z) << 17) | me;
+        uint pix = row + uint(i);
+
+        if ((flags & HOLES) != 0u && c == 255u)
+            continue;
+        if (pc.a.w == 1u) {
+            atomicMax(frame[pc.b.w + pix], key);
+            continue;
+        }
+        if (frame[pc.b.w + pix] != key || uint(z) < (frame[pix] >> 16))
+            continue;
+
+        if ((flags & RGB) == 0u || c < data[m + 5u] || (flags & OWN) != 0u) {
+            int lit = light;
+
+            if ((flags & PHONG) != 0u) {
+                precise float len2 = normal.x * normal.x + normal.y * normal.y
+                                   + normal.z * normal.z;
+                lit = int(data[m + 6u]);
+                if (len2 > 0.0) {
+                    precise float inv = 1.0 / sqrt(len2);
+                    precise float dt = (normal.x * real(m + 8u) + normal.y * real(m + 9u)
+                                        + normal.z * real(m + 10u)) * inv;
+                    if (dt < 0.0)
+                        lit = max(lit + int(real(m + 7u) * dt), 0);
+                    if ((flags & SHINE) != 0u) {
+                        precise float h = (normal.x * real(m + 11u) + normal.y * real(m + 12u)
+                                           + normal.z * real(m + 13u)) * inv;
+                        if (h > 0.0) {
+                            uint k = data[m + 17u] + uint(min(int(h * 255.0), 255)) * 4u;
+                            lit = max(lit - int(texels[k >> 2]), 0);
+                        }
+                    }
+                }
+            }
+            if ((flags & DITHER) != 0u)
+                lit += bayer((u + i) & 3, v & 3);
+            if ((flags & RGB) == 0u)
+                c = texel(uint(int(lights) + int(c) + (lit & 0xff00)));
+            else {
+                uint shade = uint(max(255 - ((lit & 0xff00) >> 8), 0));
+                uint rgb   = texels[(data[m + 18u] >> 2) + texel(lights + c)];
+                uint red   = min(((rgb & 255u) * data[m + 14u] * shade) >> 18, 63u);
+                uint green = min((((rgb >> 8) & 255u) * data[m + 15u] * shade) >> 18, 63u);
+                uint blue  = min((((rgb >> 16) & 255u) * data[m + 16u] * shade) >> 18, 63u);
+                c = texel(data[m + 19u] + red * 4096u + green * 64u + blue);
+            }
+        }
+        frame[pix] = c | (uint(z) << 16);
+    }
+}

@@ -84,7 +84,7 @@ if [ -n "${RSLC_DIR:-}" ]; then
     for dst in spirv dxil; do
         dir=${dst}; [ "${dst}" = spirv ] && dir=spv
         echo "rslc: common/shaders/src/cs_* -> generated/${dir}/cs_*.h"
-        for s in comp:cs_spans:cs comp:cs_pixels:cs comp:cs_warp:cs vert:cs_final:vs frag:cs_final:fs; do
+        for s in comp:cs_spans:cs comp:cs_pixels:cs comp:cs_warp:cs comp:cs_models:cs vert:cs_final:vs frag:cs_final:fs; do
             stage=${s%%:*} name=${s#*:}
             name=${name%:*}
             "${RSLC_GEN}" "${dst}" "${stage}" "common/shaders/src/${name}.${stage}" \

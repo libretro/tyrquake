@@ -714,23 +714,30 @@ R_AliasOwnLight(const entity_t *e, alight_t *light)
     return true;
 }
 
-static byte shade_made[VID_GRADES * 256];	/* R_AliasShade's, for */
-static int  shade_last;				/* this shade */
+/* R_AliasShade's, for these shades, and which is made anew next */
+#define SHADES 8
+static byte shade_made[SHADES][VID_GRADES * 256];
+static int shade_of[SHADES], shade_next;
 
 /* The tint of an entity, over the colours that light makes */
 static byte *
 R_AliasShade(const entity_t *e)
 {
+    byte *made;
     int i;
 
     if (!e->colorshade || !r_tinttab)
 	return e->colormap;
-    if (shade_last != e->colorshade) {
-	shade_last = e->colorshade;
-	for (i = 0; i < VID_GRADES * 256; i++)
-	    shade_made[i] = r_tinttab[(shade_last << 8) + ((const byte *)vid.colormap)[i]];
-    }
-    return shade_made;
+    for (i = 0; i < SHADES; i++)
+	if (shade_of[i] == e->colorshade)
+	    return shade_made[i];
+    made       = shade_made[shade_next];
+    shade_of[shade_next] = e->colorshade;
+    shade_next = (shade_next + 1) % SHADES;
+    GpuWalls_Gone(made, sizeof(shade_made[0]));
+    for (i = 0; i < VID_GRADES * 256; i++)
+	made[i] = r_tinttab[(e->colorshade << 8) + ((const byte *)vid.colormap)[i]];
+    return made;
 }
 
 /*
@@ -2094,5 +2101,6 @@ void R_AliasForget(void)
    FORGET(r_overtab);
    FORGET(r_tinttab);
    FORGET(shade_made);
-   FORGET(shade_last);
+   FORGET(shade_of);
+   FORGET(shade_next);
 }

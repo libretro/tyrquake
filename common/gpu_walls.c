@@ -29,6 +29,7 @@ static unsigned walls_rest;
 extern surfcache_t *sc_base;
 extern int sc_size;
 extern byte palmap2[64][64][64];
+extern unsigned d_8to24table[256];
 extern surfcache_t *pcurrentcache;
 
 /* The depth buffer that a model is drawn into while the GPU has the world's:
@@ -48,12 +49,13 @@ static int tiles_first = TILES_DOWN, tiles_last = -1;
 static unsigned tiles_pixels;	/* that are in them */
 
 /* Textures that are kept after the surface cache, by where they are here */
-#define MORE_TEXTURES 256
+#define MORE_TEXTURES 1024
 static struct {
     const byte *from;
-    unsigned at;
+    unsigned at, frame;		/* and when it was asked for last */
 } more[MORE_TEXTURES];
 static unsigned num_more, more_used;
+static unsigned short more_last[256];	/* where one was found, by its address */
 static qboolean more_full;
 #define SKY_BYTES (256 * 128)
 
@@ -68,6 +70,7 @@ typedef struct put_s {
 static put_t *put;
 static unsigned num_put;
 static qboolean put_full;
+static gpu_look_t *looks;	/* of the frame's models, GPU_MODELS */
 
 /* The first of the frame's pixels are the colormap's row for shadows */
 #define PIXELS_FIRST (256 / sizeof(gpu_pixel_t))
@@ -79,7 +82,8 @@ GpuWalls_Init(int width, int height)
     GpuWalls_Shutdown();
     pixels_z = (short *)malloc((size_t)width * height * sizeof(*pixels_z));
     put      = (put_t *)malloc(PUT_PIXELS * sizeof(*put));
-    if (!pixels_z || !put) {
+    looks    = (gpu_look_t *)malloc(GPU_MODELS * sizeof(*looks));
+    if (!pixels_z || !put || !looks) {
 	GpuWalls_Shutdown();
 	return false;
     }
@@ -100,7 +104,9 @@ GpuWalls_Shutdown(void)
     GpuWalls_End();
     free(pixels_z);
     free(put);
+    free(looks);
     free(pixels_color);
+    looks    = NULL;
     pixels_color = NULL;
     pixels_z = NULL;
     put      = NULL;
@@ -117,6 +123,8 @@ GpuWalls_Begin(const gpu_frame_t *frame)
     gpu_walls.num_copies = gpu_walls.texels_used = 0;
     gpu_walls.num_pixels = PIXELS_FIRST;
     gpu_walls.num_queued = gpu_walls.num_overs = 0;
+    gpu_walls.num_rows = gpu_walls.num_tris = gpu_walls.num_models = 0;
+    gpu_walls.rows_queued = 0;
     gpu_walls.warp = false;
     gpu_walls.on = !walls_rest && pixels_z && vid.colormap;
     if (walls_rest)
@@ -140,6 +148,7 @@ GpuWalls_End(void)
 
 /* The pieces so far are drawn before what comes now */
 static void Put_Send(void);
+static void Rows_Send(void);
 
 static void
 Walls_Cut(void)
@@ -151,12 +160,13 @@ Walls_Cut(void)
     }
 }
 
-/* (what is pending is either pieces or pixels) */
+/* (what is pending is either pieces, or pixels, or rows) */
 void
 GpuWalls_Cut(void)
 {
     if (num_put)
 	Put_Send();
+    Rows_Send();
     Walls_Cut();
 }
 
@@ -164,9 +174,10 @@ void
 GpuWalls_NewView(void)
 {
     if (gpu_walls.on) {
-	if (num_put)
-	    Put_Send();
+	GpuWalls_Cut();
 	gpu_walls.f.drop();
+	gpu_walls.num_rows = gpu_walls.num_tris = gpu_walls.num_models = 0;
+	gpu_walls.rows_queued = 0;
 	gpu_walls.num_queued = 0;
 	gpu_walls.num_pixels = PIXELS_FIRST;
     }
@@ -186,6 +197,20 @@ GpuWalls_Forget(void)
 	walls_copy = 1;
     num_more = more_used = 0;
     gpu_walls.num_copies = 0;
+}
+
+void
+GpuWalls_Gone(const void *data, int size)
+{
+    const byte *start = (const byte *)data;
+    unsigned i;
+
+    for (i = 0; i < num_more; i++)
+	if (more[i].from >= start && more[i].from < start + size) {
+	    if (more[i].frame == walls_frame)
+		GpuWalls_Wanted();	/* (while it is there) */
+	    more[i].from = NULL;
+	}
 }
 
 void
@@ -231,11 +256,19 @@ static unsigned
 More_Send(const byte *from, unsigned size)
 {
     const unsigned base = ((unsigned)sc_size + 3) & ~3u;
+    unsigned short *last = &more_last[((size_t)from >> 6 ^ (size_t)from >> 14) & 255];
     unsigned i;
 
+    if (*last < num_more && more[*last].from == from) {
+	more[*last].frame = walls_frame;
+	return more[*last].at;
+    }
     for (i = 0; i < num_more; i++)
-	if (more[i].from == from)
+	if (more[i].from == from) {
+	    *last = (unsigned short)i;
+	    more[i].frame = walls_frame;
 	    return more[i].at;
+	}
     if (num_more == MORE_TEXTURES || size > gpu_walls.f.more_texels - more_used) {
 	more_full = true;	/* (all go when the CPU has drawn this frame) */
 	return ~0u;
@@ -243,6 +276,7 @@ More_Send(const byte *from, unsigned size)
     if (!Texels_Send(from, base + more_used, size))
 	return ~0u;
     more[num_more].from = from;
+    more[num_more].frame = walls_frame;
     more[num_more].at   = base + more_used;
     more_used += size;
     return more[num_more++].at;
@@ -257,6 +291,7 @@ Walls_Spans(const espan_t *span)
 
     if (num_put)
 	Put_Send();
+    Rows_Send();
     for (; span; span = span->pnext) {
 	const unsigned at = (unsigned)span->u | (unsigned)span->v << 16;
 	const unsigned n = ((unsigned)span->count + GPU_WALL_PIECE - 1) / GPU_WALL_PIECE;
@@ -508,6 +543,7 @@ GpuPixels_Begin(int x0, int y0, int x1, int y1)
 	return;
     if (num_put)
 	Put_Send();
+    Rows_Send();
     x0 = qmax(x0, 0) / TILE_W;
     y0 = qmax(y0, 0) / TILE_H;
     x1 = (qmin(x1, pixels_width) + TILE_W - 1) / TILE_W;
@@ -626,6 +662,7 @@ Put_Fits(unsigned count)
 {
     if (tiles_last >= 0)
 	Pixels_Send();
+    Rows_Send();
     if (put_full || num_put + count > PUT_PIXELS)
 	Put_Send();
     return count <= PUT_PIXELS && num_put + count <= Pixels_Left();
@@ -694,6 +731,95 @@ GpuPixels_End(void)
 {
     if (gpu_walls.on && tiles_last >= 0)
 	Pixels_Send();
+}
+
+static void
+Rows_Send(void)
+{
+    const unsigned first = gpu_walls.rows_queued;
+
+    if (gpu_walls.num_rows == first)
+	return;
+    Walls_Cut();
+    gpu_walls.rows_queued = gpu_walls.num_rows;
+    gpu_walls.f.queue_rows(first, gpu_walls.num_rows - first);
+}
+
+qboolean
+GpuRows_Model(const gpu_look_t *look)
+{
+    gpu_look_t *l = &looks[gpu_walls.num_models];
+    gpu_model_t *m = &l->m;
+
+    if (!gpu_walls.on)
+	return false;
+    if (gpu_walls.num_models && !memcmp(look, l - 1, offsetof(gpu_model_t, skin))
+	&& look->skin == l[-1].skin && look->colormap == l[-1].colormap
+	&& look->m.size == l[-1].m.size && look->m.width == l[-1].m.width
+	&& !memcmp(&look->m.fullbrights, &l[-1].m.fullbrights,
+		   offsetof(gpu_model_t, specular) - offsetof(gpu_model_t, fullbrights)))
+	return true;		/* another part of it */
+    if (gpu_walls.num_models == GPU_MODELS)
+	return false;
+    *l = *look;
+    m->skin     = More_Send(l->skin, l->m.size + 1);
+    m->colormap = m->skin == ~0u ? ~0u : More_Send(l->colormap, 64 * 256);
+    if (m->colormap == ~0u)
+	return false;
+    if (m->flags & GPU_MODEL_RGB) {
+	m->palette = More_Send((const byte *)d_8to24table, 1024);
+	m->palmap  = More_Send(&palmap2[0][0][0], sizeof(palmap2));
+	if (m->palette == ~0u || m->palmap == ~0u)
+	    return false;
+    }
+    if (m->flags & GPU_MODEL_SHINE) {
+	m->specular = More_Send((const byte *)l->specular, 1024);
+	if (m->specular == ~0u)
+	    return false;
+    }
+    gpu_walls.f.models[gpu_walls.num_models++] = *m;
+    return true;
+}
+
+qboolean
+GpuRows_Tri(int rows, const gpu_tri_t *tri)
+{
+    gpu_tri_t *t;
+
+    if (!gpu_walls.on || gpu_walls.num_tris == GPU_TRIS
+	|| rows > (int)(GPU_ROWS - gpu_walls.num_rows))
+	return false;
+    if (num_put)
+	Put_Send();
+    if (tiles_last >= 0)
+	Pixels_Send();
+    t  = &gpu_walls.f.tris[gpu_walls.num_tris++];
+    *t = *tri;
+    t->model = gpu_walls.num_models - 1;
+    return true;
+}
+
+gpu_row_t *
+GpuRows_Next(int u, int v, int count)
+{
+    gpu_row_t *r = &gpu_walls.f.rows[gpu_walls.num_rows++];
+
+    r->at     = (unsigned)u | (unsigned)v << 16;
+    r->length = (unsigned)count | (gpu_walls.num_tris - 1) << 8;
+    return r;
+}
+
+void
+GpuWalls_DrawRows(unsigned first, unsigned count)
+{
+    unsigned i;
+
+    for (i = first; i < first + count; i++) {
+	const gpu_row_t *r = &gpu_walls.f.rows[i];
+	const gpu_tri_t *t = &gpu_walls.f.tris[r->length >> 8];
+
+	D_PolysetRow(r, t, &looks[t->model]);
+    }
 }
 
 /* A liquid as it was handed over (Turbulent8 has the time from cl.time) */

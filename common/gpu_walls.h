@@ -109,12 +109,57 @@ typedef struct gpu_pixel_s {
 #define GPU_OVERS 128
 typedef struct gpu_over_s { unsigned adds[256], leaves[256]; } gpu_over_t;
 
+/* cs_models.comp's own: no more than GPU_WALL_PIECE pixels of a row of a
+ * triangle, */
+typedef struct gpu_row_s {
+    unsigned at;		/* u, and v << 16 */
+    unsigned length;		/* the pixels, and the triangle << 8 */
+    int texel;			/* the first one's, from the skin's start */
+    unsigned frac;		/* of s, and of t << 16 */
+    int light, zi;
+    float normal[3];
+} gpu_row_t;
+
+/* what goes on from pixel to pixel, */
+typedef struct gpu_tri_s {
+    int zi_step, light_step, texel_step;
+    unsigned frac_step;
+    float normal_step[3];
+    unsigned model;
+} gpu_tri_t;
+
+/* and what it is a part of.  Where things are is where in the texels. */
+typedef struct gpu_model_s {
+    unsigned flags;
+    unsigned skin, width, size;	/* (its last byte) */
+    unsigned colormap;
+    unsigned fullbrights;	/* the first colour that shines */
+    int ambient;
+    float shade, light[3], half[3];
+    unsigned color[3];
+    unsigned specular, palette, palmap;
+    unsigned pad[4];
+} gpu_model_t;
+#define GPU_MODEL_HOLES  1u
+#define GPU_MODEL_RGB    2u	/* coloured light */
+#define GPU_MODEL_PHONG  4u
+#define GPU_MODEL_SHINE  8u
+#define GPU_MODEL_DITHER 16u
+#define GPU_MODEL_OWN    32u	/* no colour shines */
+
+#define GPU_ROWS   (1 << 16)	/* (the shader has 17 bits for it) */
+#define GPU_TRIS   (1 << 15)
+#define GPU_MODELS 4096
+
 /* The renderer's, for one frame */
 typedef struct gpu_frame_s {
     gpu_piece_t *pieces;
     gpu_surf_t *surfs;
     byte *texels;
     gpu_pixel_t *pixels;
+    gpu_row_t *rows;
+    gpu_tri_t *tris;
+    gpu_model_t *models;
     unsigned texels_size, pixels_size;
     /* Room in the GPU's texels after the surface cache */
     unsigned more_texels;
@@ -123,6 +168,8 @@ typedef struct gpu_frame_s {
      * is there twice. */
     void (*queue_spans)(unsigned first, unsigned count);
     void (*queue_pixels)(unsigned first, unsigned count);
+    /* These rows are of models, and may lie over one another */
+    void (*queue_rows)(unsigned first, unsigned count);
     /* The frame is to be the CPU's after all: hand back what was queued.  A
      * view covers the one that was queued before it. */
     void (*give)(void);
@@ -135,6 +182,7 @@ typedef struct gpu_walls_s {
     unsigned num_pieces, num_surfs, num_copies, texels_used, num_pixels;
     gpu_copy_t copies[GPU_WALL_COPIES];
     unsigned num_queued;	/* of the pieces */
+    unsigned num_rows, num_tris, num_models, rows_queued;
     unsigned num_overs;
     gpu_over_t over[GPU_OVERS];
     /* Where in the texels these are, if they are */
@@ -157,6 +205,8 @@ void GpuWalls_NewView(void);
 /* The pieces so far are drawn before what comes after them */
 void GpuWalls_Cut(void);
 void GpuWalls_Forget(void);
+/* What was in this memory is about to be gone, or another */
+void GpuWalls_Gone(const void *data, int size);
 
 /* A surface with the globals D_DrawSpans goes by.  False: draw it here. */
 qboolean GpuWalls_Surface(const espan_t *spans, struct surfcache_s *cache,
@@ -199,6 +249,7 @@ void GpuLayer_ViewDone(void);
 /* For the renderer's give(): what it had queued, in that order */
 void GpuWalls_DrawSpans(unsigned first, unsigned count);
 void GpuWalls_DrawPixels(unsigned first, unsigned count);
+void GpuWalls_DrawRows(unsigned first, unsigned count);
 void GpuWalls_DrawWarp(void);
 
 /* The number of an over, which @make fills for the first who asks with this
@@ -210,6 +261,21 @@ int GpuWalls_OverFor(const byte *key, void (*make)(gpu_over_t *over));
 void GpuPixels_Begin(int x0, int y0, int x1, int y1);
 qboolean GpuPixels_Shade(int x, int y, int count, float zi, float zi_step);
 void GpuPixels_End(void);
+
+/* A model's triangles that the GPU fills.  First what they are of; false: it
+ * cannot.  Then for each triangle whether there is room for so many rows of
+ * it, and what goes on from pixel to pixel; and then where each row starts,
+ * which is written to by who asks. */
+typedef struct gpu_look_s {
+    gpu_model_t m;
+    const byte *skin, *colormap;
+    const int *specular;	/* 256 */
+} gpu_look_t;
+qboolean GpuRows_Model(const gpu_look_t *look);
+qboolean GpuRows_Tri(int rows, const gpu_tri_t *tri);
+gpu_row_t *GpuRows_Next(int u, int v, int count);
+/* d_polyse.c: draws one as it does, for a frame that was given back */
+void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *look);
 
 /* Pixels that do something to what is there, in the order that they come.
  * First whether there is room for so many that do @what; if not, the CPU has

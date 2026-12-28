@@ -400,6 +400,10 @@ same "small view"  'viewsize 60\nplaydemo demo2\n' 710 330,528,708
 same "sky"         'map start\n' 160 60,100,159
 same "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285
 same "Phong"       'r_phongshading 1\nplaydemo demo1\n' 450 200,438
+same "shine"       'r_phongshading 2\nr_coloredlight 1\nplaydemo demo1\n' 450 200,249,438 640x480
+same "large models" 'r_phongshading 2\nr_lightdither 1\nplaydemo demo3\n' 440 249,330,438 1920x1080
+# A player who changes colours: what the GPU was given of him goes with them
+same "a player's colours" "chase_active 1\nmap start\n${WAIT}color 4 4\n${WAIT}${WAIT}color 13 13\n" 200 60,75,90,105,120,150,199
 same "under water" "r_waterwarp_scale 1\\nmap e1m4\\n${WAIT}god\\nnoclip\\nnotarget\\nsetpos 580 1332 700 5 90 0\\n" 160 100,130,159
 
 run "vulkan rasteriser, GPU behind"     "HL_BUSY_FENCE=10" \
