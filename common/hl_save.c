@@ -462,7 +462,7 @@ static qboolean
 HL_RestoreLevel(const hl_level_t *l, qboolean player)
 {
     hl_savedata_t *sd = HL_GiveLevel(l);
-    int i;
+    int i, n;
 
     if (!sd)
 	return false;
@@ -502,9 +502,11 @@ HL_RestoreLevel(const hl_level_t *l, qboolean player)
 	if (!t->ent && t->id > 1)
 	    HL_FreeEdict(e);
     }
-    for (i = 0; i < sd->table_count; i++) {
-	hl_entry_t *t = &HL_Table(sd)[i];
-	if (!t->ent)
+    /* The player as the last of them: with him the game looks for the doors
+     * on its monsters' paths, by their models. */
+    for (n = 0; n < sd->table_count * 2; n++) {
+	hl_entry_t *t = &HL_Table(sd)[i = n % sd->table_count];
+	if (!t->ent || (t->id == 1) != (n >= sd->table_count))
 	    continue;
 	HL_GoTo(sd, i);
 	if (hl_game.restore(HL_EdictAt(t->ent), sd, 0) < 0) {
@@ -803,7 +805,9 @@ HL_SaveGame(const char *name)
 	Con_Printf("A game with others is not saved\n");
 	return true;
     }
-    if (EV2(HL_PLAYER)->health <= 0 || cl.intermission || HL_GuestParked()) {
+    /* (4: he looks through a camera, which is no end) */
+    if (EV2(HL_PLAYER)->health <= 0 || (cl.intermission && cl.intermission != 4)
+	|| HL_GuestParked()) {
 	Con_Printf("Can't save now\n");
 	return true;
     }
@@ -849,6 +853,7 @@ HL_SaveGame(const char *name)
     HL_WriteLevel(f, notes);
     for (l = hl_levels; l; l = l->next)
 	HL_WriteLevel(f, l);
+    HL_WriteInt(f, hls.view && !hls.view->isfree ? HL_NUM(hls.view) : 0);
     rfclose(f);
     HL_FreeLevel(notes);
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));
@@ -880,7 +885,7 @@ HL_LoadGame(const char *name)
     hl_level_t *notes, *l;
     hl_savedata_t *sd;
     RFILE *f;
-    int count, i, skill_now, version;
+    int count, i, skill_now, version, view;
 
     if (!HL_SavePath(name, path, sizeof(path)) || !(f = rfopen(path, "rb")))
 	return false;
@@ -913,6 +918,7 @@ HL_LoadGame(const char *name)
 	    break;
 	HL_KeepLevel(l);
     }
+    view = i < count ? 0 : HL_ReadInt(f);	/* (an older one has none) */
     rfclose(f);
     l = HL_KeptLevel(map);
     if (i < count || !l) {
@@ -939,6 +945,8 @@ HL_LoadGame(const char *name)
     HL_PLAYER->isfree = false;
     if (!HL_RestoreLevel(l, true))
 	Host_Error("Half-Life: no memory to load %s", name);
+    if (view > 1 && view < hls.num_edicts && !HL_Edict(view)->isfree)
+	hls.view = HL_Edict(view);
     HL_ActivateLevel(false);
     HL_ClientBegin();
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));

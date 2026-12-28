@@ -140,6 +140,8 @@ qboolean HL_MeetGuest(void);
 qboolean HL_GuestBusy(void);	/* it is being run, or was stopped in it */
 /* A think of the library's that was left in the middle, being long */
 qboolean HL_GuestParked(void);
+/* It wanted a program of its own run, which is who looks for its CD */
+qboolean HL_GuestAskedForCD(void);
 void HL_GuestGoOn(void);	/* some more of it */
 void HL_GuestForget(void);
 void HL_KeepPaths(const char *name, const byte *data, int size);

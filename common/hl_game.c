@@ -1843,10 +1843,12 @@ HL_ServerExecute(void)
 	    /* (death, and the end of a level's story) */
 	    Cbuf_AddText("hl_reload\n");
 	else if (!strncasecmp(line, "quit", 4)) {
-	    /* (Opposing Force does so when it finds no CD of its own in
-	     * the drive: the core stays) */
-	    Con_Printf("The game has ended itself.\n");
-	    SCR_CenterPrint("The game has ended itself");
+	    /* (the core stays) */
+	    const char *why = HL_GuestAskedForCD()
+		? "The copy protection of this game's CD\ncannot run here, and the game ends itself"
+		: "The game has ended itself";
+	    Con_Printf("%s\n", why);
+	    SCR_CenterPrint(why);
 	    Cbuf_AddText("disconnect\n");
 	} else if (*line)
 	    Cbuf_AddText("%s\n", line);
@@ -1867,6 +1869,23 @@ HL_ClientCommand(hl_edict_t *e, const char *fmt, ...)
 	Cbuf_AddText("%s", cmd);
     else if (e)
 	HL_NetStuff(HL_NUM(e), cmd);
+}
+
+/* Whether the last saved game is on its way back, for who fell where there is
+ * no way out: one of now would only bring him back to that */
+static qboolean
+HL_IsLost(void)
+{
+    int i;
+
+    for (i = 1; i < hls.num_edicts; i++) {
+	const hl_edict_t *e = HL_Edict(i);
+
+	if (!e->isfree && EV2(e)->nextthink > 0
+	    && !strcmp(HL_STRING(EV1(e)->classname), "player_loadsaved"))
+	    return true;
+    }
+    return false;
 }
 
 /* Those of the player's commands that are the engine's to do */
@@ -1900,7 +1919,9 @@ HL_EngineCommand(hl_edict_t *e, const char *name)
     } else if (!strcasecmp(name, "autosave")) {
 	/* (a level asks for one at its places for it; the last is what comes
 	 * back once the player is dead) */
-	if (v->health > 0 && !cl.intermission && hl_net.maxplayers == 1)
+	if (v->health > 0 && (!cl.intermission || cl.intermission == 4)
+	    && hl_net.maxplayers == 1
+	    && !HL_IsLost())
 	    (void)HL_SaveGame("autosave");
 	return true;
     } else if (!strcasecmp(name, "pause")) {

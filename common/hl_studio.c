@@ -89,8 +89,11 @@ Studio_Range(const char *name, const char *what, int ofs, int count, size_t each
 		  ofs, size);
 }
 
+/* (one of sequences has less of a head, and may have nothing else) */
+#define STUDIO_GROUPHEAD 76
+
 static const studiohdr_t *
-Studio_ReadFile(const char *path, int *size)
+Studio_ReadFile(const char *path, int *size, size_t least)
 {
     unsigned long length = 0;
     const void *file = COM_BorrowFile(path, 4, &length);
@@ -99,7 +102,7 @@ Studio_ReadFile(const char *path, int *size)
 	file = COM_LoadHunkFile(path);
 	length = com_filesize;
     }
-    if (!file || length < sizeof(studiohdr_t))
+    if (!file || length < least)
 	return NULL;
     *size = (int)length;
     return (const studiohdr_t *)file;
@@ -228,7 +231,7 @@ Mod_LoadStudioModel(model_t *mod, const void *buffer, int size, qboolean lent)
 	strlcpy(path, mod->name, sizeof(path));
 	COM_StripExtension(path);
 	snprintf(path + strlen(path), sizeof(path) - strlen(path), "%02d.mdl", i);
-	st->groups[i] = Studio_ReadFile(path, &st->groupsize[i]);
+	st->groups[i] = Studio_ReadFile(path, &st->groupsize[i], STUDIO_GROUPHEAD);
 	if (!st->groups[i])
 	    Con_DPrintf("%s is missing\n", path);
     }
@@ -285,10 +288,10 @@ Mod_LoadStudioModel(model_t *mod, const void *buffer, int size, qboolean lent)
 	strlcpy(path, mod->name, sizeof(path));
 	COM_StripExtension(path);
 	strlcat(path, "T.mdl", sizeof(path));
-	st->texhdr = Studio_ReadFile(path, &st->texsize);
+	st->texhdr = Studio_ReadFile(path, &st->texsize, sizeof(studiohdr_t));
 	if (!st->texhdr) {
 	    path[strlen(path) - 5] = 't';
-	    st->texhdr = Studio_ReadFile(path, &st->texsize);
+	    st->texhdr = Studio_ReadFile(path, &st->texsize, sizeof(studiohdr_t));
 	}
 	if (st->texhdr && st->texhdr->id != IDSTUDIOHEADER)
 	    st->texhdr = NULL;

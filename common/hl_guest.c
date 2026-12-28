@@ -342,7 +342,7 @@ enum { W_ZERO, W_ONE, W_MINUS, W_HEAPALLOC, W_HEAPFREE, W_HEAPREALLOC, W_HEAPSIZ
        W_STRINGTYPEA, W_LCMAPA, W_LCMAPW, W_TOWIDE, W_TOBYTES, W_FILENAME,
        W_FILENAMEW, W_MODULE, W_MODULEEX, W_SAME, W_INC, W_DEC, W_XCHG, W_CMPXCHG,
        W_EXIT, W_TIME, W_WRITE, W_GETERR, W_SETERR, W_ZEROLIST, W_UNWIND, W_PROC,
-       W_FILETYPE, W_CREATE, W_CLOSE, W_SEEK };
+       W_FILETYPE, W_CREATE, W_CLOSE, W_SEEK, W_PROCESS };
 
 static const g_windows_t g_windows[] = {
     { "HeapAlloc", 3, W_HEAPALLOC }, { "HeapFree", 3, W_HEAPFREE },
@@ -420,7 +420,7 @@ static const g_windows_t g_windows[] = {
     { "CreateDirectoryA", 2, W_ZERO }, { "GetCurrentDirectoryA", 2, W_ZERO },
     { "DeleteFileA", 1, W_ZERO }, { "GetDriveTypeA", 1, W_ONE },
     { "GetLogicalDriveStringsA", 2, W_ZERO }, { "WriteProfileStringA", 3, W_ZERO },
-    { "GetProfileStringA", 5, W_ZERO }, { "CreateProcessA", 10, W_ZERO },
+    { "GetProfileStringA", 5, W_ZERO }, { "CreateProcessA", 10, W_PROCESS },
     { "WaitForSingleObject", 2, W_ZERO }, { "FindFirstFileA", 2, W_MINUS },
     { "FindNextFileA", 2, W_ZERO }, { "FindFirstFileExW", 6, W_MINUS },
     { "FindFirstFileExA", 6, W_MINUS }, { "FindNextFileW", 2, W_ZERO },
@@ -457,6 +457,7 @@ static const g_windows_t g_windows[] = {
 #define G_UNKNOWN 64
 static char g_unknown[G_UNKNOWN][64];
 static int g_numunknown;
+static qboolean g_process;	/* another program was to run */
 static uint32_t g_tls[64], g_numtls, g_error;
 
 /* what a letter is, for whom it is told: of the first 128 */
@@ -548,6 +549,7 @@ HL_WindowsCall(uint32_t n)
     }
     switch (g_windows[n].what) {
     case W_ZERO: break;
+    case W_PROCESS: g_process = true; break;
     case W_HOSTNAME:
 	if (A(1) >= 10)
 	    memcpy(HL_At(A(0), 10), "localhost", 10);
@@ -779,6 +781,12 @@ qboolean
 HL_GuestParked(void)
 {
     return x86_parked;
+}
+
+qboolean
+HL_GuestAskedForCD(void)
+{
+    return g_process;
 }
 
 void
@@ -1663,6 +1671,7 @@ HL_OpenGuest(const byte *file, int size)
     g_numtls = 1;
     g_error = 0;
     g_numunknown = 0;
+    g_process    = false;
     g_depth = 0;
     if (!G_Load(file, (uint32_t)size)) {
 	HL_CloseGuest();

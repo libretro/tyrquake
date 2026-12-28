@@ -688,6 +688,13 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
         grep -q -- "${line}" "${OUT}/log" || { echo "missing: ${line}"; status=1; }
     done
     hl_ok ${status} "its sums, its levels, a saved game"
+    # The names of files in capitals, with "//" and "\\", and one there is not
+    grep -q "models/none.mdl is missing" "${OUT}/log" \
+        && ! grep -i "test.mdl is missing\|load sound.*test.wav" "${OUT}/log"
+    hl_ok $? "files by the names that levels have for them"
+    # (with him the game looks for others by what they have back)
+    [ "$(grep "TEST clock back\|TEST player back" "${OUT}/log" | tail -n 2 | cut -c1-10 | tr '\n' ' ')" = "TEST clock TEST playe " ]
+    hl_ok $? "a player is brought back after everything else"
     # and that one in a core that has just been started
     cp "${OUT}/save/valve/t1.sav" "${OUT}/play/t1.sav" 2> /dev/null
     KEEP_SAVE=1
@@ -731,6 +738,19 @@ done
 hl_run "${CORE}" open.iso auto "map hltest1\n${W10}test_autosave\n" --frames 40 \
     && [ -s "${OUT}/save/valve/autosave.sav" ]
 hl_ok $? "a level's own saved game"
+hl_run "${CORE}" open.iso auto "map hltest1\n${W10}test_lost\n" --frames 40 \
+    && [ ! -e "${OUT}/save/valve/autosave.sav" ]
+hl_ok $? "but none of a player who is lost"
+# One made while a scene is seen through a camera goes on with it
+HERE="r_drawviewmodel 0\nmap hltest2\n"
+hl_run "${CORE}" open.iso look0 "${HERE}${W10}\n" --frames 100 --near 2 --dump 99 \
+    && hl_run "${CORE}" open.iso look1 "${HERE}${W10}test_look\n" --frames 100 --near 2 --dump 99 \
+    && hl_run "${CORE}" open.iso look2 "${HERE}${W10}test_look\n${W10}save t1\n${W10}load t1\n" \
+        --frames 100 --near 2 --dump 99 \
+    && [ -s "${OUT}/save/valve/t1.sav" ] \
+    && ! python3 tools/frames_same.py "${OUT}/play/look0" "${OUT}/play/look1" 20000 > "${OUT}/log" 2>&1 \
+    && python3 tools/frames_same.py "${OUT}/play/look1" "${OUT}/play/look2" 20000 > "${OUT}/log" 2>&1
+hl_ok $? "a saved game in a scene"
 hl_run "${CORE}" open.iso end0 "map hltest1\n${W10}test_end\n" --frames 80 --dump 79 \
     && hl_run "${CORE}" open.iso end1 "map hltest1\n${W10}disconnect\nmenu_main\n" --frames 80 --dump 79 \
     && hl_run "${CORE}" open.iso end2 "map hltest1\n${W10}disconnect\n" --frames 80 --dump 79 \

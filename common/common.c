@@ -1206,9 +1206,9 @@ static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
 {
    if (!search->halflife)
       return false;
-   if (!strncmp(filename, "maps/", 5) || !strncmp(filename, "sound/", 6)
-         || !strncmp(filename, "models/", 7) || !strncmp(filename, "sprites/", 8)
-         || !strncmp(filename, "gfx/env/", 8))
+   if (!strncasecmp(filename, "maps/", 5) || !strncasecmp(filename, "sound/", 6)
+         || !strncasecmp(filename, "models/", 7) || !strncasecmp(filename, "sprites/", 8)
+         || !strncasecmp(filename, "gfx/env/", 8))
       return false;
    if (!strcmp(filename, "titles.txt") || !strcmp(filename, "mapcycle.txt")
          || !strcmp(filename, "motd.txt")
@@ -1216,6 +1216,31 @@ static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
       return false;
    return strchr(filename, '/') || !strcmp(filename, "gfx.wad")
       || !COM_CheckExtension(filename, ".wad");
+}
+
+/* Half-Life's levels write "\\", "//" and a "/" before it all, which are all
+ * the same to its engine: @filename, or how it is found, in @clean */
+static const char *COM_CleanName(const char *filename, char *clean, size_t size)
+{
+   const searchpath_t *search = com_searchpaths;
+   size_t i = 0;
+   const char *c;
+
+   if (*filename != '/' && !strchr(filename, '\\') && !strstr(filename, "//"))
+      return filename;
+   while (search && !search->halflife)
+      search = search->next;
+   if (!search)
+      return filename;
+   for (c = filename; *c && i + 1 < size; c++)
+   {
+      const char letter = *c == '\\' ? '/' : *c;
+
+      if (letter != '/' || (i && clean[i - 1] != '/'))
+         clean[i++] = letter;
+   }
+   clean[i] = 0;
+   return clean;
 }
 
 /*
@@ -1345,11 +1370,12 @@ int file_from_pak; /* global indicating file came from pack file */
 int COM_FOpenFile(const char *filename, RFILE **file)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_OSPATH];
    pack_t *pak;
    int i;
 
    file_from_pak = 0;
+   filename = COM_CleanName(filename, clean, sizeof(clean));
 
    /* search through the path, one element at a time */
    for (search = com_searchpaths; search; search = search->next)
@@ -1406,11 +1432,12 @@ Returns whether the file is found in the quake filesystem.
 qboolean COM_FileExists (const char *filename)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_OSPATH];
    pack_t *pak;
    int i;
 
    file_from_pak = 0;
+   filename = COM_CleanName(filename, clean, sizeof(clean));
 
    /* search through the path, one element at a time */
    for (search = com_searchpaths; search; search = search->next)
@@ -1577,9 +1604,10 @@ static int loadsize;
 static int COM_FindPakFile(const char *filename, pack_t **pak_out)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_OSPATH];
    int i;
 
+   filename = COM_CleanName(filename, clean, sizeof(clean));
    for (search = com_searchpaths; search; search = search->next)
    {
       if (COM_NotHere(search, filename))

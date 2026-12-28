@@ -313,6 +313,11 @@ static int Spawn(hl_edict_t *e)
 	/* (one there is not, as theirs do, and in one level only) */
 	if (Same((const char *)globals->string_base + globals->mapname, "hltest2"))
 	    eng.precache_model("models/none.mdl");
+	/* (the same as ever, as their levels write them) */
+	eng.precache_model("MODELS/Test.mdl");
+	eng.precache_model("/models//test.MDL");
+	eng.precache_sound("/Test.wav");
+	eng.precache_sound(".\\test.wav" + 1);
 	speaker = 0;
     }
     if (o->kind == GLASS) {
@@ -635,6 +640,22 @@ static void Command(hl_edict_t *e)
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_autosave")) {
+	eng.server_command("autosave\n");
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_look")) {	/* from somewhere else, as in a scene */
+	static const float none[3];
+	float at[3];
+	VectorCopy(E1(e)->origin, at);
+	at[2] += 80;
+	eng.set_view(e, Thing(at, 0, 0, none, none));
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_lost")) {	/* he falls, and the level asks for one */
+	static const float none[3];
+	hl_edict_t *b = Thing(none, 0, 0, none, none);
+	E1(b)->classname = eng.alloc_string("player_loadsaved");
+	E2(b)->nextthink = globals->time + 5;
 	eng.server_command("autosave\n");
 	return;
     }
