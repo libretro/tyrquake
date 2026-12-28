@@ -1021,6 +1021,21 @@ Draw_StringScaled(int x, int y, char *str, int scale)
     }
 }
 
+static const byte *part_tint;
+
+static void
+Draw_MakeOver(gpu_over_t *over)
+{
+    const byte *c = view_palette;
+    int i;
+
+    for (i = 0; i < 256; i++, c += 3) {
+	over->adds[i] = (unsigned)(part_tint[0] * i / 255 | part_tint[1] * i / 255 << 8
+				   | part_tint[2] * i / 255 << 16);
+	over->leaves[i] = (unsigned)(c[0] | c[1] << 8 | c[2] << 16);
+    }
+}
+
 void
 Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	  const byte *tint)
@@ -1029,8 +1044,9 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
     const int first = x < 0 ? -x : 0, up = y < 0 ? -y : 0;
     const int last = x + w > (int)vid.width ? (int)vid.width - x : w;
     const int down = y + h > (int)vid.height ? (int)vid.height - y : h;
-    byte adds[256][3];
-    int i, j, u, v;
+    qboolean view = false;
+    byte adds[256][3], key[8];
+    int i, j, u, v, over = 0;
 
     if (first >= last || up >= down)
 	return;
@@ -1039,8 +1055,16 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 			     scale, tint);
 	return;
     }
-    if (tint)
-	GpuWalls_Wanted();	/* (what is there is read) */
+    if (tint) {
+	/* (what is there is read, and where that is the view the GPU does) */
+	part_tint = tint;
+	memset(key, 0, sizeof(key));
+	memcpy(key + 1, tint, 3);
+	if (gpu_walls.on && ((over = GpuWalls_OverFor(key, Draw_MakeOver)) < 0
+		|| !GpuPixels_Room((last - first) * (down - up), GPU_PIXEL_BLEND)))
+	    GpuWalls_Give();
+	view = gpu_layer.on && !gpu_layer.whole;
+    }
     GpuWalls_Over(y + up, down - up);
     if (tint)
 	for (i = 0; i < 256; i++)
@@ -1049,22 +1073,30 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
     for (v = up; v < down; v++) {
 	const byte *in = pic ? pic->data + (part->t + v / scale) * pic->width + part->s : NULL;
 	byte *out = vid.buffer + (y + v) * vid.rowbytes + x;
-	int left = scale - first % scale, at = first / scale;
-	for (u = first; u < last; u++) {
-	    const int c = in ? in[at] : 255;
-	    if (!--left) {
-		left = scale;
-		at++;
+	int at = first / scale;
+
+	for (u = first; u < last; at++) {
+	    const int c = in ? in[at] : 255, end = qmin((at + 1) * scale, last);
+
+	    if (tint ? !c : c == TRANSPARENT_COLOR) {
+		u = end;
+		continue;
 	    }
-	    if (!tint) {
-		if (c != TRANSPARENT_COLOR)
+	    for (; u < end; u++) {
+		if (!tint)
 		    out[u] = view_map[c];
-	    } else if (c) {
-		const byte *there = view_palette + out[u] * 3, *add = adds[c];
-		const int red = there[0] + add[0], green = there[1] + add[1];
-		const int blue = there[2] + add[2];
-		out[u] = palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
-				[blue > 255 ? 63 : blue >> 2];
+		else if (view && out[u] == LAYER_NOTHING) {
+		    if (gpu_walls.num_surfs && gpu_walls.on)
+			GpuPixels_Put(x + u, y + v, GPU_PIXEL_BLEND | (unsigned)c,
+				      0x7fff, over);
+		} else {
+		    const byte *there = view_palette + out[u] * 3, *add = adds[c];
+		    const int red = there[0] + add[0], green = there[1] + add[1];
+		    const int blue = there[2] + add[2];
+
+		    out[u] = palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
+				    [blue > 255 ? 63 : blue >> 2];
+		}
 	    }
 	}
     }

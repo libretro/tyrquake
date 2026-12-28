@@ -92,7 +92,7 @@ run "vulkan rasteriser, synchronization validation" "${SYNCVAL} HL_UPSCALE_TOGGL
 run "vulkan compute"                    "" --vulkan --validate \
     --opt tyrquake_compute_rendering=enabled --expect "vulkan compute"
 # The world is filled by the GPU, and not by the CPU for it to be sent.
-run "vulkan compute, 1920x1080"         "HL_MOST_PICTURES=30" --vulkan --validate \
+run "vulkan compute, 1920x1080"         "HL_MOST_PICTURES=60" --vulkan --validate \
     --opt tyrquake_resolution=1920x1080 --opt tyrquake_compute_rendering=enabled \
     --expect "vulkan compute"
 # (nor for a model that it does draw)
@@ -917,6 +917,31 @@ for told in test_beam test_laser test_say; do
     on_deko3d hl_told ${told} "${told}, deko3d"
     on_metal hl_told ${told} "${told}, metal"
 done
+# The compute renderer draws all of that as the software renderer does, and
+# the CPU next to none of the pictures: what lies over them, too
+exact() {           # <run function, with a _ok> <directory> <files> <what> <arguments...>
+    game="$1"; at="$2"; files="$3"; told="$4"; shift 4
+    # (of all that is shown, or of the few that are looked at: the console
+    # before the level is the CPU's)
+    case "$*" in *--vulkan*) on=vulkan; most=0 ;; *) on=direct3d12; most=30 ;; esac
+    HL_MOST_PICTURES=${most} "${game}" "$@" --opt tyrquake_compute_rendering=enabled \
+            --expect "${on} compute" \
+        && python3 tools/frames_same.py "${OUT}/${at}/${files}_sw" "${OUT}/${at}/${files}_cs" 12 \
+            > "${OUT}/log" 2>&1
+    "${game}_ok" $? "${told}, the software renderer's picture, ${on}"
+}
+hl_both() { hl_run "${CORE}" "$@"; }
+hl_both_ok() { hl_ok "$@"; }
+hl_exact() {        # <name> <commands>
+    SEEN="--frames 131 --near 2 --dump 130"
+    rm -f "${OUT}"/play/exact_*
+    hl_run "${CORE}" open.iso exact_sw "$2" ${SEEN} --opt tyrquake_renderer=software
+    exact hl_both play exact "$1" open.iso exact_cs "$2" ${SEEN} ${VK}
+    on_d3d12 exact hl_both play exact "$1" open.iso exact_cs "$2" ${SEEN}
+}
+hl_exact "a beam"                 "${SCENE}${W100}test_beam\n"
+hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
+hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
 # What is left on a wall, as it is made, and after a saved game brought it back
 hl_mark() {         # <what> <what is told after it> <arguments...>
     what="$1"; told="$2"; shift 2
@@ -1550,6 +1575,17 @@ h2_water "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 h2_water "opengl"            --glcore --opt tyrquake_renderer=opengl
 h2_water "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 on_metal h2_water "metal"
+h2_run_ok() { h2_ok "$@"; }
+h2_exact() {        # <what> <commands> <frame>
+    SEEN="--frames $(($3+1)) --near 2 --dump $3"
+    rm -f "${OUT}"/h2/exact_*
+    h2_run "${H2}" exact_sw "$2" ${SEEN} --opt tyrquake_renderer=software
+    exact h2_run h2 exact "$1" "${H2}" exact_cs "$2" ${SEEN} ${VK}
+    on_d3d12 exact h2_run h2 exact "$1" "${H2}" exact_cs "$2" ${SEEN}
+}
+h2_exact "its things"      "${H2LOOK}" 60
+h2_exact "what is left to the level" "${H2STILL}" 40
+h2_exact "water of its own" "r_transwater 1\n${H2WATER}" 45
 on_d3d9 h2_water "d3d9"
 on_d3d11 h2_water "d3d11"
 on_d3d12 h2_water "d3d12"

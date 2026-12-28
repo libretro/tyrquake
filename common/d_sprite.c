@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 static int sprite_height;
 static int minindex, maxindex;
+static int sprite_over;	/* the one that the GPU lays it over with */
 
 /* A sprite laid over the picture: what its colours put in, and what is
  * left of those there, to 63 as palmap2 is asked. */
@@ -66,6 +67,47 @@ static void D_SpriteOverTables(void)
       }
 }
 
+/* The same for the GPU: the sums are of quarters there */
+static void D_SpriteMakeOver(gpu_over_t *over)
+{
+   int i;
+
+   D_SpriteOverTables();
+   for (i = 0; i < 256; i++)
+   {
+      const byte *a = sprite_adds[i], *b = sprite_leaves[i];
+
+      over->adds[i]   = (unsigned)(a[0] << 2 | a[1] << 10 | a[2] << 18);
+      over->leaves[i] = (unsigned)(b[0] << 2 | b[1] << 10 | b[2] << 18);
+   }
+}
+
+static int D_SpriteOverFor(void)
+{
+   byte key[8];
+
+   memset(key, 0, sizeof(key));
+   key[0] = (byte)(1 + r_spritelook.mode);
+   key[1] = (byte)r_spritelook.alpha;
+   key[2] = r_spritelook.color[0];
+   key[3] = r_spritelook.color[1];
+   key[4] = r_spritelook.color[2];
+   return GpuWalls_OverFor(key, D_SpriteMakeOver);
+}
+
+static void D_GlassLook(const struct hl_look_s *look)
+{
+   r_spritelook.mode  = look->rendermode == HL_RENDER_ADD ? SPRITE_ADD : SPRITE_MIX;
+   r_spritelook.alpha = look->alpha;
+   memset(r_spritelook.color, 255, sizeof(r_spritelook.color));
+}
+
+int D_GlassOver(const struct hl_look_s *look)
+{
+   D_GlassLook(look);
+   return D_SpriteOverFor();
+}
+
 static INLINE byte D_SpriteOver(byte texel, byte there)
 {
    const byte *a = sprite_adds[texel];
@@ -89,9 +131,7 @@ D_DrawGlassSpans(espan_t *pspan, const struct hl_look_s *look)
    const uint8_t *pbase = (const uint8_t *)cacheblock;
    const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
 
-   r_spritelook.mode  = look->rendermode == HL_RENDER_ADD ? SPRITE_ADD : SPRITE_MIX;
-   r_spritelook.alpha = look->alpha;
-   memset(r_spritelook.color, 255, sizeof(r_spritelook.color));
+   D_GlassLook(look);
    D_SpriteOverTables();
 
    do
@@ -291,7 +331,23 @@ D_SpriteDrawSpans(sspan_t * pspan)
             }
          }
 
-         if (r_spritelook.mode != SPRITE_SOLID)
+         if (r_spritelook.mode != SPRITE_SOLID && gpu_walls.on)
+         {
+            int u = (int)(pdest - (byte *)d_viewbuffer) - screenwidth * pspan->v;
+
+            do {
+               btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
+               if (btemp != 255)
+                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND | btemp, izi >> 16, sprite_over);
+               izi += izistep;
+               u++;
+               pdest++;
+               pz++;
+               s += sstep;
+               t += tstep;
+            } while (--spancount > 0);
+         }
+         else if (r_spritelook.mode != SPRITE_SOLID)
          {
             do {
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
@@ -545,8 +601,6 @@ D_DrawSprite(void)
     * multiplication and only added one byte instead of one element. */
    static sspan_t spans[MAXHEIGHT + 1];
 
-   if (r_spritelook.mode != SPRITE_SOLID)
-      GpuWalls_Wanted();
    /* find the top and bottom vertices, and make sure there's at least one scan to */
    /* draw */
    ymin = FLT_MAX;
@@ -567,7 +621,7 @@ D_DrawSprite(void)
       pverts++;
    }
 
-   if (gpu_walls.on)
+   if (gpu_walls.on && r_spritelook.mode == SPRITE_SOLID)
       for (i = 0; i < r_spritedesc.nump; i++)
       {
          const emitpoint_t *a = &r_spritedesc.pverts[i];
@@ -597,6 +651,17 @@ D_DrawSprite(void)
    D_SpriteCalculateGradients();
    D_SpriteScanLeftEdge(spans);
    D_SpriteScanRightEdge(spans);
+   sprite_over = 0;
+   if (gpu_walls.on && r_spritelook.mode != SPRITE_SOLID)
+   {
+      int count = 0;
+
+      for (i = 0; spans[i].count != DS_SPAN_LIST_END; i++)
+         count += spans[i].count > 0 ? spans[i].count : 0;
+      sprite_over = D_SpriteOverFor();
+      if (sprite_over < 0 || !GpuPixels_Room(count, GPU_PIXEL_BLEND))
+         GpuWalls_Give();
+   }
    D_SpriteDrawSpans(spans);
    GpuPixels_End();
 }

@@ -84,6 +84,8 @@ void D_DrawFenceSpans(espan_t *pspans);
 struct hl_look_s;
 extern int d_polyset_holes;
 extern qboolean d_polyset_own;
+/* The GPU's number for what it does (gpu_walls.h), or -1 */
+int D_GlassOver(const struct hl_look_s *look);
 void D_DrawGlassSpans(espan_t *pspans, const struct hl_look_s *look);
 void Turbulent8(espan_t *pspan);
 void D_SpriteDrawSpans(sspan_t * pspan);

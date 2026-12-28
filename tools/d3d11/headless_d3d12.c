@@ -311,6 +311,8 @@ static void WINAPI hld_CopyBufferRegion(ID3D12GraphicsCommandList *l, ID3D12Reso
 {
    hld_buffer(to, 0, D3D12_RESOURCE_STATE_COPY_DEST);
    hld_buffer(from, 0, D3D12_RESOURCE_STATE_COPY_SOURCE);
+   if (hld_pixels && n == hld_pixels)
+      hld_whole++;
    hld_lreal.CopyBufferRegion(l, to, at, from, from_at, n);
 }
 static void WINAPI hld_SetComputeRootUnorderedAccessView(ID3D12GraphicsCommandList *l, UINT root, D3D12_GPU_VIRTUAL_ADDRESS at)

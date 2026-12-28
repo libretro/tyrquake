@@ -38,6 +38,7 @@ static int hld_dump[HLD_MAX], hld_dumps, hld_every, hld_near = -1;
 static int hld_hold[HLD_MAX][3], hld_holds;
 static int hld_quiet, hld_seen, hld_frame, hld_frames = 60, hld_errors;
 static unsigned hld_pictures, hld_lit, hld_pixels, hld_draws, hld_instanced;
+static unsigned hld_whole;            /* pictures that the CPU drew */
 static FILE *hld_hashes;      /* a line for each frame drawn */
 static struct retro_hw_render_callback hld_hw;
 static int hld_hw_active;
@@ -244,6 +245,7 @@ static void hld_picture(const void *data, unsigned w, unsigned h, size_t pitch, 
       hld_error("%s cannot be written", name);
    free(rgb);
 }
+
 
 static void hld_video(const void *data, unsigned w, unsigned h, size_t pitch)
 {
@@ -456,6 +458,11 @@ int main(int argc, char **argv)
    {
       fprintf(stderr, "expected the %s backend, it did not come up\n", hld_expect);
       return 4;
+   }
+   if (getenv("HL_MOST_PICTURES") && hld_whole > (unsigned)atoi(getenv("HL_MOST_PICTURES")))
+   {
+      fprintf(stderr, "%u pictures were drawn by the CPU\n", hld_whole);
+      return 13;
    }
 #ifdef HLD_UPSCALER
    if (hld_up_w && !hld_up_calls)

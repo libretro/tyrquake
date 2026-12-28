@@ -540,7 +540,11 @@ static VKAPI_ATTR void VKAPI_CALL hl_CmdCopyBuffer(VkCommandBuffer cb, VkBuffer 
 {
    uint32_t i;
    for (i = 0; i < n; i++)
+   {
       hl_copied(cb, b, r[i].srcOffset, (size_t)r[i].size);
+      if (last_pixels && r[i].size == last_pixels)
+         whole_pictures++;
+   }
    vkCmdCopyBuffer(cb, b, to, n, r);
 }
 

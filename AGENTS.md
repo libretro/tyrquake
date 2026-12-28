@@ -178,7 +178,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   all. Each such place is work left to move over.  A model that the CPU
   draws need not ask: it is drawn into an empty depth buffer and handed over
   as pixels with their depth (`GpuPixels_Begin`, `cs_pixels.comp`), and so is
-  what a shadow darkens.
+  what a shadow darkens or anything that is seen through lays over what is
+  there (`GpuPixels_Put`): that never reads the view on the CPU.
 - **`vid.buffer` is a layer over that view.** What draws the status bar, the
   menu or the console there says which rows (`GpuWalls_Over`), or they are
   not sent.

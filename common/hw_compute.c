@@ -23,8 +23,6 @@
 #include "client.h"
 #include "screen.h"
 #include "gpu_walls.h"
-#include "hl_server.h"
-#include "h2_server.h"
 #include "hw_render.h"
 #include "rhi.h"
 
@@ -47,14 +45,18 @@ hw_cs_t *hw_cs;
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
 #define CS_TEXELS_SIZE (2u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
-#define CS_PIXELS  (CS_LAYER + MAXWIDTH * MAXHEIGHT)
+#define CS_OVERS   (CS_LAYER + MAXWIDTH * MAXHEIGHT)
+#define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */
 #define CS_PIXELS_COUNT ((HW_CS_DATA_SIZE - CS_PIXELS) / 8u)
 
 /* And in the texels that the device keeps: the surface cache, other
  * textures, the layer */
 #define CS_CACHE_SIZE (10u << 20)
-#define CS_MORE_SIZE  (1u << 20)
+#define CS_MORE_SIZE  (2u << 20)
 #define CS_LAYER_AT   (CS_CACHE_SIZE + CS_MORE_SIZE)
+
+/* The view, in words, and where it is once it has rippled */
+#define CS_VIEW (MAXWIDTH * MAXHEIGHT)
 
 /* A frame has this many jobs, or the CPU draws it */
 #define CS_JOBS 4096
@@ -63,44 +65,84 @@ static const hw_device_t *cs_dev;
 static unsigned cs_gen;
 static int cs_width, cs_height;
 static qboolean cs_in_frame;
+static unsigned cs_view;		/* where it is now: 0, or CS_VIEW */
 static hw_cs_t cs;
 static hw_cs_job_t cs_jobs[CS_JOBS];
 static hw_cs_copy_t cs_copies[GPU_WALL_COPIES + MAXHEIGHT];
 
-static void
-Cs_Job(unsigned what, unsigned first, unsigned count, qboolean darken)
+static unsigned *
+Cs_Job(unsigned what, unsigned count)
 {
     hw_cs_job_t *j;
 
     if (!gpu_walls.on)
-	return;
+	return NULL;
     if (cs.num_jobs == CS_JOBS) {
 	GpuWalls_Give();
-	return;
+	return NULL;
     }
     j = &cs_jobs[cs.num_jobs++];
-    j->what    = what;
-    j->groups  = (count + 63u) / 64u;
-    j->push[0] = first;
-    j->push[1] = count;
-    j->push[2] = vid.width;
-    j->push[3] = darken;
-    j->push[4] = (what == HW_CS_SPANS ? CS_PIECES : CS_PIXELS) / 4u;
-    j->push[5] = CS_SURFS / 4u;
-    j->push[6] = CS_WAVES / 4u;
-    j->push[7] = 0;
+    j->what   = what;
+    j->groups = (count + 63u) / 64u;
+    return j->push;
 }
 
 static void
 Cs_Spans(unsigned first, unsigned count)
 {
-    Cs_Job(HW_CS_SPANS, first, count, false);
+    unsigned *push = Cs_Job(HW_CS_SPANS, count);
+
+    if (!push)
+	return;
+    push[0] = first;
+    push[1] = count;
+    push[2] = vid.width;
+    push[3] = 0;
+    push[4] = CS_PIECES / 4u;
+    push[5] = CS_SURFS / 4u;
+    push[6] = CS_WAVES / 4u;
+    push[7] = CS_OVERS / 4u;
 }
 
 static void
-Cs_Pixels(unsigned first, unsigned count, qboolean darken)
+Cs_Pixels(unsigned first, unsigned count)
 {
-    Cs_Job(HW_CS_PIXELS, first, count, darken);
+    unsigned *push = Cs_Job(HW_CS_PIXELS, count);
+
+    if (!push)
+	return;
+    push[0] = first;
+    push[1] = count;
+    push[2] = vid.width;
+    push[3] = cs_view;
+    push[4] = CS_PIXELS / 4u;
+    push[5] = gpu_walls.tint_at;
+    push[6] = gpu_walls.over_at;
+    push[7] = gpu_walls.colours_at;
+}
+
+static void
+Cs_Warp(void)
+{
+    static int line[WARP_LINE(MAXWIDTH)];
+    unsigned *push = Cs_Job(HW_CS_WARP, (unsigned)(scr_vrect.width * scr_vrect.height));
+
+    if (!push)
+	return;
+    push[0] = (unsigned)scr_vrect.x;
+    push[1] = (unsigned)scr_vrect.y;
+    push[2] = (unsigned)scr_vrect.width;
+    push[3] = (unsigned)scr_vrect.height;
+    push[4] = vid.width;
+    push[5] = CS_VIEW;
+    push[6] = CS_RIPPLE / 4u + ((unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1));
+    push[7] = CS_ROWS / 4u;
+    cs_view = CS_VIEW;
+    memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
+    D_WarpLine(line, scr_vrect.height, scr_vrect.height);
+    memcpy(cs.data + CS_ROWS, line, WARP_LINE(scr_vrect.height) * sizeof(int));
+    D_WarpLine(line, scr_vrect.width, scr_vrect.width);
+    memcpy(cs.data + CS_COLUMNS, line, WARP_LINE(scr_vrect.width) * sizeof(int));
 }
 
 static void
@@ -120,8 +162,10 @@ Cs_Give(void)
 
 	if (j->what == HW_CS_SPANS)
 	    GpuWalls_DrawSpans(j->push[0], j->push[1]);
+	else if (j->what == HW_CS_PIXELS)
+	    GpuWalls_DrawPixels(j->push[0], j->push[1]);
 	else
-	    GpuWalls_DrawPixels(j->push[0], j->push[1], j->push[3] != 0);
+	    GpuWalls_DrawWarp();
     }
     cs.num_jobs = 0;
 }
@@ -132,7 +176,7 @@ Cs_Init(const hw_device_t *dev)
     if (!dev->init)
 	return false;
     memset(&cs, 0, sizeof(cs));
-    cs.frame_size  = MAXWIDTH * MAXHEIGHT * 4u;
+    cs.frame_size  = CS_VIEW * 2u * 4u;
     cs.texels_size = CS_LAYER_AT + MAXWIDTH * MAXHEIGHT;
     hw_cs       = &cs;		/* (the context may come up at once) */
     cs_gen      = 0;
@@ -193,8 +237,7 @@ Cs_BeginFrame(void)
     cs.num_jobs   = 0;
     cs.num_copies = 0;
 
-    /* (Half-Life and Hexen II have the CPU draw over every view) */
-    if (HL_Active() || hexen2_game || (unsigned)sc_size > CS_CACHE_SIZE)
+    if ((unsigned)sc_size > CS_CACHE_SIZE)
 	return;
     memset(&f, 0, sizeof(f));
     f.pieces       = (gpu_piece_t *)(cs.data + CS_PIECES);
@@ -216,9 +259,13 @@ Cs_DrawView(const refdef_t *rd)
 {
     (void)rd;
     GpuLayer_View();
+    if (gpu_walls.on)
+	cs_view = 0;
     R_RenderView();
     GpuPixels_End();
     GpuWalls_Cut();
+    if (gpu_walls.warp)
+	Cs_Warp();
     GpuLayer_ViewDone();
 }
 
@@ -256,11 +303,12 @@ Cs_EndFrame(void)
     if (!cs_in_frame)
 	return;
     cs_in_frame = false;
+    GpuWalls_Cut();
     GpuWalls_End();
 
     memcpy(cs.data + CS_PALETTE, d_8to24table_shifted, 1024);
     memcpy(cs.data + CS_WAVES, sintable, 1024);
-    memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
+    memcpy(cs.data + CS_OVERS, gpu_walls.over, gpu_walls.num_overs * sizeof(gpu_over_t));
     for (i = 0; i < gpu_walls.num_copies; i++) {
 	cs_copies[i].from = CS_TEXELS + gpu_walls.copies[i].from;
 	cs_copies[i].to   = gpu_walls.copies[i].to;
@@ -278,19 +326,8 @@ Cs_EndFrame(void)
     cs.final_push[3] = (unsigned)scr_vrect.height;
     cs.final_push[4] = vid.width;
     cs.final_push[5] = CS_LAYER_AT;
-    cs.final_push[6] = CS_RIPPLE / 4u;
-    if (cs.num_jobs)
-	cs.final_push[7] = gpu_walls.warp
-	    ? (unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1) : ~0u;
-
-    if (cs.final_push[2] && cs.final_push[7] != ~0u) {
-	static int line[WARP_LINE(MAXWIDTH)];
-
-	D_WarpLine(line, scr_vrect.height, scr_vrect.height);
-	memcpy(cs.data + CS_ROWS, line, WARP_LINE(scr_vrect.height) * sizeof(int));
-	D_WarpLine(line, scr_vrect.width, scr_vrect.width);
-	memcpy(cs.data + CS_COLUMNS, line, WARP_LINE(scr_vrect.width) * sizeof(int));
-    }
+    cs.final_push[6] = cs_view;
+    cs.final_push[7] = 0;
 
     cs_dev->frame_end(NULL, 0, 0, 0, 0, whole);
     if (video_cb)

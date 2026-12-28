@@ -1,8 +1,7 @@
 /*
  * Pixels that the CPU has drawn (gpu_walls.h): each is tested against the
- * depth that is there, and either drawn or, for a shadow, what is there is
- * darkened.  No pixel is twice in one dispatch, and there is a barrier
- * between any two.
+ * depth that is there, and is then drawn or does something to what is there.
+ * No pixel is twice in one dispatch, and there is a barrier between any two.
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Copyright (C) 2026 The libretro team
@@ -14,27 +13,47 @@ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
 layout(set = 0, binding = 0, std430) buffer Frame { uint frame[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
 
-/* a: the first pixel, how many, the view's width, whether to darken
- * b: where in data they are, after the colormap's row for shadows */
+layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
+
+/* a: the first pixel, how many, the view's width, where in frame it is
+ * b: where in data they are, after the colormap's row for shadows and, before
+ *    that, 128 overs; where in texels r_tinttab, r_overtab and palmap2 are */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
+
+uint texel(uint at)
+{
+    return (texels[at >> 2] >> ((at & 3u) * 8u)) & 255u;
+}
 
 void main()
 {
     if (gl_GlobalInvocationID.x >= pc.a.y)
         return;
 
-    uint p    = pc.b.x + (pc.a.x + gl_GlobalInvocationID.x) * 2u;
-    uint uv   = data[p], what = data[p + 1u];
-    uint at   = (uv >> 16) * pc.a.z + (uv & 0xffffu);
-    uint was  = frame[at];
+    uint p     = pc.b.x + (pc.a.x + gl_GlobalInvocationID.x) * 2u;
+    uint uv    = data[p], what = data[p + 1u];
+    uint at    = pc.a.w + ((uv >> 16) & 2047u) * pc.a.z + (uv & 2047u);
+    uint was   = frame[at];
+    uint there = was & 255u, color = what & 255u, how = (what >> 8) & 7u;
+    uint depth = was & 0xffff0000u;
 
     if ((what >> 16) < (was >> 16))
         return;
-    if (pc.a.w == 0u)
-        frame[at] = what;
-    else {
-        uint c = was & 255u;
-        frame[at] = (was & 0xffff0000u)
-                  | ((data[pc.b.x + (c >> 2)] >> ((c & 3u) * 8u)) & 255u);
+    if (how == 0u || (what & 2048u) != 0u)
+        depth = what & 0xffff0000u;
+    if (how == 1u)
+        color = (data[pc.b.x + (there >> 2)] >> ((there & 3u) * 8u)) & 255u;
+    else if (how == 2u)
+        color = texel(pc.b.y + color * 256u + there);
+    else if (how == 3u)
+        color = texel(pc.b.z + color * 256u + there);
+    else if (how == 4u) {
+        uint over = pc.b.x - 65536u + (((uv >> 11) & 31u) | ((uv >> 27) << 5)) * 512u;
+        uint a = data[over + color], b = data[over + 256u + there];
+        uint red   = min((a & 255u) + (b & 255u), 255u) >> 2;
+        uint green = min(((a >> 8) & 255u) + ((b >> 8) & 255u), 255u) >> 2;
+        uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
+        color = texel(pc.b.w + red * 4096u + green * 64u + blue);
     }
+    frame[at] = color | depth;
 }

@@ -1579,7 +1579,6 @@ Mod_BoundSurfaceExtents(msurface_t *s)
 	return;
     if (s->texinfo->texture->name[0] == '{') {
 	s->flags |= SURF_DRAWFENCE;
-	loadmodel->fences = true;
     }
     for (i = 0; i < 2; i++) {
 	if (s->extents[i] >= 0 && s->extents[i] <= 256)
@@ -2604,7 +2603,6 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
 
    mod->halflife = (header->version == BSPVERSION_HL);
    mod->hexen2 = hexen2_game && header->version == BSPVERSION;
-   mod->fences = false;
    if (mod->halflife)
    {
       /* The same but where it is asked.  (A copy: the file may be lent.) */

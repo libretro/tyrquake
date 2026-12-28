@@ -767,10 +767,7 @@ void R_DrawParticles(void)
 
    for (p = active_particles; p; p = p->next)
       if (p->color >= 256 && r_tinttab)
-      {
-         GpuWalls_Wanted();
          D_DrawParticleOver(p);
-      }
       else
          D_DrawParticle(p);
    GpuPixels_End();

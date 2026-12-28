@@ -9,6 +9,9 @@
 #include "d_local.h"
 #include "r_local.h"
 #include "gpu_walls.h"
+#include "halflife.h"
+#include "hl_api.h"
+#include "hl_client.h"
 #include "client.h"
 #include "screen.h"
 
@@ -25,6 +28,7 @@ static unsigned walls_rest;
 
 extern surfcache_t *sc_base;
 extern int sc_size;
+extern byte palmap2[64][64][64];
 extern surfcache_t *pcurrentcache;
 
 /* The depth buffer that a model is drawn into while the GPU has the world's:
@@ -50,20 +54,20 @@ static struct {
     unsigned at;
 } more[MORE_TEXTURES];
 static unsigned num_more, more_used;
+static qboolean more_full;
 #define SKY_BYTES (256 * 128)
 
-/* A shadow's pixels, which its triangles darken once each: as many layers.
- * The scratch depth buffer counts them. */
-#define SHADE_LAYERS 32
-#define SHADE_PIXELS (1 << 16)
-typedef struct shade_s {
-    unsigned at;
-    unsigned short z;
-    unsigned short layer;
-} shade_t;
-static shade_t *shade;
-static unsigned num_shade;
-static qboolean shade_full;
+/* Pixels that do something to what is there.  Where one comes to lie on
+ * another they go one after the other, in as many layers; the scratch depth
+ * buffer counts them. */
+#define PUT_LAYERS 32
+#define PUT_PIXELS (1 << 19)
+typedef struct put_s {
+    unsigned at, what, layer;
+} put_t;
+static put_t *put;
+static unsigned num_put;
+static qboolean put_full;
 
 /* The first of the frame's pixels are the colormap's row for shadows */
 #define PIXELS_FIRST (256 / sizeof(gpu_pixel_t))
@@ -74,8 +78,8 @@ GpuWalls_Init(int width, int height)
 {
     GpuWalls_Shutdown();
     pixels_z = (short *)malloc((size_t)width * height * sizeof(*pixels_z));
-    shade    = (shade_t *)malloc(SHADE_PIXELS * sizeof(*shade));
-    if (!pixels_z || !shade) {
+    put      = (put_t *)malloc(PUT_PIXELS * sizeof(*put));
+    if (!pixels_z || !put) {
 	GpuWalls_Shutdown();
 	return false;
     }
@@ -95,21 +99,24 @@ GpuWalls_Shutdown(void)
 {
     GpuWalls_End();
     free(pixels_z);
-    free(shade);
+    free(put);
     free(pixels_color);
     pixels_color = NULL;
     pixels_z = NULL;
-    shade    = NULL;
+    put      = NULL;
 }
 
 void
 GpuWalls_Begin(const gpu_frame_t *frame)
 {
     gpu_walls.f = *frame;
+    if (more_full)
+	num_more = more_used = 0;
+    more_full = false;
     gpu_walls.num_pieces = gpu_walls.num_surfs = 0;
     gpu_walls.num_copies = gpu_walls.texels_used = 0;
     gpu_walls.num_pixels = PIXELS_FIRST;
-    gpu_walls.num_queued = 0;
+    gpu_walls.num_queued = gpu_walls.num_overs = 0;
     gpu_walls.warp = false;
     gpu_walls.on = !walls_rest && pixels_z && vid.colormap;
     if (walls_rest)
@@ -132,8 +139,10 @@ GpuWalls_End(void)
 }
 
 /* The pieces so far are drawn before what comes now */
-void
-GpuWalls_Cut(void)
+static void Put_Send(void);
+
+static void
+Walls_Cut(void)
 {
     if (gpu_walls.on && gpu_walls.num_pieces > gpu_walls.num_queued) {
 	gpu_walls.f.queue_spans(gpu_walls.num_queued,
@@ -142,10 +151,21 @@ GpuWalls_Cut(void)
     }
 }
 
+/* (what is pending is either pieces or pixels) */
+void
+GpuWalls_Cut(void)
+{
+    if (num_put)
+	Put_Send();
+    Walls_Cut();
+}
+
 void
 GpuWalls_NewView(void)
 {
     if (gpu_walls.on) {
+	if (num_put)
+	    Put_Send();
 	gpu_walls.f.drop();
 	gpu_walls.num_queued = 0;
 	gpu_walls.num_pixels = PIXELS_FIRST;
@@ -217,8 +237,7 @@ More_Send(const byte *from, unsigned size)
 	if (more[i].from == from)
 	    return more[i].at;
     if (num_more == MORE_TEXTURES || size > gpu_walls.f.more_texels - more_used) {
-	/* (none is used by a frame after this one, which the CPU draws) */
-	num_more = more_used = 0;
+	more_full = true;	/* (all go when the CPU has drawn this frame) */
 	return ~0u;
     }
     if (!Texels_Send(from, base + more_used, size))
@@ -236,6 +255,8 @@ Walls_Spans(const espan_t *span)
     gpu_piece_t *p = gpu_walls.f.pieces + gpu_walls.num_pieces;
     unsigned left = GPU_WALL_PIECES - gpu_walls.num_pieces;
 
+    if (num_put)
+	Put_Send();
     for (; span; span = span->pnext) {
 	const unsigned at = (unsigned)span->u | (unsigned)span->v << 16;
 	const unsigned n = ((unsigned)span->count + GPU_WALL_PIECE - 1) / GPU_WALL_PIECE;
@@ -280,32 +301,43 @@ Walls_Gradients(gpu_surf_t *s)
     s->bbextentt = bbextentt;
 }
 
-qboolean
-GpuWalls_Turb(const espan_t *spans, int phase, int alpha, qboolean ztest)
+static qboolean
+Walls_Liquid(const espan_t *spans, unsigned how, unsigned flags, unsigned table)
 {
-    static qboolean tested;	/* the last one was */
     gpu_surf_t *s;
     unsigned at;
 
     if (!gpu_walls.on)
 	return false;
     at = More_Send((const byte *)cacheblock, TURB_TEX_SIZE * TURB_TEX_SIZE);
-    if (at == ~0u || gpu_walls.num_surfs == GPU_WALL_SURFS) {
-	GpuWalls_Give();
-	return false;
+    if (at != ~0u && table != ~0u && gpu_walls.num_surfs < GPU_WALL_SURFS) {
+	s = &gpu_walls.f.surfs[gpu_walls.num_surfs];
+	Walls_Gradients(s);
+	s->texels = at;
+	s->width  = how;
+	s->flags  = GPU_WALL_TURB | flags;
+	s->table  = table;
+	if (Walls_Spans(spans))
+	    return true;
     }
-    if (ztest && !(tested && gpu_walls.num_queued))
-	GpuWalls_Cut();		/* (what it is tested against is there) */
-    tested = ztest;
-    s = &gpu_walls.f.surfs[gpu_walls.num_surfs];
-    Walls_Gradients(s);
-    s->texels = at;
-    s->width  = (unsigned)phase | (unsigned)alpha << 8;
-    s->flags  = GPU_WALL_TURB | (ztest ? GPU_WALL_ZTEST : 0);
-    if (Walls_Spans(spans))
-	return true;
     GpuWalls_Give();
     return false;
+}
+
+qboolean
+GpuWalls_Turb(const espan_t *spans, int phase, int alpha, qboolean ztest)
+{
+    return Walls_Liquid(spans, (unsigned)phase | (unsigned)alpha << 8,
+			ztest ? GPU_WALL_ZTEST : 0, 0);
+}
+
+qboolean
+GpuWalls_OwnTurb(const espan_t *spans, int phase)
+{
+    if (!gpu_walls.on)
+	return false;
+    return Walls_Liquid(spans, (unsigned)phase | 255u << 8,
+			GPU_WALL_ZTEST | GPU_WALL_TAB, More_Send(r_overtab, 65536));
 }
 
 void
@@ -321,13 +353,29 @@ GpuWalls_SkyChanged(void)
 qboolean
 GpuWalls_Sky(const espan_t *spans)
 {
+    const qboolean box = cl.worldmodel && cl.worldmodel->halflife && hl_sky.sides;
+    gpu_skybox_t *sides;
     gpu_sky_t *s;
-    unsigned at;
+    unsigned at = 0;
+    int i;
 
     if (!gpu_walls.on)
 	return false;
-    at = More_Send(skyoverlay, SKY_BYTES);
-    if (at == ~0u || gpu_walls.num_surfs == GPU_WALL_SURFS) {
+    if (gpu_walls.num_surfs + 2 > GPU_WALL_SURFS)
+	at = ~0u;
+    else if (!box)
+	at = More_Send(skyoverlay, SKY_BYTES);
+    else {
+	sides = (gpu_skybox_t *)&gpu_walls.f.surfs[gpu_walls.num_surfs + 1];
+	for (i = 0; i < 6 && at != ~0u; i++) {
+	    const int w = hl_sky.width[i], h = hl_sky.height[i];
+
+	    at = More_Send(hl_sky.data[i], (unsigned)(w * h));
+	    sides->texels[i] = at;
+	    sides->size[i]   = (unsigned)w | (unsigned)h << 16;
+	}
+    }
+    if (at == ~0u) {
 	GpuWalls_Give();
 	return false;
     }
@@ -342,25 +390,26 @@ GpuWalls_Sky(const espan_t *spans)
     s->speed[0] = skytime * skyspeed;
     s->speed[1] = s->speed[0] * 2.0f;
     s->texels   = at;
-    s->flags    = GPU_WALL_SKY;
+    s->flags    = GPU_WALL_SKY | (box ? GPU_WALL_BOX : 0);
     s->zi_origin = d_ziorigin;
     s->zi_stepu  = d_zistepu;
     s->zi_stepv  = d_zistepv;
-    if (Walls_Spans(spans))
+    if (Walls_Spans(spans)) {
+	gpu_walls.num_surfs += box;
 	return true;
+    }
     GpuWalls_Give();
     return false;
 }
 
-qboolean
-GpuWalls_Surface(const espan_t *spans, surfcache_t *cache, qboolean dither)
+static qboolean
+Walls_Block(const espan_t *spans, surfcache_t *cache, unsigned flags, int over,
+	    unsigned table, unsigned look)
 {
     gpu_surf_t *s;
     const unsigned at = (unsigned)(cache->data - (byte *)sc_base);
 
-    if (!gpu_walls.on)
-	return false;
-    if (gpu_walls.num_surfs == GPU_WALL_SURFS
+    if (over < 0 || table == ~0u || gpu_walls.num_surfs == GPU_WALL_SURFS
 	|| !Walls_Send(cache, at, cache->width * ((unsigned)(bbextentt >> 16) + 1)))
 	goto full;
 
@@ -368,7 +417,10 @@ GpuWalls_Surface(const espan_t *spans, surfcache_t *cache, qboolean dither)
     Walls_Gradients(s);
     s->texels    = at;
     s->width     = cache->width;
-    s->flags     = dither ? GPU_WALL_DITHER : 0;
+    s->flags     = flags;
+    s->over      = (unsigned)over;
+    s->table     = table;
+    s->look      = look;
     if (!Walls_Spans(spans))
 	goto full;
     cache->gpu_frame = walls_frame;
@@ -376,6 +428,48 @@ GpuWalls_Surface(const espan_t *spans, surfcache_t *cache, qboolean dither)
 full:
     GpuWalls_Give();
     return false;
+}
+
+qboolean
+GpuWalls_Surface(const espan_t *spans, surfcache_t *cache, qboolean dither)
+{
+    return gpu_walls.on
+	&& Walls_Block(spans, cache, dither ? GPU_WALL_DITHER : 0, 0, 0, 0);
+}
+
+qboolean
+GpuWalls_Fence(const espan_t *spans, surfcache_t *cache)
+{
+    return gpu_walls.on && Walls_Block(spans, cache, GPU_WALL_FENCE, 0, 0, 0);
+}
+
+qboolean
+GpuWalls_Glass(const espan_t *spans, surfcache_t *cache, const hl_look_t *look)
+{
+    return gpu_walls.on
+	&& Walls_Block(spans, cache, GPU_WALL_GLASS, D_GlassOver(look),
+		       More_Send(&palmap2[0][0][0], sizeof(palmap2)),
+		       look->alpha | (unsigned)look->rendermode << 8);
+}
+
+int
+GpuWalls_OverFor(const byte *key, void (*make)(gpu_over_t *over))
+{
+    static byte keys[GPU_OVERS][8];
+    static unsigned last;
+    unsigned i;
+
+    if (last < gpu_walls.num_overs && !memcmp(keys[last], key, 8))
+	return (int)last;
+    for (i = 0; i < gpu_walls.num_overs; i++)
+	if (!memcmp(keys[i], key, 8))
+	    return (int)(last = i);
+    if (i == GPU_OVERS)
+	return -1;
+    memcpy(keys[i], key, 8);
+    make(&gpu_walls.over[i]);
+    gpu_walls.num_overs++;
+    return (int)(last = i);
 }
 
 qboolean
@@ -412,6 +506,8 @@ GpuPixels_Begin(int x0, int y0, int x1, int y1)
 
     if (!gpu_walls.on)
 	return;
+    if (num_put)
+	Put_Send();
     x0 = qmax(x0, 0) / TILE_W;
     y0 = qmax(y0, 0) / TILE_H;
     x1 = (qmin(x1, pixels_width) + TILE_W - 1) / TILE_W;
@@ -490,81 +586,113 @@ Pixels_Send(void)
     gpu_walls.num_pixels = (unsigned)(p - gpu_walls.f.pixels);
     if (gpu_walls.num_pixels > first) {
 	GpuWalls_Cut();
-	gpu_walls.f.queue_pixels(first, gpu_walls.num_pixels - first, false);
+	gpu_walls.f.queue_pixels(first, gpu_walls.num_pixels - first);
     }
 }
 
 /* The pixels of a layer are of one dispatch: they are sorted by it */
 static void
-Shade_Send(void)
+Put_Send(void)
 {
-    unsigned count[SHADE_LAYERS], at[SHADE_LAYERS];
+    unsigned count[PUT_LAYERS], at[PUT_LAYERS];
     unsigned i, next = gpu_walls.num_pixels;
 
     memset(count, 0, sizeof(count));
-    for (i = 0; i < num_shade; i++)
-	count[shade[i].layer]++;
-    for (i = 0; i < SHADE_LAYERS; i++) {
+    for (i = 0; i < num_put; i++)
+	count[put[i].layer]++;
+    for (i = 0; i < PUT_LAYERS; i++) {
 	at[i] = next;
 	next += count[i];
     }
-    for (i = 0; i < num_shade; i++) {
-	gpu_pixel_t *p = gpu_walls.f.pixels + at[shade[i].layer]++;
+    for (i = 0; i < num_put; i++) {
+	const unsigned u = put[i].at & 2047, v = put[i].at >> 16 & 2047;
+	gpu_pixel_t *p = gpu_walls.f.pixels + at[put[i].layer]++;
 
-	p->at   = shade[i].at;
-	p->what = (unsigned)shade[i].z << 16;
-	pixels_z[(shade[i].at >> 16) * pixels_width + (shade[i].at & 0xffff)] = EMPTY;
+	p->at   = put[i].at;
+	p->what = put[i].what;
+	pixels_z[v * pixels_width + u] = EMPTY;
     }
-    GpuWalls_Cut();
-    for (i = 0; i < SHADE_LAYERS && count[i]; i++) {
-	gpu_walls.f.queue_pixels(gpu_walls.num_pixels, count[i], true);
+    num_put = 0;
+    put_full = false;
+    Walls_Cut();
+    for (i = 0; i < PUT_LAYERS && count[i]; i++) {
+	gpu_walls.f.queue_pixels(gpu_walls.num_pixels, count[i]);
 	gpu_walls.num_pixels += count[i];
     }
-    num_shade = 0;
-    shade_full = false;
+}
+
+static qboolean
+Put_Fits(unsigned count)
+{
+    if (tiles_last >= 0)
+	Pixels_Send();
+    if (put_full || num_put + count > PUT_PIXELS)
+	Put_Send();
+    return count <= PUT_PIXELS && num_put + count <= Pixels_Left();
+}
+
+qboolean
+GpuPixels_Room(int count, unsigned what)
+{
+    unsigned at = 0;
+
+    if (!gpu_walls.on)
+	return false;
+    switch (what & GPU_PIXEL_WHAT) {
+	case GPU_PIXEL_TINT:
+	    at = gpu_walls.tint_at = More_Send(r_tinttab, 65536);
+	    break;
+	case GPU_PIXEL_OVER:
+	    at = gpu_walls.over_at = More_Send(r_overtab, 65536);
+	    break;
+	case GPU_PIXEL_BLEND:
+	    at = gpu_walls.colours_at = More_Send(&palmap2[0][0][0], sizeof(palmap2));
+	    break;
+    }
+    return at != ~0u && Put_Fits((unsigned)count);
+}
+
+void
+GpuPixels_Put(int x, int y, unsigned what, int z, int over)
+{
+    put_t *p;
+    int layer;
+
+    if (z < 0)
+	return;			/* (what is there never is) */
+    if ((put_full || num_put == PUT_PIXELS || num_put == Pixels_Left())
+	&& !Put_Fits(1)) {
+	walls_rest = WALLS_REST;
+	return;
+    }
+    layer    = ++pixels_z[y * pixels_width + x];
+    p        = &put[num_put++];
+    p->at    = (unsigned)x | (unsigned)y << 16
+	     | ((unsigned)over & 31) << 11 | (unsigned)over >> 5 << 27;
+    p->what  = what | (unsigned)z << 16;
+    p->layer = (unsigned)layer;
+    if (layer == PUT_LAYERS - 1)
+	put_full = true;
 }
 
 qboolean
 GpuPixels_Shade(int x, int y, int count, float zi, float zi_step)
 {
-    short *layer;
-    shade_t *s;
-
     if (!gpu_walls.on)
 	return false;
-    if (shade_full || num_shade + count > SHADE_PIXELS
-	|| num_shade + count > Pixels_Left())
-	Shade_Send();
-    if (r_dowarp || (unsigned)count > Pixels_Left()) {
+    if (!GpuPixels_Room(count, GPU_PIXEL_DARKEN)) {
 	GpuWalls_Give();
 	return false;
     }
-    layer = pixels_z + y * pixels_width + x;
-    for (s = shade + num_shade; count > 0; count--, x++, layer++) {
-	const short z = (short)(zi * (float)0x8000);
-
-	zi += zi_step;
-	if (z < 0)
-	    continue;		/* (the world's is none) */
-	s->at    = (unsigned)x | (unsigned)y << 16;
-	s->z     = (unsigned short)z;
-	s->layer = (unsigned short)++*layer;
-	if (s->layer == SHADE_LAYERS - 1)
-	    shade_full = true;
-	s++;
-    }
-    num_shade = (unsigned)(s - shade);
+    for (; count > 0; count--, x++, zi += zi_step)
+	GpuPixels_Put(x, y, GPU_PIXEL_DARKEN, (short)(zi * (float)0x8000), 0);
     return true;
 }
 
 void
 GpuPixels_End(void)
 {
-    if (!gpu_walls.on)
-	return;
-    if (num_shade)
-	Shade_Send();
-    if (tiles_last >= 0)
+    if (gpu_walls.on && tiles_last >= 0)
 	Pixels_Send();
 }
 
@@ -582,7 +710,7 @@ Walls_DrawTurb(const gpu_surf_t *s, espan_t *span)
     if (!cacheblock)
 	return;
     r_turb_alpha     = (int)(s->width >> 8);
-    r_turb_blendmode = r_turb_alpha < 255;
+    r_turb_blendmode = s->flags & GPU_WALL_TAB ? 2 : r_turb_alpha < 255;
     r_turb_ztest     = (s->flags & GPU_WALL_ZTEST) != 0;
     Turbulent8(span);
     if (!r_turb_ztest)
@@ -650,6 +778,19 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
 	    cachewidth    = (int)s->width;
 	    pcurrentcache = (surfcache_t *)((byte *)cacheblock
 					    - offsetof(surfcache_t, data));
+	    if (s->flags & GPU_WALL_FENCE) {
+		D_DrawFenceSpans(&span);
+		continue;
+	    }
+	    if (s->flags & GPU_WALL_GLASS) {
+		hl_look_t look;
+
+		memset(&look, 0, sizeof(look));
+		look.alpha      = s->look & 255;
+		look.rendermode = s->look >> 8;
+		D_DrawGlassSpans(&span, &look);
+		continue;
+	    }
 	    D_DrawSpans(&span);
 	}
 	D_DrawZSpans(&span);
@@ -662,27 +803,46 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
     cacheblock = block; cachewidth = blockwidth; pcurrentcache = cache;
 }
 
+static byte
+Pixel_Over(const gpu_over_t *over, byte color, byte there)
+{
+    const unsigned a = over->adds[color], b = over->leaves[there];
+    const unsigned red   = (a & 255) + (b & 255);
+    const unsigned green = (a >> 8 & 255) + (b >> 8 & 255);
+    const unsigned blue  = (a >> 16) + (b >> 16);
+
+    return palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
+		  [blue > 255 ? 63 : blue >> 2];
+}
+
 void
-GpuWalls_DrawPixels(unsigned first, unsigned count, qboolean darken)
+GpuWalls_DrawPixels(unsigned first, unsigned count)
 {
     const byte *row = (const byte *)vid.colormap + SHADE_ROW * 256;
     unsigned i;
 
     for (i = first; i < first + count; i++) {
 	const gpu_pixel_t *p = &gpu_walls.f.pixels[i];
-	const int u = (int)(p->at & 0xffff), v = (int)(p->at >> 16);
+	const int u = (int)(p->at & 2047), v = (int)(p->at >> 16 & 2047);
+	const unsigned over = (p->at >> 11 & 31) | p->at >> 27 << 5;
+	const byte color = (byte)p->what;
 	const short z = (short)(p->what >> 16);
 	short *at = d_pzbuffer + d_zwidth * v + u;
 	byte *pix = (byte *)d_viewbuffer + screenwidth * v + u;
 
 	if (z < *at)
 	    continue;
-	if (darken)
-	    *pix = row[*pix];
-	else {
-	    *pix = (byte)p->what;
-	    *at  = z;
+	switch (p->what & GPU_PIXEL_WHAT) {
+	    case GPU_PIXEL_DRAW:   *pix = color; *at = z; break;
+	    case GPU_PIXEL_DARKEN: *pix = row[*pix]; break;
+	    case GPU_PIXEL_TINT:   *pix = r_tinttab[(color << 8) + *pix]; break;
+	    case GPU_PIXEL_OVER:   *pix = r_overtab[(color << 8) + *pix]; break;
+	    case GPU_PIXEL_BLEND:
+		*pix = Pixel_Over(&gpu_walls.over[over], color, *pix);
+		break;
 	}
+	if (p->what & GPU_PIXEL_DEPTH)
+	    *at = z;
     }
 }
 
@@ -734,32 +894,43 @@ GpuLayer_View(void)
     gpu_layer.whole = false;
 }
 
+/* What is in pixels_color ripples as D_WarpScreen has it; the scratch depth
+ * buffer, with nothing in it at the time, has the picture meanwhile */
+void
+GpuWalls_DrawWarp(void)
+{
+    static int row[WARP_LINE(MAXHEIGHT)], column[WARP_LINE(MAXWIDTH)];
+    const int width = scr_vrect.width, height = scr_vrect.height;
+    const int *turb = intsintable + ((int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1));
+    byte *view = pixels_color + scr_vrect.y * pixels_width + scr_vrect.x;
+    byte *was  = (byte *)pixels_z;
+    int u, v;
+
+    D_WarpLine(row, height, height);
+    D_WarpLine(column, width, width);
+    for (v = 0; v < height; v++)
+	memcpy(was + v * width, view + v * pixels_width, (size_t)width);
+    for (v = 0; v < height; v++, view += pixels_width)
+	for (u = 0; u < width; u++)
+	    view[u] = was[row[v + turb[u & (TURB_CYCLE - 1)]] * width
+			  + column[u + turb[v & (TURB_CYCLE - 1)]]];
+    memset(pixels_z, 0xff, (size_t)width * height);
+}
+
 /* The view in pixels_color comes to be in the layer, where that has nothing
- * or, @all, everywhere; and it ripples as D_WarpScreen has it */
+ * or, @all, everywhere */
 static void
 Layer_Compose(qboolean all)
 {
-    const int width = scr_vrect.width, height = scr_vrect.height;
-    const int *turb = intsintable + ((int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1));
-    static int row[WARP_LINE(MAXHEIGHT)], column[WARP_LINE(MAXWIDTH)];
-    const byte *view   = pixels_color + scr_vrect.y * pixels_width + scr_vrect.x;
     int u, v;
 
-    if (ripple) {
-	D_WarpLine(row, height, height);
-	D_WarpLine(column, width, width);
-    }
-    for (v = 0; v < height; v++) {
-	byte *out = (byte *)vid.buffer + (scr_vrect.y + v) * vid.rowbytes + scr_vrect.x;
-	const byte *in = view + v * pixels_width;
+    for (v = scr_vrect.y; v < scr_vrect.y + scr_vrect.height; v++) {
+	byte *out = (byte *)vid.buffer + v * vid.rowbytes;
+	const byte *in = pixels_color + v * pixels_width;
 
-	for (u = 0; u < width; u++) {
-	    if (!all && out[u] != LAYER_NOTHING)
-		continue;
-	    out[u] = !ripple ? in[u]
-		: view[row[v + turb[u & (TURB_CYCLE - 1)]] * pixels_width
-		       + column[u + turb[v & (TURB_CYCLE - 1)]]];
-	}
+	for (u = scr_vrect.x; u < scr_vrect.x + scr_vrect.width; u++)
+	    if (all || out[u] == LAYER_NOTHING)
+		out[u] = in[u];
     }
 }
 
@@ -776,6 +947,7 @@ GpuLayer_ViewDone(void)
 	    memcpy(pixels_color + y * pixels_width + scr_vrect.x,
 		   (byte *)vid.buffer + y * vid.rowbytes + scr_vrect.x,
 		   (size_t)scr_vrect.width);
+	GpuWalls_DrawWarp();
 	Layer_Compose(true);
 	ripple = false;
     }
@@ -802,7 +974,6 @@ GpuWalls_Give(void)
     d_viewbuffer = (pixel_t *)pixels_color;
     gpu_walls.f.give();
     d_viewbuffer = (pixel_t *)vid.buffer;
-    ripple = now && gpu_walls.warp;
     if (gpu_walls.num_surfs)
 	Layer_Compose(false);
     ripple = !now && gpu_walls.warp;

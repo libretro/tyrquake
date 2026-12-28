@@ -1,0 +1,34 @@
+/*
+ * The view under water ripples, as D_WarpScreen has it: from the frame's
+ * first half into its second.
+ *
+ * SPDX-License-Identifier: GPL-2.0-or-later
+ * Copyright (C) 2026 The libretro team
+ */
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, std430) buffer Frame { uint frame[]; };
+layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
+
+/* a: the view's x, y, width and height
+ * b: the picture's width, where the second half is, where in data the waves
+ *    are, from the ripple's phase on, and where D_WarpLine's rows are: its
+ *    columns are 1208 after them (hw_compute.c) */
+layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+
+    if (i >= pc.a.z * pc.a.w)
+        return;
+
+    uint u = i % pc.a.z, v = i / pc.a.z;
+    uint x = data[pc.b.w + 1208u + u + data[pc.b.z + (v & 127u)]];
+    uint y = data[pc.b.w + v + data[pc.b.z + (u & 127u)]];
+
+    frame[pc.b.y + (v + pc.a.y) * pc.b.x + u + pc.a.x]
+        = frame[(y + pc.a.y) * pc.b.x + x + pc.a.x];
+}

@@ -321,11 +321,11 @@ void D_DrawSurfaces(void)
          D_CalcGradients(pface);
          {
             const int alpha = r_turb_blendmode == 1 ? r_turb_alpha : 255;
+            const int phase = (int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1);
 
-            if (r_ownwater || r_turb_blendmode == 2
-                  || !GpuWalls_Turb(s->spans,
-                     (int)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1),
-                     alpha, r_turb_ztest != 0))
+            if (r_turb_blendmode == 2 && r_overtab
+                  ? !GpuWalls_OwnTurb(s->spans, phase)
+                  : !GpuWalls_Turb(s->spans, phase, alpha, r_turb_ztest != 0))
             {
                GpuWalls_Wanted();
                Turbulent8(s->spans);
@@ -393,13 +393,13 @@ void D_DrawSurfaces(void)
          D_CalcGradients(pface);
          if (r_renderpass == 4)
          {
-            GpuWalls_Wanted();
-            D_DrawGlassSpans(s->spans, e->look);
+            if (!GpuWalls_Glass(s->spans, pcurrentcache, e->look))
+               D_DrawGlassSpans(s->spans, e->look);
          }
          else if (s->flags & SURF_DRAWFENCE)
          {
-            GpuWalls_Wanted();
-            D_DrawFenceSpans(s->spans);
+            if (!GpuWalls_Fence(s->spans, pcurrentcache))
+               D_DrawFenceSpans(s->spans);
          }
          else if (!GpuWalls_Surface(s->spans, pcurrentcache,
                   D_DrawSpans == D_DrawSpans16QbDither

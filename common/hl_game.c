@@ -2424,7 +2424,6 @@ HL_LoadWorld(const char *map, const char *spot)
     }
     strlcpy(hls.models_name[1], hls.mapfile, sizeof(hls.models_name[1]));
     hls.models[1] = hls.worldmodel;
-    hls.worldmodel->fences = true;	/* (glass is made as those are) */
     for (i = 1; i < hls.worldmodel->numsubmodels && i + 1 < HL_MODELS; i++) {
 	snprintf(hls.models_name[i + 1], sizeof(hls.models_name[0]), "*%i", i);
 	hls.models[i + 1] = Mod_ForName(hls.models_name[i + 1], false);

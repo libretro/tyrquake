@@ -22,10 +22,11 @@ layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
 
 /* a: the first piece, how many, the view's width
- * b: where in data the pieces, the surfaces and the waves are */
+ * b: where in data the pieces, the surfaces, the waves and the overs are */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
-const uint DITHER = 1u, PLAIN = 2u, TURB = 8u, ZTEST = 16u, SKY = 32u;
+const uint DITHER = 1u, PLAIN = 2u, FENCE = 4u, TURB = 8u, ZTEST = 16u,
+           SKY = 32u, BOX = 64u, GLASS = 128u, TAB = 256u;
 
 uint texel(uint at)
 {
@@ -69,6 +70,49 @@ ivec4 sky_at(uint f, int u, int v)
     return ivec4(st);
 }
 
+/* D_SkySide: s and t in the picture of a side of Half-Life's sky, and which
+ * side it is.  The axes and signs are hl_skysides. */
+ivec3 sky_side(uint f, vec3 dir)
+{
+    vec3 to = abs(dir);
+    int  side;
+    precise float across, down, deep;
+
+    if (to.z >= to.x && to.z >= to.y)
+        side = dir.z > 0.0 ? 4 : 5;
+    else if (to.x >= to.y)
+        side = dir.x > 0.0 ? 0 : 1;
+    else
+        side = dir.y > 0.0 ? 2 : 3;
+    if (side < 2) {
+        deep   = 0.5 / (to.x + 1e-20);
+        across = 0.5 + (side == 0 ? -dir.y : dir.y) * deep;
+        down   = 0.5 - dir.z * deep;
+    } else if (side < 4) {
+        deep   = 0.5 / (to.y + 1e-20);
+        across = 0.5 + (side == 2 ? dir.x : -dir.x) * deep;
+        down   = 0.5 - dir.z * deep;
+    } else {
+        deep   = 0.5 / (to.z + 1e-20);
+        across = 0.5 - dir.y * deep;
+        down   = 0.5 - (side == 4 ? -dir.x : dir.x) * deep;
+    }
+    uint size = data[f + 26u + uint(side)];
+    precise float s = across * float(size & 0xffffu) * 65536.0;
+    precise float t = down * float(size >> 16) * 65536.0;
+    return ivec3(int(s), int(t), side);
+}
+
+/* The colour that c comes to over what is there (gpu_over_t) */
+uint laid_over(uint over, uint table, uint c, uint there)
+{
+    uint a = data[over + c], b = data[over + 256u + there];
+    uint red   = min((a & 255u) + (b & 255u), 255u) >> 2;
+    uint green = min(((a >> 8) & 255u) + ((b >> 8) & 255u), 255u) >> 2;
+    uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
+    return texel(table + red * 4096u + green * 64u + blue);
+}
+
 void main()
 {
     if (gl_GlobalInvocationID.x >= pc.a.y)
@@ -92,6 +136,41 @@ void main()
         precise float zsky = real(f + 17u) + dv * real(f + 19u) + du * zu;
         zi_step = int(zu * 2147483648.0);
         izi     = int(zsky * 2147483648.0) + x * zi_step;
+        if ((flags & BOX) != 0u) {
+            /* D_DrawSkyBox, from the span's first pixel: how far it goes at
+             * a time depends on where the edges of the box are */
+            vec3 vright = vec3(real(f + 4u), real(f + 5u), real(f + 6u));
+            precise vec3  by = vright / real(f + 11u);
+            precise float wv = (real(f + 7u) - float(v)) / real(f + 12u);
+            precise vec3  dir = vec3(real(f), real(f + 1u), real(f + 2u))
+                + (float(u) - real(f + 3u)) * by
+                + wv * vec3(real(f + 8u), real(f + 9u), real(f + 10u));
+            for (i = 0; i < end; ) {
+                int   n = min(count - i, 16);
+                precise vec3 ahead = dir + float(n) * by;
+                if (i + n > x || n == 16) {
+                    ivec3 here = sky_side(f, dir), next = sky_side(f, ahead);
+                    ivec2 step = ivec2(0);
+                    if (next.z != here.z) {
+                        n     = 1;
+                        ahead = dir + by;
+                    } else
+                        step = (next.xy - here.xy) / n;
+                    uint  size = data[f + 26u + uint(here.z)];
+                    ivec2 most = ivec2(int(size & 0xffffu), int(size >> 16)) - 1;
+                    uint  from = data[f + 20u + uint(here.z)];
+                    for (k = max(x - i, 0); k < n && i + k < end; k++) {
+                        ivec2 at = clamp((here.xy + step * k) >> 16, ivec2(0), most);
+                        int   z  = izi + (i + k - x) * zi_step;
+                        frame[row + i + k] = texel(from + uint(at.y * (most.x + 1) + at.x))
+                                           | (uint(max(z >> 16, 0)) << 16);
+                    }
+                }
+                dir = ahead;
+                i  += n;
+            }
+            return;
+        }
         uint base = data[f + 15u];
         ivec4 st = sky_at(f, u + x, v);
         while (x < end) {
@@ -134,6 +213,7 @@ void main()
 
     bool  dither = (flags & DITHER) != 0u, turb = (flags & TURB) != 0u;
     bool  ztest  = (flags & ZTEST) != 0u;
+    bool  over   = (flags & (FENCE | GLASS)) != 0u;
     precise float sdivz = gs.x + dv * gs.z + du * gs.y;
     precise float tdivz = gt.x + dv * gt.z + du * gt.y;
     precise float sstep16 = gs.y * 16.0, tstep16 = gt.y * 16.0, zstep16 = gz.y * 16.0;
@@ -164,14 +244,14 @@ void main()
         }
         /* The one goes by what a run of 16 ends at, the others by the last
          * pixel of their own where nothing comes after it */
-        if (dither || turb ? count - x > 16 : count - x >= 16) {
+        if (dither || turb || over ? count - x > 16 : count - x >= 16) {
             sdivz += sstep16;
             tdivz += tstep16;
             zi    += zstep16;
             z      = 65536.0 / zi;
             next   = clamp(ivec2(int(sdivz * z), int(tdivz * z)) + adjust,
                            ivec2(16), most);
-            by     = (next - st) >> 4;
+            by     = over ? (next - st) / 16 : (next - st) >> 4;
         } else {
             float last = float(run - 1);
             sdivz += gs.y * last;
@@ -191,11 +271,29 @@ void main()
                 int  s  = st.x + int(data[pc.b.z + uint(phase + ((st.y >> 16) & 127))]);
                 int  t  = st.y + int(data[pc.b.z + uint(phase + ((st.x >> 16) & 127))]);
                 uint c  = texel(base + uint(((t >> 16) & 63) * 64 + ((s >> 16) & 63)));
-                if (!ztest)
+                if ((flags & TAB) != 0u) {
+                    if ((izi >> 16) >= int(frame[at] >> 16))
+                        frame[at] = texel(data[f + 18u] + c * 256u + (frame[at] & 255u))
+                                  | (frame[at] & 0xffff0000u);
+                } else if (!ztest)
                     frame[at] = c | (uint(max(izi >> 16, 0)) << 16);
                 else if ((izi >> 16) >= int(frame[at] >> 16)
                          && (alpha >= 255u || bayer((u + x + i) & 3, v & 3) < alpha))
                     frame[at] = c | (frame[at] & 0xffff0000u);
+            }
+        } else if (over) {
+            for (i = 0; i < run; i++, st += by, izi += zi_step) {
+                int   at  = row + x + i;
+                uint  was = frame[at];
+                ivec2 t   = st >> 16;
+                uint  c   = texel(base + uint(t.x + t.y * int(width)));
+                if ((izi >> 16) < int(was >> 16) || c == 255u)
+                    continue;
+                if ((flags & FENCE) != 0u)
+                    frame[at] = c | (uint(izi >> 16) << 16);
+                else
+                    frame[at] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
+                                          c, was & 255u) | (was & 0xffff0000u);
             }
         } else {
             int odd = (u + run) & 1;

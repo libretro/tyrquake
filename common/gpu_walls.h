@@ -44,9 +44,13 @@ typedef struct gpu_piece_s {
 
 #define GPU_WALL_DITHER 1u	/* D_DrawSpans16QbDither */
 #define GPU_WALL_PLAIN  2u	/* one colour, in @texels */
+#define GPU_WALL_FENCE  4u	/* D_DrawFenceSpans */
 #define GPU_WALL_TURB   8u	/* liquid; @width: phase | alpha << 8 */
 #define GPU_WALL_ZTEST  16u	/* where nothing is nearer, and it leaves no depth */
 #define GPU_WALL_SKY    32u	/* the record is a gpu_sky_t */
+#define GPU_WALL_BOX    64u	/* and the next a gpu_skybox_t */
+#define GPU_WALL_GLASS  128u	/* D_DrawGlassSpans, by @over's colours */
+#define GPU_WALL_TAB    256u	/* liquid by r_overtab, which is at @table */
 
 /* 80 bytes, std430 */
 typedef struct gpu_surf_s {
@@ -59,7 +63,9 @@ typedef struct gpu_surf_s {
     unsigned texels;		/* where in the surface cache */
     unsigned width;
     unsigned flags;
-    unsigned pad[3];
+    unsigned over;		/* which of the frame's gpu_walls.over */
+    unsigned table;		/* where in the texels: palmap2, or r_overtab */
+    unsigned look;		/* the CPU's: alpha, and how << 8 */
 } gpu_surf_t;
 
 /* The view that a sky is seen in; the same size, and flags at the same place */
@@ -73,15 +79,35 @@ typedef struct gpu_sky_s {
     float zi_origin, zi_stepu, zi_stepv;
 } gpu_sky_t;
 
+/* Half-Life's sky, the pictures of its sides */
+typedef struct gpu_skybox_s {
+    unsigned texels[6], size[6];	/* the width, and the height << 16 */
+    unsigned pad[8];
+} gpu_skybox_t;
+
 typedef struct gpu_copy_s {
     unsigned from, to, size;	/* in the frame's memory, in the cache */
 } gpu_copy_t;
 
 /* cs_pixels.comp's own */
 typedef struct gpu_pixel_s {
-    unsigned at;		/* u, and v << 16 */
-    unsigned what;		/* the colour, and the depth << 16 */
+    unsigned at;		/* u, and v << 16; an over's bits << 11, << 27 */
+    unsigned what;		/* the colour, what to do, and the depth << 16 */
 } gpu_pixel_t;
+/* What to do: where nothing is nearer, */
+#define GPU_PIXEL_DRAW   0u		/* it is drawn */
+#define GPU_PIXEL_DARKEN (1u << 8)	/* what is there is darkened */
+#define GPU_PIXEL_TINT   (2u << 8)	/* r_tinttab has what becomes of it */
+#define GPU_PIXEL_OVER   (3u << 8)	/* r_overtab does */
+#define GPU_PIXEL_BLEND  (4u << 8)	/* it is laid over it by an over */
+#define GPU_PIXEL_WHAT   (7u << 8)
+#define GPU_PIXEL_DEPTH  (8u << 8)	/* and leaves its depth */
+
+/* An over: how 256 colours are laid over 256.  For each of the ones red,
+ * green << 8 and blue << 16 to add, for each of the others what is left of
+ * it; a quarter of the sums, to 63, is what palmap2 is asked. */
+#define GPU_OVERS 128
+typedef struct gpu_over_s { unsigned adds[256], leaves[256]; } gpu_over_t;
 
 /* The renderer's, for one frame */
 typedef struct gpu_frame_s {
@@ -96,7 +122,7 @@ typedef struct gpu_frame_s {
      * was handed over before them and before what comes after.  None of them
      * is there twice. */
     void (*queue_spans)(unsigned first, unsigned count);
-    void (*queue_pixels)(unsigned first, unsigned count, qboolean darken);
+    void (*queue_pixels)(unsigned first, unsigned count);
     /* The frame is to be the CPU's after all: hand back what was queued.  A
      * view covers the one that was queued before it. */
     void (*give)(void);
@@ -109,6 +135,10 @@ typedef struct gpu_walls_s {
     unsigned num_pieces, num_surfs, num_copies, texels_used, num_pixels;
     gpu_copy_t copies[GPU_WALL_COPIES];
     unsigned num_queued;	/* of the pieces */
+    unsigned num_overs;
+    gpu_over_t over[GPU_OVERS];
+    /* Where in the texels these are, if they are */
+    unsigned tint_at, over_at, colours_at;
     /* The GPU draws the view of this frame */
     qboolean on;
     qboolean warp;		/* and has the view ripple */
@@ -134,6 +164,12 @@ qboolean GpuWalls_Surface(const espan_t *spans, struct surfcache_s *cache,
 qboolean GpuWalls_Plain(const espan_t *spans, int color);
 /* A liquid, with the globals Turbulent8 goes by; the sky */
 qboolean GpuWalls_Turb(const espan_t *spans, int phase, int alpha, qboolean ztest);
+/* The same by r_overtab; a surface with holes; glass, of a Half-Life look */
+qboolean GpuWalls_OwnTurb(const espan_t *spans, int phase);
+qboolean GpuWalls_Fence(const espan_t *spans, struct surfcache_s *cache);
+struct hl_look_s;
+qboolean GpuWalls_Glass(const espan_t *spans, struct surfcache_s *cache,
+			const struct hl_look_s *look);
 qboolean GpuWalls_Sky(const espan_t *spans);
 void GpuWalls_SkyChanged(void);
 /* Where a view is drawn while the GPU has the walls: not into the layer */
@@ -162,13 +198,24 @@ void GpuLayer_ViewDone(void);
 	if (gpu_layer.on) GpuLayer_Touch(y, height); } while (0)
 /* For the renderer's give(): what it had queued, in that order */
 void GpuWalls_DrawSpans(unsigned first, unsigned count);
-void GpuWalls_DrawPixels(unsigned first, unsigned count, qboolean darken);
+void GpuWalls_DrawPixels(unsigned first, unsigned count);
+void GpuWalls_DrawWarp(void);
+
+/* The number of an over, which @make fills for the first who asks with this
+ * @key in a frame (no more than 8 bytes); -1: there is no room */
+int GpuWalls_OverFor(const byte *key, void (*make)(gpu_over_t *over));
 
 /* The CPU draws a model, or a part of one, within these pixels, as it always
  * does.  A shadow's pixels: false, darken them here.  The model is complete. */
 void GpuPixels_Begin(int x0, int y0, int x1, int y1);
 qboolean GpuPixels_Shade(int x, int y, int count, float zi, float zi_step);
 void GpuPixels_End(void);
+
+/* Pixels that do something to what is there, in the order that they come.
+ * First whether there is room for so many that do @what; if not, the CPU has
+ * to draw them (GpuWalls_Wanted).  What there is no room for is not drawn. */
+qboolean GpuPixels_Room(int count, unsigned what);
+void GpuPixels_Put(int x, int y, unsigned what, int z, int over);
 
 /* @cache is about to be another's, or drawn anew */
 void GpuWalls_BlockGoes(const struct surfcache_s *cache);

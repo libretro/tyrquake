@@ -224,6 +224,17 @@ void D_DrawParticleOver(const particle_t *p)
    izi = (int)(zi * 0x8000);
    pix = izi >> d_pix_shift;
    pix = pix < d_pix_min ? d_pix_min : pix > d_pix_max ? d_pix_max : pix;
+   if (gpu_walls.on)
+   {
+      if (GpuPixels_Room(pix * (pix << d_y_aspect_shift), GPU_PIXEL_TINT))
+      {
+         for (y = 0; y < pix << d_y_aspect_shift; y++)
+            for (x = 0; x < pix; x++)
+               GpuPixels_Put(u + x, v + y, GPU_PIXEL_TINT | ((int)p->color & 255), izi, 0);
+         return;
+      }
+      GpuWalls_Give();
+   }
    for (y = 0; y < pix << d_y_aspect_shift; y++)
    {
       const short *pz = d_pzbuffer + d_zwidth * (v + y) + u;

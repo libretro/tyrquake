@@ -235,8 +235,8 @@ D_PolysetDraw
 CACHE_ALIGN_DECL(static spanpackage_t
     d_polyset_spans[CACHE_PAD_ARRAY(DPS_MAXSPANS + 1, spanpackage_t)]);
 
-/* The GPU has the world: what is drawn is handed over to it as pixels.  Glass
- * is drawn over what is there, which is not here. */
+/* The GPU has the world: what is drawn is handed over to it as pixels, and
+ * what shines through as pixels that do something to what is there */
 static void
 D_PolysetPixels(void)
 {
@@ -247,7 +247,8 @@ D_PolysetPixels(void)
 
    if (d_polyset_holes >= ALIAS_HOLEY)
    {
-      GpuWalls_Give();
+      if (!GpuPixels_Room(0, GPU_PIXEL_TINT) || !GpuPixels_Room(0, GPU_PIXEL_OVER))
+         GpuWalls_Give();
       return;
    }
    for (i = 0; i < r_affinetridesc.numtriangles; i++)
@@ -1131,16 +1132,26 @@ static void D_PolysetDrawSpansOver(spanpackage_t *pspanpackage)
          do
          {
             const unsigned tex = *lptex;
-            if (tex && (lzi >> 16) >= *lpz)
+            if (tex && (gpu_walls.on || (lzi >> 16) >= *lpz))
             {
                const unsigned pix = ((const byte *)acolormap)[tex + (llight & 0xFF00)];
-               if (mode == ALIAS_TINT)
+               if (gpu_walls.on)
+               {
+                  const int at = (int)(lpdest - (byte *)d_viewbuffer);
+                  GpuPixels_Put(at % screenwidth, at / screenwidth,
+                        mode == ALIAS_TINT ? GPU_PIXEL_TINT | GPU_PIXEL_DEPTH | tex
+                        : mode == ALIAS_OVER || (mode == ALIAS_ODD && (tex & 1))
+                        ? GPU_PIXEL_OVER | GPU_PIXEL_DEPTH | pix : GPU_PIXEL_DRAW | pix,
+                        lzi >> 16, 0);
+               }
+               else if (mode == ALIAS_TINT)
                   *lpdest = r_tinttab[(tex << 8) + *lpdest];
                else if (mode == ALIAS_OVER || (mode == ALIAS_ODD && (tex & 1)))
                   *lpdest = r_overtab[(pix << 8) + *lpdest];
                else
                   *lpdest = (byte)pix;
-               *lpz = lzi >> 16;
+               if (!gpu_walls.on)
+                  *lpz = lzi >> 16;
             }
             lpdest++;
             lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
@@ -1421,7 +1432,7 @@ void D_RasterizeAliasPolySmooth(void)
    d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) & 0xFFFF;
    d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) & 0xFFFF;
    d_lightbasestep = r_lstepy + working_lstepx * ubasestep;
-   d_zibasestep = r_zistepy + r_zistepx * ubasestep;
+   d_zibasestep = (int)((unsigned)r_zistepy + (unsigned)r_zistepx * (unsigned)ubasestep);
 
    d_ptexextrastep = ((r_sstepy + r_sstepx * d_countextrastep) >> 16) +
       ((r_tstepy + r_tstepx * d_countextrastep) >> 16) *
@@ -1498,7 +1509,7 @@ void D_RasterizeAliasPolySmooth(void)
       d_sfracbasestep = (r_sstepy + r_sstepx * ubasestep) & 0xFFFF;
       d_tfracbasestep = (r_tstepy + r_tstepx * ubasestep) & 0xFFFF;
       d_lightbasestep = r_lstepy + working_lstepx * ubasestep;
-      d_zibasestep = r_zistepy + r_zistepx * ubasestep;
+      d_zibasestep = (int)((unsigned)r_zistepy + (unsigned)r_zistepx * (unsigned)ubasestep);
 
       d_ptexextrastep = ((r_sstepy + r_sstepx * d_countextrastep) >> 16) +
          ((r_tstepy + r_tstepx * d_countextrastep) >> 16) *
@@ -1798,7 +1809,7 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
 	float z_left, dz_dx;
 	int   xl, xr, x;
 	int16_t *zrow;
-	byte    *prow = (byte *)d_viewbuffer + d_scantable[y];
+	byte    *prow;
 
 	/* Long edge X / Z at this scanline. */
 	x_a = p0[0] + (fy - p0[1]) * dx_long;
@@ -1833,6 +1844,7 @@ D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2],
 	if (gpu_walls.on && GpuPixels_Shade(xl, y, xr - xl + 1, z_left, dz_dx))
 	    continue;
 	zrow = zspantable[y];
+	prow = (byte *)d_viewbuffer + d_scantable[y];
 
 	{
 	    /* Colormap row 52 (of 64) for shadow darkness.  Floor

@@ -24,6 +24,7 @@
 
 #include "shaders/generated/dxil/cs_spans_cs.h"
 #include "shaders/generated/dxil/cs_pixels_cs.h"
+#include "shaders/generated/dxil/cs_warp_cs.h"
 #include "shaders/generated/dxil/cs_final_vs.h"
 #include "shaders/generated/dxil/cs_final_fs.h"
 #include "shaders/generated/dxil/hw_vs.h"
@@ -1255,9 +1256,11 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
 static qboolean d12_cs_create(void)
 {
     static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
-    static const void *const code[HW_CS_COUNT] = { dxil_cs_spans_cs, dxil_cs_pixels_cs };
+    static const void *const code[HW_CS_COUNT] = {
+        dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_warp_cs
+    };
     static const size_t len[HW_CS_COUNT] = {
-        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs)
+        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs), sizeof(dxil_cs_warp_cs)
     };
     unsigned i;
 

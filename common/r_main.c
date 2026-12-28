@@ -454,8 +454,6 @@ R_NewMap(void)
     for (i = 0; r_tinttab && i < cl.worldmodel->numtextures; i++)
 	if (R_IsWaterSeenThrough(cl.worldmodel->textures[i]))
 	    r_ownwater = true;
-    if (r_ownwater)
-	cl.worldmodel->fences = true;	/* (tinted by the CPU, over what it drew) */
     if (g_rhi_hw_raster)
 	hw_render_new_map();
 
@@ -1503,6 +1501,7 @@ static void R_EdgeDrawing(void)
    if (r_renderpass_seen_fence)
    {
       r_renderpass = 3;
+      GpuWalls_Cut();
       R_BeginEdgeFrame();
       R_RenderWorld();
       R_DrawBEntitiesOnList();
@@ -1527,6 +1526,7 @@ static void R_LiquidPass(void)
    {
       r_liquid_pass_pending = false;
       r_renderpass = 2;
+      GpuWalls_Cut();
       R_BeginEdgeFrame();
       R_RenderWorld();
       R_DrawBEntitiesOnList();
@@ -1536,6 +1536,7 @@ static void R_LiquidPass(void)
    {
       r_glass_pass_pending = false;
       r_renderpass = 4;
+      GpuWalls_Cut();
       R_BeginEdgeFrame();
       R_DrawBEntitiesOnList();
       R_ScanEdges();
