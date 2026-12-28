@@ -944,6 +944,8 @@ hl_exact() {        # <name> <commands>
     on_d3d12 exact hl_both play exact "$1" open.iso exact_cs "$2" ${SEEN}
 }
 hl_exact "a beam"                 "${SCENE}${W100}test_beam\n"
+# (what an edge of a face has no other for is no row of it)
+hl_exact "lightning"              "${SCENE}${W100}test_bolts\n"
 hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
 # What is left on a wall, as it is made, and after a saved game brought it back

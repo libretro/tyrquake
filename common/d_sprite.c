@@ -33,6 +33,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 static int sprite_height;
 static int minindex, maxindex;
+static int sprite_first;	/* its first line */
 static int sprite_over;	/* the one that the GPU lays it over with */
 
 /* A sprite laid over the picture: what its colours put in, and what is
@@ -390,6 +391,25 @@ NextSpan:
    } while (pspan->count != DS_SPAN_LIST_END);
 }
 
+void D_SpriteRow(const sspan_t *row, unsigned flags, unsigned look)
+{
+   const spritelook_t was = r_spritelook;
+
+   r_spritelook.mode = !(flags & GPU_WALL_GLASS) ? SPRITE_SOLID
+      : (flags & GPU_WALL_ADDS) ? SPRITE_ADD : SPRITE_MIX;
+   r_spritelook.alpha    = (int)(look & 255);
+   r_spritelook.color[0] = (byte)(look >> 8);
+   r_spritelook.color[1] = (byte)(look >> 16);
+   r_spritelook.color[2] = (byte)(look >> 24);
+   if (r_spritelook.mode != SPRITE_SOLID)
+      D_SpriteOverTables();
+   D_SpriteDrawSpans((sspan_t *)row);
+   r_spritelook = was;
+}
+
+/* Each edge goes to the lines that it crosses, and one that only the other
+ * crosses is empty: of a face that is seen from its side the two may come out
+ * a line longer or shorter, or turn back for one. */
 /*
 =====================
 D_SpriteScanLeftEdge
@@ -432,10 +452,8 @@ D_SpriteScanLeftEdge(sspan_t * pspan)
 
          for (v = itop; v < ibottom; v++)
          {
-            pspan->u = u >> 16;
-            pspan->v = v;
+            pspan[v - sprite_first].u = u >> 16;
             u += u_step;
-            pspan++;
          }
       }
 
@@ -513,9 +531,11 @@ D_SpriteScanRightEdge(sspan_t * pspan)
 
          for (v = itop; v < ibottom; v++)
          {
-            pspan->count = (u >> 16) - pspan->u;
+            sspan_t *line = &pspan[v - sprite_first];
+
+            /* (one below nothing might be DS_SPAN_LIST_END) */
+            line->count = qmax((u >> 16) - line->u, 0);
             u += u_step;
-            pspan++;
          }
       }
 
@@ -527,8 +547,6 @@ D_SpriteScanRightEdge(sspan_t * pspan)
          i = 0;
 
    } while (i != maxindex);
-
-   pspan->count = DS_SPAN_LIST_END;	/* mark the end of the span list */
 }
 
 
@@ -621,15 +639,6 @@ D_DrawSprite(void)
       pverts++;
    }
 
-   if (gpu_walls.on && r_spritelook.mode == SPRITE_SOLID)
-      for (i = 0; i < r_spritedesc.nump; i++)
-      {
-         const emitpoint_t *a = &r_spritedesc.pverts[i];
-
-         GpuPixels_Begin((int)qmin(a->u, r_spritedesc.pverts[0].u) - 1,
-               (int)ymin - 1, (int)qmax(a->u, r_spritedesc.pverts[0].u) + 2,
-               (int)ymax + 2);
-      }
    ymin = ceilf(ymin);
    ymax = ceilf(ymax);
 
@@ -646,19 +655,35 @@ D_DrawSprite(void)
    pverts = r_spritedesc.pverts;
    pverts[nump] = pverts[0];
 
-   if (r_spritelook.mode != SPRITE_SOLID)
-      D_SpriteOverTables();
    D_SpriteCalculateGradients();
+   sprite_first = (int)ymin;
+   for (i = sprite_first; i < (int)ymax; i++)
+   {
+      spans[i - sprite_first].u     = MAXWIDTH;
+      spans[i - sprite_first].v     = i;
+      spans[i - sprite_first].count = 0;
+   }
+   spans[i - sprite_first].count = DS_SPAN_LIST_END;
    D_SpriteScanLeftEdge(spans);
    D_SpriteScanRightEdge(spans);
    sprite_over = 0;
    if (gpu_walls.on && r_spritelook.mode != SPRITE_SOLID)
+      sprite_over = D_SpriteOverFor();
+   if (GpuWalls_Sprite(spans, sprite_height, sprite_over))
+      return;
+   if (r_spritelook.mode != SPRITE_SOLID)
+      D_SpriteOverTables();
+   if (gpu_walls.on && r_spritelook.mode == SPRITE_SOLID)
+      for (i = 0; i < nump; i++)
+         GpuPixels_Begin((int)qmin(pverts[i].u, pverts[0].u) - 1,
+               (int)ymin - 1, (int)qmax(pverts[i].u, pverts[0].u) + 2,
+               (int)ymax + 2);
+   else if (gpu_walls.on)
    {
       int count = 0;
 
       for (i = 0; spans[i].count != DS_SPAN_LIST_END; i++)
          count += spans[i].count > 0 ? spans[i].count : 0;
-      sprite_over = D_SpriteOverFor();
       if (sprite_over < 0 || !GpuPixels_Room(count, GPU_PIXEL_BLEND))
          GpuWalls_Give();
    }

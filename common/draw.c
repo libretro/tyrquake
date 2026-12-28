@@ -1044,7 +1044,7 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
     const int first = x < 0 ? -x : 0, up = y < 0 ? -y : 0;
     const int last = x + w > (int)vid.width ? (int)vid.width - x : w;
     const int down = y + h > (int)vid.height ? (int)vid.height - y : h;
-    qboolean view = false;
+    qboolean view = false, sent = false, inside = false;
     byte adds[256][3], key[8];
     int i, j, u, v, over = 0;
 
@@ -1060,12 +1060,34 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	part_tint = tint;
 	memset(key, 0, sizeof(key));
 	memcpy(key + 1, tint, 3);
-	if (gpu_walls.on && ((over = GpuWalls_OverFor(key, Draw_MakeOver)) < 0
-		|| !GpuPixels_Room((last - first) * (down - up), GPU_PIXEL_BLEND)))
-	    GpuWalls_Give();
+	if (gpu_walls.on && gpu_walls.num_surfs) {
+	    gpu_part_t p;
+
+	    over = GpuWalls_OverFor(key, Draw_MakeOver);
+	    p.texels = pic ? pic->data : NULL;
+	    p.width  = pic ? pic->width : 0;
+	    p.height = pic ? pic->height : 0;
+	    p.first  = pic ? part->t * pic->width + part->s : 0;
+	    p.x      = x;
+	    p.y      = y;
+	    p.scale  = scale;
+	    p.over   = over;
+	    p.u      = qmax(x + first, scr_vrect.x);
+	    p.end    = qmin(x + last, scr_vrect.x + scr_vrect.width);
+	    p.v      = qmax(y + up, scr_vrect.y);
+	    p.down   = qmin(y + down, scr_vrect.y + scr_vrect.height);
+	    sent = p.u >= p.end || p.v >= p.down || GpuWalls_Part(&p);
+	    if (!sent && (over < 0 || !GpuPixels_Room((last - first) * (down - up),
+						      GPU_PIXEL_BLEND)))
+		GpuWalls_Give();
+	}
 	view = gpu_layer.on && !gpu_layer.whole;
+	/* (and the CPU what else of the layer it lies over) */
+	inside = sent && view && x + first >= scr_vrect.x
+	    && x + last <= scr_vrect.x + scr_vrect.width;
     }
-    GpuWalls_Over(y + up, down - up);
+    if (!sent)
+	GpuWalls_Over(y + up, down - up);
     if (tint)
 	for (i = 0; i < 256; i++)
 	    for (j = 0; j < 3; j++)
@@ -1075,6 +1097,12 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 	byte *out = vid.buffer + (y + v) * vid.rowbytes + x;
 	int at = first / scale;
 
+	if (sent) {
+	    if (inside && !gpu_layer.drawn[y + v] && y + v >= scr_vrect.y
+		&& y + v < scr_vrect.y + scr_vrect.height)
+		continue;	/* nothing is there */
+	    GpuWalls_Over(y + v, 1);
+	}
 	for (u = first; u < last; at++) {
 	    const int c = in ? in[at] : 255, end = qmin((at + 1) * scale, last);
 
@@ -1086,7 +1114,7 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
 		if (!tint)
 		    out[u] = view_map[c];
 		else if (view && out[u] == LAYER_NOTHING) {
-		    if (gpu_walls.num_surfs && gpu_walls.on)
+		    if (!sent && gpu_walls.num_surfs && gpu_walls.on)
 			GpuPixels_Put(x + u, y + v, GPU_PIXEL_BLEND | (unsigned)c,
 				      0x7fff, over);
 		} else {

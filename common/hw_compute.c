@@ -101,7 +101,7 @@ Cs_Spans(unsigned first, unsigned count)
     push[0] = first;
     push[1] = count;
     push[2] = vid.width;
-    push[3] = 0;
+    push[3] = cs_view;
     push[4] = CS_PIECES / 4u;
     push[5] = CS_SURFS / 4u;
     push[6] = CS_WAVES / 4u;

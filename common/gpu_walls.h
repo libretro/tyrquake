@@ -28,6 +28,7 @@
 #include "r_shared.h"
 
 struct surfcache_s;
+struct sspan_s;
 
 /* A span is cut into pieces of so many pixels; a piece is an invocation */
 #define GPU_WALL_PIECE  64
@@ -51,6 +52,11 @@ typedef struct gpu_piece_s {
 #define GPU_WALL_BOX    64u	/* and the next a gpu_skybox_t */
 #define GPU_WALL_GLASS  128u	/* D_DrawGlassSpans, by @over's colours */
 #define GPU_WALL_TAB    256u	/* liquid by r_overtab, which is at @table */
+#define GPU_WALL_SPRITE 512u	/* D_SpriteDrawSpans; GLASS: laid over */
+#define GPU_WALL_ADDS   2048u	/* the CPU's: SPRITE_ADD */
+#define GPU_WALL_PART   1024u	/* Draw_Part in a tint: @sadjust and @tadjust are
+				 * where it is, @bbextents its first texel,
+				 * @zi_step how often each is there */
 
 /* 80 bytes, std430 */
 typedef struct gpu_surf_s {
@@ -65,7 +71,8 @@ typedef struct gpu_surf_s {
     unsigned flags;
     unsigned over;		/* which of the frame's gpu_walls.over */
     unsigned table;		/* where in the texels: palmap2, or r_overtab */
-    unsigned look;		/* the CPU's: alpha, and how << 8 */
+    unsigned look;		/* the CPU's: alpha, and how << 8; a sprite's
+				 * alpha, and its colour << 8 */
 } gpu_surf_t;
 
 /* The view that a sky is seen in; the same size, and flags at the same place */
@@ -221,6 +228,20 @@ struct hl_look_s;
 qboolean GpuWalls_Glass(const espan_t *spans, struct surfcache_s *cache,
 			const struct hl_look_s *look);
 qboolean GpuWalls_Sky(const espan_t *spans);
+/* A sprite, with the globals D_SpriteDrawSpans goes by; a part of a picture in
+ * a tint (@texels NULL: a plain one) from @u to @end, @v to @down of the view,
+ * where its first texel is at @x, @y.  These may lie over one another.
+ * False: draw it some other way. */
+qboolean GpuWalls_Sprite(const struct sspan_s *spans, int height, int over);
+typedef struct gpu_part_s {
+    const byte *texels;
+    int width, height, first;	/* of all of the picture */
+    int x, y, scale, over;
+    int u, end, v, down;
+} gpu_part_t;
+qboolean GpuWalls_Part(const gpu_part_t *part);
+/* d_sprite.c: draws a row as it does, for a frame that was given back */
+void D_SpriteRow(const struct sspan_s *row, unsigned flags, unsigned look);
 void GpuWalls_SkyChanged(void);
 /* Where a view is drawn while the GPU has the walls: not into the layer */
 byte *GpuWalls_Picture(void);

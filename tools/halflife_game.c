@@ -548,6 +548,24 @@ static void Beam(hl_edict_t *e)
 	eng.write_byte(rest[i]);
     eng.message_end();
 }
+/* "test_bolts": crooked ones, one behind the other: some of their faces are
+ * seen from next to the side */
+static void Bolts(hl_edict_t *e)
+{
+    static const int rest[] = { 0, 0, 100, 40, 200, 200, 120, 60, 200, 0 };
+    int i, j;
+    for (j = 0; j < 12; j++) {
+	eng.message_begin(0, 23, 0, 0);
+	eng.write_byte(0);
+	for (i = 0; i < 6; i++)
+	    eng.write_coord(E1(e)->origin[i % 3] + (i % 3 == 2 ? 28 + j * 2 - 12
+			: i % 3 ? 60 + j * 8 + (i > 2 ? j * 12 : 0) : i ? 90 : -90));
+	eng.write_short(beam);
+	for (i = 0; i < 10; i++)
+	    eng.write_byte(rest[i]);
+	eng.message_end();
+    }
+}
 /* "test_laser": the same as an entity, which counts its pictures past the last */
 static void Laser(hl_edict_t *e)
 {
@@ -598,6 +616,10 @@ static void Command(hl_edict_t *e)
     }
     if (Same(eng.cmd_argv(0), "test_beam")) {
 	Beam(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_bolts")) {
+	Bolts(e);
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_laser")) {

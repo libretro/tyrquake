@@ -70,6 +70,22 @@ typedef struct put_s {
 static put_t *put;
 static unsigned num_put;
 static qboolean put_full;
+
+/* Sprites and pictures that wait: a row for each line from @y on, and what is
+ * drawn under all of the ones it lies over is of an earlier layer */
+#define LAID_MOST 1024
+#define LAID_ROWS 32768
+typedef struct laid_s {
+    short x0, x1, y0, y1;
+    unsigned row, surf, layer;
+} laid_t;
+typedef struct laid_row_s {
+    short u, count;
+} laid_row_t;
+static laid_t laid[LAID_MOST];
+static laid_row_t *laid_rows;
+static unsigned num_laid, num_laid_rows, laid_pieces;
+
 static gpu_look_t *looks;	/* of the frame's models, GPU_MODELS */
 
 /* The first of the frame's pixels are the colormap's row for shadows */
@@ -83,7 +99,8 @@ GpuWalls_Init(int width, int height)
     pixels_z = (short *)malloc((size_t)width * height * sizeof(*pixels_z));
     put      = (put_t *)malloc(PUT_PIXELS * sizeof(*put));
     looks    = (gpu_look_t *)malloc(GPU_MODELS * sizeof(*looks));
-    if (!pixels_z || !put || !looks) {
+    laid_rows = (laid_row_t *)malloc(LAID_ROWS * sizeof(*laid_rows));
+    if (!pixels_z || !put || !looks || !laid_rows) {
 	GpuWalls_Shutdown();
 	return false;
     }
@@ -105,6 +122,8 @@ GpuWalls_Shutdown(void)
     free(pixels_z);
     free(put);
     free(looks);
+    free(laid_rows);
+    laid_rows = NULL;
     free(pixels_color);
     looks    = NULL;
     pixels_color = NULL;
@@ -149,6 +168,8 @@ GpuWalls_End(void)
 /* The pieces so far are drawn before what comes now */
 static void Put_Send(void);
 static void Rows_Send(void);
+static void Laid_Send(void);
+static void Pixels_Send(void);
 
 static void
 Walls_Cut(void)
@@ -160,13 +181,15 @@ Walls_Cut(void)
     }
 }
 
-/* (what is pending is either pieces, or pixels, or rows) */
+/* (what is pending is either pieces, or pixels, or rows, or what
+ * is laid over) */
 void
 GpuWalls_Cut(void)
 {
     if (num_put)
 	Put_Send();
     Rows_Send();
+    Laid_Send();
     Walls_Cut();
 }
 
@@ -292,6 +315,7 @@ Walls_Spans(const espan_t *span)
     if (num_put)
 	Put_Send();
     Rows_Send();
+    Laid_Send();
     for (; span; span = span->pnext) {
 	const unsigned at = (unsigned)span->u | (unsigned)span->v << 16;
 	const unsigned n = ((unsigned)span->count + GPU_WALL_PIECE - 1) / GPU_WALL_PIECE;
@@ -527,6 +551,188 @@ GpuWalls_Plain(const espan_t *spans, int color)
     return false;
 }
 
+/* What waits is handed over, a layer at a time */
+static void
+Laid_Send(void)
+{
+    static unsigned next[LAID_MOST];	/* of a layer, the one after this */
+    static unsigned first[LAID_MOST], last[LAID_MOST];
+    const unsigned num = num_laid;
+    unsigned i, k, layers = 0;
+
+    if (!num)
+	return;
+    num_laid = num_laid_rows = laid_pieces = 0;
+    Walls_Cut();
+    for (i = 0; i < num; i++) {
+	const unsigned l = laid[i].layer;
+
+	next[i] = LAID_MOST;
+	if (l == layers)
+	    first[layers++] = i;	/* (there is one of each before it) */
+	else
+	    next[last[l]] = i;
+	last[l] = i;
+    }
+    for (k = 0; k < layers && gpu_walls.on; k++) {
+	gpu_piece_t *p = gpu_walls.f.pieces + gpu_walls.num_pieces;
+
+	for (i = first[k]; i != LAID_MOST; i = next[i]) {
+	    const laid_t *l = &laid[i];
+	    const laid_row_t *r = &laid_rows[l->row];
+	    int y, x;
+
+	    for (y = l->y0; y < l->y1; y++, r++)
+		for (x = 0; x * GPU_WALL_PIECE < r->count; x++, p++) {
+		    p->at     = (unsigned)r->u | (unsigned)y << 16;
+		    p->length = (unsigned)r->count | (unsigned)x << 16;
+		    p->surf   = l->surf;
+		}
+	}
+	gpu_walls.num_pieces = (unsigned)(p - gpu_walls.f.pieces);
+	Walls_Cut();
+    }
+}
+
+/* The next of them, with its rows yet to come; NULL: there is no room */
+static laid_t *
+Laid_Next(int x0, int x1, int y0, int y1)
+{
+    const unsigned rows = (unsigned)(y1 - y0);
+    const unsigned pieces = rows * ((unsigned)(x1 - x0) / GPU_WALL_PIECE + 1);
+    laid_t *l;
+
+    if (num_put)
+	Put_Send();
+    if (tiles_last >= 0)
+	Pixels_Send();
+    Rows_Send();
+    if (num_laid == LAID_MOST || num_laid_rows + rows > LAID_ROWS)
+	Laid_Send();
+    if (!gpu_walls.on || gpu_walls.num_surfs == GPU_WALL_SURFS || rows > LAID_ROWS
+	|| gpu_walls.num_pieces + laid_pieces + pieces > GPU_WALL_PIECES)
+	return NULL;
+    laid_pieces += pieces;	/* (or more than it comes to) */
+    l = &laid[num_laid];
+    l->x0    = (short)x0;
+    l->x1    = (short)x1;
+    l->y0    = (short)y0;
+    l->y1    = (short)y1;
+    l->row   = num_laid_rows;
+    l->surf  = gpu_walls.num_surfs;
+    l->layer = 0;
+    return l;
+}
+
+/* Its rows are there: what does it lie over? */
+static void
+Laid_Done(laid_t *l)
+{
+    const laid_row_t *rows = laid_rows + l->row - l->y0;
+    unsigned i;
+    int y;
+
+    for (i = 0; i < num_laid; i++) {
+	const laid_t *a = &laid[i];
+	const laid_row_t *under = laid_rows + a->row - a->y0;
+	const int end = qmin(a->y1, l->y1);
+
+	if (a->layer < l->layer || a->x0 >= l->x1 || a->x1 <= l->x0)
+	    continue;
+	for (y = qmax(a->y0, l->y0); y < end; y++)
+	    if (rows[y].count > 0 && under[y].count > 0
+		&& rows[y].u < under[y].u + under[y].count
+		&& under[y].u < rows[y].u + rows[y].count) {
+		l->layer = a->layer + 1;
+		break;
+	    }
+    }
+    num_laid++;
+    num_laid_rows += (unsigned)(l->y1 - l->y0);
+    gpu_walls.num_surfs++;
+}
+
+qboolean
+GpuWalls_Sprite(const sspan_t *spans, int height, int over)
+{
+    const sspan_t *p;
+    unsigned at, table = 0;
+    int x0 = MAXWIDTH, x1 = 0;
+    laid_row_t *r;
+    gpu_surf_t *s;
+    laid_t *l;
+
+    if (!gpu_walls.on || over < 0)
+	return false;
+    for (p = spans; p->count != DS_SPAN_LIST_END; p++)
+	if (p->count > 0) {
+	    x0 = qmin(x0, p->u);
+	    x1 = qmax(x1, p->u + p->count);
+	}
+    if (x0 >= x1)
+	return true;
+    at = More_Send((const byte *)cacheblock, (unsigned)(cachewidth * height));
+    if (r_spritelook.mode != SPRITE_SOLID)
+	table = More_Send(&palmap2[0][0][0], sizeof(palmap2));
+    if (at == ~0u || table == ~0u
+	|| !(l = Laid_Next(x0, x1, spans->v, spans->v + (int)(p - spans))))
+	return false;
+    r = &laid_rows[l->row];
+    for (p = spans; p->count != DS_SPAN_LIST_END; p++, r++) {
+	r->u     = (short)p->u;
+	r->count = (short)qmax(p->count, 0);
+    }
+    s = &gpu_walls.f.surfs[l->surf];
+    Walls_Gradients(s);
+    s->texels = at;
+    s->width  = (unsigned)cachewidth;
+    s->flags  = GPU_WALL_SPRITE | (r_spritelook.mode == SPRITE_SOLID ? 0 : GPU_WALL_GLASS)
+	| (r_spritelook.mode == SPRITE_ADD ? GPU_WALL_ADDS : 0);
+    s->over   = (unsigned)over;
+    s->table  = table;
+    s->look   = (unsigned)r_spritelook.alpha | (unsigned)r_spritelook.color[0] << 8
+	| (unsigned)r_spritelook.color[1] << 16 | (unsigned)r_spritelook.color[2] << 24;
+    Laid_Done(l);
+    return true;
+}
+
+qboolean
+GpuWalls_Part(const gpu_part_t *part)
+{
+    unsigned at = ~0u, table;
+    laid_row_t *r;
+    gpu_surf_t *s;
+    laid_t *l;
+    int y;
+
+    if (!gpu_walls.on || part->over < 0)
+	return false;
+    if (part->texels)
+	at = More_Send(part->texels, (unsigned)(part->width * part->height));
+    table = More_Send(&palmap2[0][0][0], sizeof(palmap2));
+    if ((part->texels && at == ~0u) || table == ~0u
+	|| !(l = Laid_Next(part->u, part->end, part->v, part->down)))
+	return false;
+    r = &laid_rows[l->row];
+    for (y = part->v; y < part->down; y++, r++) {
+	r->u     = (short)part->u;
+	r->count = (short)(part->end - part->u);
+    }
+    s = &gpu_walls.f.surfs[l->surf];
+    memset(s, 0, sizeof(*s));
+    s->zi_step   = part->scale;
+    s->sadjust   = part->x;
+    s->tadjust   = part->y;
+    s->bbextents = part->first;
+    s->texels    = at;
+    s->width     = (unsigned)part->width;
+    s->flags     = GPU_WALL_PART;
+    s->over      = (unsigned)part->over;
+    s->table     = table;
+    Laid_Done(l);
+    return true;
+}
+
 static unsigned
 Pixels_Left(void)
 {
@@ -544,6 +750,7 @@ GpuPixels_Begin(int x0, int y0, int x1, int y1)
     if (num_put)
 	Put_Send();
     Rows_Send();
+    Laid_Send();
     x0 = qmax(x0, 0) / TILE_W;
     y0 = qmax(y0, 0) / TILE_H;
     x1 = (qmin(x1, pixels_width) + TILE_W - 1) / TILE_W;
@@ -663,6 +870,7 @@ Put_Fits(unsigned count)
     if (tiles_last >= 0)
 	Pixels_Send();
     Rows_Send();
+    Laid_Send();
     if (put_full || num_put + count > PUT_PIXELS)
 	Put_Send();
     return count <= PUT_PIXELS && num_put + count <= Pixels_Left();
@@ -793,6 +1001,7 @@ GpuRows_Tri(int rows, const gpu_tri_t *tri)
 	Put_Send();
     if (tiles_last >= 0)
 	Pixels_Send();
+    Laid_Send();
     t  = &gpu_walls.f.tris[gpu_walls.num_tris++];
     *t = *tri;
     t->model = gpu_walls.num_models - 1;
@@ -822,17 +1031,28 @@ GpuWalls_DrawRows(unsigned first, unsigned count)
     }
 }
 
+/* Where a texture that is no surface is here */
+static const byte *
+More_From(unsigned at)
+{
+    static unsigned last;
+    unsigned i;
+
+    if (last < num_more && more[last].at == at && more[last].from)
+	return more[last].from;
+    for (i = 0; i < num_more; i++)
+	if (more[i].at == at && more[i].from)
+	    return more[last = i].from;
+    return NULL;
+}
+
 /* A liquid as it was handed over (Turbulent8 has the time from cl.time) */
 static void
 Walls_DrawTurb(const gpu_surf_t *s, espan_t *span)
 {
     const int alpha = r_turb_alpha, mode = r_turb_blendmode, ztest = r_turb_ztest;
-    unsigned i;
 
-    cacheblock = NULL;
-    for (i = 0; i < num_more; i++)
-	if (more[i].at == s->texels)
-	    cacheblock = (pixel_t *)more[i].from;
+    cacheblock = (pixel_t *)More_From(s->texels);
     if (!cacheblock)
 	return;
     r_turb_alpha     = (int)(s->width >> 8);
@@ -844,6 +1064,38 @@ Walls_DrawTurb(const gpu_surf_t *s, espan_t *span)
     r_turb_alpha     = alpha;
     r_turb_blendmode = mode;
     r_turb_ztest     = ztest;
+}
+
+static byte
+Pixel_Over(const gpu_over_t *over, byte color, byte there)
+{
+    const unsigned a = over->adds[color], b = over->leaves[there];
+    const unsigned red   = (a & 255) + (b & 255);
+    const unsigned green = (a >> 8 & 255) + (b >> 8 & 255);
+    const unsigned blue  = (a >> 16) + (b >> 16);
+
+    return palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
+		  [blue > 255 ? 63 : blue >> 2];
+}
+
+/* A row of a picture in a tint */
+static void
+Walls_DrawPart(const gpu_surf_t *s, const espan_t *span)
+{
+    const byte *in = s->texels == ~0u ? NULL : More_From(s->texels);
+    byte *pix = (byte *)d_viewbuffer + screenwidth * span->v + span->u;
+    int i;
+
+    if (!in && s->texels != ~0u)
+	return;
+    if (in)
+	in += s->bbextents + (span->v - s->tadjust) / s->zi_step * (int)s->width;
+    for (i = 0; i < span->count; i++) {
+	const byte c = in ? in[(span->u + i - s->sadjust) / s->zi_step] : 255;
+
+	if (c)
+	    pix[i] = Pixel_Over(&gpu_walls.over[s->over], c, pix[i]);
+    }
 }
 
 void
@@ -879,6 +1131,10 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
 	    D_DrawZSpans(&span);
 	    continue;
 	}
+	if (s->flags & GPU_WALL_PART) {
+	    Walls_DrawPart(s, &span);
+	    continue;
+	}
 	d_ziorigin = s->zi_origin;
 	d_zistepu  = s->zi_stepu;
 	d_zistepv  = s->zi_stepv;
@@ -898,6 +1154,19 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
 	    bbextentt     = s->bbextentt;
 	    if (s->flags & GPU_WALL_TURB) {
 		Walls_DrawTurb(s, &span);
+		continue;
+	    }
+	    if (s->flags & GPU_WALL_SPRITE) {
+		sspan_t row[2];
+
+		row[0].u     = span.u;
+		row[0].v     = span.v;
+		row[0].count = span.count;
+		row[1].count = DS_SPAN_LIST_END;
+		cacheblock   = (pixel_t *)More_From(s->texels);
+		cachewidth   = (int)s->width;
+		if (cacheblock)
+		    D_SpriteRow(row, s->flags, s->look);
 		continue;
 	    }
 	    cacheblock    = (pixel_t *)((byte *)sc_base + s->texels);
@@ -927,18 +1196,6 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
     d_ziorigin = zorigin; d_zistepu = zstepu; d_zistepv = zstepv;
     sadjust = sadj; tadjust = tadj; bbextents = sbb; bbextentt = tbb;
     cacheblock = block; cachewidth = blockwidth; pcurrentcache = cache;
-}
-
-static byte
-Pixel_Over(const gpu_over_t *over, byte color, byte there)
-{
-    const unsigned a = over->adds[color], b = over->leaves[there];
-    const unsigned red   = (a & 255) + (b & 255);
-    const unsigned green = (a >> 8 & 255) + (b >> 8 & 255);
-    const unsigned blue  = (a >> 16) + (b >> 16);
-
-    return palmap2[red > 255 ? 63 : red >> 2][green > 255 ? 63 : green >> 2]
-		  [blue > 255 ? 63 : blue >> 2];
 }
 
 void

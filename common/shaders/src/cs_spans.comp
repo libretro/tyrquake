@@ -2,7 +2,8 @@
  * All that the software renderer draws in spans (gpu_walls.h), an invocation
  * for each piece of one: the world's surfaces as D_DrawSpans16Qb,
  * D_DrawSpans16QbDither and D_DrawZSpans do them, liquids as Turbulent8 and
- * the sky as D_DrawSkyScans8, step for step.  No pixel is twice in one
+ * the sky as D_DrawSkyScans8, sprites as D_SpriteDrawSpans, and Draw_Part's
+ * pictures in a tint, step for step.  No pixel is twice in one
  * dispatch, and there is a barrier between any two.
  *
  * What the CPU adds up along a span is added up here too, from its first
@@ -21,12 +22,13 @@ layout(set = 0, binding = 0, std430) buffer Frame { uint frame[]; };
 layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
 
-/* a: the first piece, how many, the view's width
+/* a: the first piece, how many, the view's width, where in frame it is
  * b: where in data the pieces, the surfaces, the waves and the overs are */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
 const uint DITHER = 1u, PLAIN = 2u, FENCE = 4u, TURB = 8u, ZTEST = 16u,
-           SKY = 32u, BOX = 64u, GLASS = 128u, TAB = 256u;
+           SKY = 32u, BOX = 64u, GLASS = 128u, TAB = 256u,
+           SPRITE = 512u, PART = 1024u;
 
 uint texel(uint at)
 {
@@ -113,6 +115,13 @@ uint laid_over(uint over, uint table, uint c, uint there)
     return texel(table + red * 4096u + green * 64u + blue);
 }
 
+/* D_SpriteAt */
+int sprite_at(float at, int adjust)
+{
+    return (at < -1000000000.0 ? -1000000000
+          : at > 1000000000.0 ? 1000000000 : int(at)) + adjust;
+}
+
 void main()
 {
     if (gl_GlobalInvocationID.x >= pc.a.y)
@@ -126,8 +135,24 @@ void main()
     int  count = int(len & 0xffffu);
     int  x     = int(len >> 16) * 64;
     int  end   = min(count, x + 64);
-    int  row   = v * int(pc.a.z) + u;
+    int  row   = int(pc.a.w) + v * int(pc.a.z) + u;
     int  i, k, izi, zi_step;
+
+    if ((flags & PART) != 0u) {
+        /* No depth: it is over the view */
+        int  scale = int(data[f + 9u]), wide = int(data[f + 15u]);
+        int  from  = int(data[f + 12u]) + (v - int(data[f + 11u])) / scale * wide;
+        uint pic   = data[f + 14u];
+        for (i = x; i < end; i++) {
+            uint c = pic == 0xffffffffu ? 255u
+                   : texel(pic + uint(from + (u + i - int(data[f + 10u])) / scale));
+            uint was = frame[row + i];
+            if (c != 0u)
+                frame[row + i] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
+                                           c, was & 255u) | (was & 0xffff0000u);
+        }
+        return;
+    }
 
     float du = float(u), dv = float(v);
 
@@ -221,6 +246,60 @@ void main()
     ivec2 most   = ivec2(int(data[f + 12u]), int(data[f + 13u]));
     int   phase  = int(width & 255u);
     uint  alpha  = width >> 8;
+
+    if ((flags & SPRITE) != 0u) {
+        precise float sstep8 = gs.y * 8.0, tstep8 = gt.y * 8.0, zstep8 = gz.y * 8.0;
+        /* (what an int cannot hold is the least one, as the CPU has it) */
+        izi = (zi >= 1.0 || zi < -1.0 ? int(0x80000000u) : int(zi * 2147483648.0))
+            + x * zi_step;
+        for (k = 0; k < x; k += 8) {
+            sdivz += sstep8;
+            tdivz += tstep8;
+            zi    += zstep8;
+        }
+        precise float far = 65536.0 / zi;
+        ivec2 here = clamp(ivec2(sprite_at(sdivz * far, adjust.x),
+                                 sprite_at(tdivz * far, adjust.y)),
+                           ivec2(x == 0 ? 0 : 8), most);
+        while (x < end) {
+            ivec2 next, by = ivec2(0);
+            int   run  = min(count - x, 8);
+            bool  more = count - x > 8;
+            if (more) {
+                sdivz += sstep8;
+                tdivz += tstep8;
+                zi    += zstep8;
+            } else {
+                float last = float(run - 1);
+                sdivz += gs.y * last;
+                tdivz += gt.y * last;
+                zi    += gz.y * last;
+            }
+            far  = 65536.0 / zi;
+            next = clamp(ivec2(sprite_at(sdivz * far, adjust.x),
+                               sprite_at(tdivz * far, adjust.y)), ivec2(8), most);
+            if (more)
+                by = (next - here) >> 3;
+            else if (run > 1)
+                by = (next - here) / (run - 1);
+            for (i = 0; i < run; i++, here += by, izi += zi_step) {
+                int   at  = row + x + i;
+                uint  was = frame[at];
+                ivec2 t   = here >> 16;
+                uint  c   = texel(base + uint(t.x + t.y * int(width)));
+                if ((izi >> 16) < int(was >> 16) || c == 255u)
+                    continue;
+                if ((flags & GLASS) == 0u)
+                    frame[at] = c | (uint(izi >> 16) << 16);
+                else
+                    frame[at] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
+                                          c, was & 255u) | (was & 0xffff0000u);
+            }
+            here = next;
+            x   += run;
+        }
+        return;
+    }
 
     for (k = 0; k < x; k += 16) {
         sdivz += sstep16;
