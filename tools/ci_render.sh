@@ -419,6 +419,18 @@ DX_VERSIONS="2 1" on_d3d11 run "d3d11"                     "" --opt tyrquake_res
 DX_VERSIONS="2 1" on_d3d12 run "d3d12"                     "" --opt tyrquake_resolution=320x240
 on_metal run "metal, GPU behind"       "HL_BUSY_FENCE=10" --opt tyrquake_resolution=320x240
 on_metal run "metal, sync index held"  "HL_STUCK_SYNC=1" --opt tyrquake_resolution=320x240
+# A wall has its own texture, whatever was drawn from where it lies in memory
+# before there was a level (the console's picture, here, or nothing)
+CFG='playdemo demo1\n'
+OWN="${VK} --opt tyrquake_resolution=320x240 --frames 250 --near 4"
+run "vulkan, a level after nothing" "" ${OWN} --every 0 --dump 249 --out "${OUT}/own_a"
+run "vulkan, a level after the console" "" ${OWN} --dump 0,249 --out "${OUT}/own_b"
+if cmp -s "${OUT}/own_a_00249.ppm" "${OUT}/own_b_00249.ppm"; then
+    echo "ok    vulkan, the walls are the same after both"
+else
+    echo "FAIL  vulkan, the walls are the same after both"
+    fail=1
+fi
 as_vulkan() {
     CFG="$2"
     SEEN="--opt tyrquake_resolution=320x240 --frames $3 --near 4 --dump $4"

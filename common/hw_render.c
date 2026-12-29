@@ -442,13 +442,17 @@ static int hw_tex_from_indexed(const byte *data, int w, int h,
     return tex;
 }
 
+/* With the level goes what the cache no longer has (hw_notify_invalidate):
+ * the next level may have a texture where that was. */
+#define HW_TEXREF_STAYS(r) (!(r)->level && (r)->w >= 0)
+
 static void hw_free_textures(qboolean level_only)
 {
     int i;
     for (i = 0; i < HW_TEXREF_SIZE; i++)
     {
         hw_texref_t *r = &hw_texrefs[i];
-        if (!r->used || (level_only && !r->level))
+        if (!r->used || (level_only && HW_TEXREF_STAYS(r)))
             continue;
         if (hw_dev && hw_gen == hw_dev->generation())
         {
@@ -464,7 +468,7 @@ static void hw_free_textures(qboolean level_only)
         static hw_texref_t keep[HW_TEXREF_SIZE];
         int n = 0;
         for (i = 0; i < HW_TEXREF_SIZE; i++)
-            if (hw_texrefs[i].used && !hw_texrefs[i].level)
+            if (hw_texrefs[i].used && HW_TEXREF_STAYS(&hw_texrefs[i]))
                 keep[n++] = hw_texrefs[i];
         memset(hw_texrefs, 0, sizeof(hw_texrefs));
         for (i = 0; i < n; i++)
