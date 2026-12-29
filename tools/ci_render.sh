@@ -302,14 +302,17 @@ ripple() {
         run "under water, r_waterwarp $n, ${name}" "${envs}" "$@" \
             --opt tyrquake_resolution=320x240 --frames 141 --near 4 --dump 140 --out "${OUT}/water$n"
     done
-    if python3 tools/ripple_check.py "${OUT}/water0_00140.ppm" "${OUT}/water1_00140.ppm" > "${OUT}/log" 2>&1; then
+    run "under water, large, ${name}" "${envs}" "$@" \
+        --opt tyrquake_resolution=640x480 --frames 141 --near 4 --dump 140 --out "${OUT}/water2"
+    if python3 tools/ripple_check.py "${OUT}/water0_00140.ppm" "${OUT}/water1_00140.ppm" \
+            "${OUT}/water2_00140.ppm" > "${OUT}/log" 2>&1; then
         echo "ok    the view ripples, ${name}"
     else
         echo "FAIL  the view ripples, ${name}"
         cat "${OUT}/log"
         fail=1
     fi
-    rm -f "${OUT}"/water[01]_*
+    rm -f "${OUT}"/water[012]_*
     CFG='playdemo demo1\n'
 }
 WAIT=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)

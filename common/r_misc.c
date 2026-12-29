@@ -31,6 +31,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "server.h"
 #include "sys.h"
 #include "gpu_walls.h"
+#include "rhi.h"
 
 static float oldbright;		/* what the surface cache was lit for */
 
@@ -233,11 +234,11 @@ R_SetupFrame(void)
     r_dowarpold = r_dowarp;
     r_dowarp = r_waterwarp.value && (r_viewleaf->contents <= CONTENTS_WATER);
 
-    /* The compute renderer has the view ripple as it is shown, and all of it
-     * is drawn at its full size */
-    if (r_dowarp && gpu_walls.on) {
+    /* The renderers of a GPU have the view ripple themselves, and all of it is
+     * drawn at its full size */
+    if (r_dowarp && (gpu_walls.on || g_rhi_hw_raster)) {
 	r_dowarp = false;
-	gpu_walls.warp = true;
+	gpu_walls.warp = gpu_walls.on;
     }
 
     /* If we're entering water, recompute the per-frame warp render-rect
