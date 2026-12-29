@@ -643,6 +643,22 @@ static void Command(hl_edict_t *e)
 	eng.server_command("autosave\n");
 	return;
     }
+    if (Same(eng.cmd_argv(0), "test_panes")) {	/* what is seen through what is seen through */
+	int i;
+	for (i = 0; i < 4; i++) {
+	    float at[3];
+	    hl_edict_t *b;
+	    at[0] = i * 14 + 290;
+	    at[1] = i * 120 - 740;
+	    at[2] = 36;
+	    b = Thing(at, 0, 0, at, at);
+	    eng.set_model(b, "*1");
+	    E2(b)->rendermode = HL_RENDER_TEXTURE;
+	    E2(b)->renderamt = 128;
+	    eng.set_origin(b, at);
+	}
+	return;
+    }
     if (Same(eng.cmd_argv(0), "test_look")) {	/* from somewhere else, as in a scene */
 	static const float none[3];
 	float at[3];

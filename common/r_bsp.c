@@ -376,7 +376,8 @@ void R_DrawSubmodelPolygons(const entity_t *e, model_t *pmodel, int clipflags)
       if (psurf->clipflags == BMODEL_FULLY_CLIPPED)
          continue;
 
-      r_currentkey = ((mleaf_t *)e->topnode)->key;
+      if (e->topnode->contents < 0)
+         r_currentkey = ((mleaf_t *)e->topnode)->key;
       R_RenderFace(e, psurf, clipflags);
    }
 }

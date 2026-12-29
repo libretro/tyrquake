@@ -38,7 +38,7 @@ edge_t *newedges[MAXHEIGHT];
 edge_t *removeedges[MAXHEIGHT];
 
 espan_t *span_p;
-static espan_t *max_span_p;
+static espan_t *max_span_p, *last_span_p;
 
 int r_currentkey;
 
@@ -57,6 +57,7 @@ float fv;
 
 void R_GenerateSpans(void);
 void R_GenerateSpansBackward(void);
+static void R_GenerateSpansWhole(void);
 
 void R_LeadingEdge(edge_t *edge);
 void R_LeadingEdgeBackwards(edge_t *edge);
@@ -80,7 +81,11 @@ void R_BeginEdgeFrame(void)
    surfaces[1].flags = SURF_DRAWBACKGROUND;
 
    /* put the background behind everything in the world */
-   if (r_draworder.value) {
+   if (r_renderpass >= 3) {
+      pdrawfunc = R_GenerateSpansWhole;
+      surfaces[1].key = 0x7FFFFFFF;
+      r_currentkey = 0;
+   } else if (r_draworder.value) {
       pdrawfunc = R_GenerateSpansBackward;
       surfaces[1].key = 0;
       r_currentkey = 1;
@@ -548,6 +553,67 @@ void R_GenerateSpansBackward(void)
 
 /*
 ==============
+R_GenerateSpansWhole
+
+For what has holes and what is seen through: one of them does not hide
+another, so each has all of its spans, and is drawn where nothing solid is
+before it.
+==============
+*/
+static void R_EndSpanWhole(surf_t *surf, int iu)
+{
+   espan_t *span;
+
+   surf->prev->next = surf->next;
+   surf->next->prev = surf->prev;
+   if (iu <= surf->last_u || span_p == last_span_p)
+      return;
+   span        = span_p++;
+   span->u     = surf->last_u;
+   span->count = iu - span->u;
+   span->v     = current_iv;
+   span->pnext = surf->spans;
+   surf->spans = span;
+}
+
+static void R_GenerateSpansWhole(void)
+{
+   edge_t *edge;
+   surf_t *surf;
+
+   surfaces[1].next = surfaces[1].prev = &surfaces[1];
+
+   for (edge = edge_head.next; edge != &edge_tail; edge = edge->next)
+   {
+      if (edge->surfs[0])
+      {
+         surf = &surfaces[edge->surfs[0]];
+         if (--surf->spanstate == 0)
+            R_EndSpanWhole(surf, edge->u >> 20);
+      }
+      if (edge->surfs[1])
+      {
+         surf = &surfaces[edge->surfs[1]];
+         if (++surf->spanstate == 1)
+         {
+            surf->last_u           = edge->u >> 20;
+            surf->next             = surfaces[1].next;
+            surf->prev             = &surfaces[1];
+            surf->next->prev       = surf;
+            surfaces[1].next       = surf;
+         }
+      }
+   }
+   while ((surf = surfaces[1].next) != &surfaces[1])
+   {
+      R_EndSpanWhole(surf, edge_tail_u_shift20);
+      surf->spanstate = 0;
+   }
+}
+
+
+/*
+==============
 R_ScanEdges
 
 Input:
@@ -574,6 +640,8 @@ void R_ScanEdges(void)
    basespan_p = (espan_t *)
 			((uintptr_t)(basespans + CACHE_SIZE - 1) & ~(uintptr_t)(CACHE_SIZE - 1));
    max_span_p = &basespan_p[MAXSPANS - r_refdef.vrect.width];
+
+   last_span_p = &basespan_p[MAXSPANS];
 
    span_p = basespan_p;
 

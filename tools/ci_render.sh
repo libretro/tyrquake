@@ -968,6 +968,11 @@ hl_exact "a beam"                 "${SCENE}${W100}test_beam\n"
 hl_exact "lightning"              "${SCENE}${W100}test_bolts\n"
 hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
+# What is seen through hides nothing that is behind it, nor cuts it
+hl_exact "grates behind grates"   "${SCENE}${W100}test_panes\n"
+hl_run "${CORE}" open.iso panes "${SCENE}${W100}test_panes\n" --frames 131 --near 2 --dump 130 ${VK} \
+    && python3 tools/panes_check.py "${OUT}/play/exact_sw_00130.ppm" "${OUT}/play/panes_00130.ppm" > "${OUT}/log" 2>&1
+hl_ok $? "grates behind grates, on the GPU as in software"
 # What is left on a wall, as it is made, and after a saved game brought it back
 hl_mark() {         # <what> <what is told after it> <arguments...>
     what="$1"; told="$2"; shift 2

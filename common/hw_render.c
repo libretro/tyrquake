@@ -1893,6 +1893,7 @@ static void hw_flush_chains(unsigned consts)
 /* What is seen through goes over all else: kept till that is drawn */
 #define HW_MAX_GLASS 128
 static const entity_t *hw_glass[HW_MAX_GLASS];
+static float hw_glass_dist[HW_MAX_GLASS];	/* the farthest first */
 static int hw_num_glass;
 static void hw_draw_glass(const entity_t *e);
 
@@ -2196,8 +2197,17 @@ static void hw_draw_brush_entity(entity_t *e)
         return;
     if (R_IsGlass(e))
     {
-        if (hw_num_glass < HW_MAX_GLASS)
-            hw_glass[hw_num_glass++] = e;
+        const float dist = R_GlassDistance(e);
+
+        if (hw_num_glass == HW_MAX_GLASS)
+            return;
+        for (i = hw_num_glass++; i > 0 && hw_glass_dist[i - 1] < dist; i--)
+        {
+            hw_glass[i]      = hw_glass[i - 1];
+            hw_glass_dist[i] = hw_glass_dist[i - 1];
+        }
+        hw_glass[i]      = e;
+        hw_glass_dist[i] = dist;
         return;
     }
     if (R_OwnLit(e))

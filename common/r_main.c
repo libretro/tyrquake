@@ -1334,10 +1334,48 @@ qboolean R_IsGlass(const entity_t *e)
 
 static qboolean r_glass_pass_pending;
 
+/* How far off its middle is, which is what Half-Life goes by, squared */
+float
+R_GlassDistance(const entity_t *e)
+{
+    vec3_t middle;
+
+    VectorAdd(e->model->mins, e->model->maxs, middle);
+    VectorMA(e->origin, 0.5f, middle, middle);
+    VectorSubtract(middle, r_origin, middle);
+    return DotProduct(middle, middle);
+}
+
+/* The entities that are glass, the farthest first: what is nearer is laid
+ * over it */
+static int
+R_SortGlass(short *order)
+{
+    static float far_off[MAX_VISEDICTS];
+    int i, j, count = 0;
+
+    for (i = 0; i < cl_numvisedicts; i++) {
+	const entity_t *e = &cl_visedicts[i];
+	float dist;
+
+	if (e->model->type != mod_brush || !R_IsGlass(e))
+	    continue;
+	dist = R_GlassDistance(e);
+	for (j = count++; j > 0 && far_off[j - 1] < dist; j--) {
+	    far_off[j] = far_off[j - 1];
+	    order[j]   = order[j - 1];
+	}
+	far_off[j] = dist;
+	order[j]   = (short)i;
+    }
+    return count;
+}
+
 static void R_DrawBEntitiesOnList(void)
 {
+    static short order[MAX_VISEDICTS];
     entity_t *e;
-    int i, clipflags;
+    int i, clipflags, count = cl_numvisedicts;
     vec3_t oldorigin;
     model_t *model;
     vec3_t mins, maxs;
@@ -1347,9 +1385,11 @@ static void R_DrawBEntitiesOnList(void)
 
     VectorCopy(modelorg, oldorigin);
     insubmodel = true;
+    if (r_renderpass == 4)
+	count = R_SortGlass(order);
 
-    for (i = 0; i < cl_numvisedicts; i++) {
-	e = &cl_visedicts[i];
+    for (i = 0; i < count; i++) {
+	e = &cl_visedicts[r_renderpass == 4 ? order[i] : i];
 	if (e->model->type != mod_brush)
 	    continue;
 	if (R_IsGlass(e) != (r_renderpass == 4)) {
@@ -1390,7 +1430,9 @@ static void R_DrawBEntitiesOnList(void)
 	if (r_pefragtopnode) {
 	    e->topnode = r_pefragtopnode;
 
-	    if (r_pefragtopnode->contents >= 0) {
+	    if (r_pefragtopnode->contents >= 0 && r_renderpass < 3) {
+		/* (what does not hide the rest is drawn whole: the depth of
+		 * each pixel says what of it is seen) */
 		/* not a leaf; has to be clipped to the world BSP */
 		R_DrawSolidClippedSubmodelPolygons(e, model);
 	    } else {
@@ -1522,6 +1564,11 @@ them; the GPU compute path orders its dispatches the same way.
 */
 static void R_LiquidPass(void)
 {
+   if (!r_liquid_pass_pending && !r_glass_pass_pending)
+      return;
+   /* (models and sprites have left theirs) */
+   VectorCopy(r_origin, modelorg);
+   R_TransformFrustum();
    if (r_liquid_pass_pending)
    {
       r_liquid_pass_pending = false;

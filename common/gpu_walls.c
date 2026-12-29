@@ -305,6 +305,8 @@ More_Send(const byte *from, unsigned size)
     return more[num_more++].at;
 }
 
+static qboolean Walls_Whole(const espan_t *spans);
+
 static qboolean
 Walls_Spans(const espan_t *span)
 {
@@ -312,6 +314,8 @@ Walls_Spans(const espan_t *span)
     gpu_piece_t *p = gpu_walls.f.pieces + gpu_walls.num_pieces;
     unsigned left = GPU_WALL_PIECES - gpu_walls.num_pieces;
 
+    if (r_renderpass >= 3)
+	return Walls_Whole(span);	/* (they may lie over one another) */
     if (num_put)
 	Put_Send();
     Rows_Send();
@@ -650,6 +654,34 @@ Laid_Done(laid_t *l)
     num_laid++;
     num_laid_rows += (unsigned)(l->y1 - l->y0);
     gpu_walls.num_surfs++;
+}
+
+/* A surface of which there is a span for each line, from the last on */
+static qboolean
+Walls_Whole(const espan_t *spans)
+{
+    const espan_t *p, *first = spans;
+    int x0 = MAXWIDTH, x1 = 0;
+    laid_row_t *r;
+    laid_t *l;
+
+    for (p = spans; p; first = p, p = p->pnext) {
+	if (p != spans && p->v >= first->v)
+	    return false;
+	x0 = qmin(x0, p->u);
+	x1 = qmax(x1, p->u + p->count);
+    }
+    l = Laid_Next(x0, x1, first->v, spans->v + 1);
+    if (!l)
+	return false;
+    r = &laid_rows[l->row];
+    memset(r, 0, (size_t)(l->y1 - l->y0) * sizeof(*r));
+    for (p = spans; p; p = p->pnext) {
+	r[p->v - l->y0].u     = (short)p->u;
+	r[p->v - l->y0].count = (short)p->count;
+    }
+    Laid_Done(l);
+    return true;
 }
 
 qboolean
