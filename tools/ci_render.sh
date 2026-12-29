@@ -1044,6 +1044,16 @@ hl_music "a level's own" open.iso 400 "map hltest3\n" 689:3
 STATES="--run-ahead 2 --state-check 7"
 hl_music "the same with states loaded all along" open.iso 400 "${TO}cd play 2\n" 689:3
 STATES=
+# A saved game has what is heard: loaded at once, and by a core just started
+hl_heard "the rest of a sentence" 700 \
+    "test_snd 1 2 !TALK1 100 80 0 100\n${W60}save a\nstopsound\n${W60}load a\n" 110:1 -:1 110:1 220:1
+hl_heard "one that repeats, in a saved game" 500 \
+    "${LOOP} 0 200\n${W60}save a\nstopsound\n${W60}load a\n${W60}${LOOP} 32 100\n" 220:1 -:1 220:1
+hl_music "a track that ended, in a saved game from before" open.iso 900 \
+    "${TO}cd play 2\n${W60}save a\n${W60}${W60}${W60}load a\n" 689:3 -:1 689:2
+KEEP_SAVE=1
+hl_music "that game, after a new start" open.iso 400 "load a\n" 689:2
+KEEP_SAVE=
 # (an image has no tracks: they can lie with what is saved)
 rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/valve/media"
 cp "${OUT}/play/installed/valve/media/Half-Life01.mp3" "${OUT}/save/valve/media/Half-Life12.mp3"

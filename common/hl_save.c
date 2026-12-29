@@ -48,7 +48,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_local.h"
 #include "hl_net.h"
 #include "host.h"
+#include "savestate.h"
 #include "screen.h"
+#include "sound.h"
 
 /* forward declarations */
 int64_t rfread(void* buffer,
@@ -790,6 +792,50 @@ HL_ReadLevel(RFILE *f, int version)
     return l;
 }
 
+/* The end of a saved game is what was heard, as a save state has it.  Games
+ * from before it have none, and it is not missed by who does not know it. */
+#define HEARD_SIZE (512 * 1024)
+
+static void
+HL_WriteHeard(RFILE *f)
+{
+    state_t st;
+
+    memset(&st, 0, sizeof(st));
+    st.packed = true;
+    st.size = HEARD_SIZE;
+    st.data = (byte *)malloc(st.size);
+    if (st.data)
+	HL_HeardState(&st, STATE_VERSION);
+    if (!st.data || st.failed)
+	st.at = 0;
+    HL_WriteInt(f, STATE_VERSION);
+    HL_WriteInt(f, (int)st.at);
+    rfwrite(st.data, 1, st.at, f);
+    free(st.data);
+}
+
+/* Read before the file is closed, heard once all of it stands again */
+static qboolean
+HL_ReadHeard(RFILE *f, state_t *st, int *version)
+{
+    int size;
+
+    memset(st, 0, sizeof(*st));
+    *version = HL_ReadInt(f);
+    size = HL_ReadInt(f);
+    if (*version < 5 || *version > STATE_VERSION || size <= 0 || size > HEARD_SIZE)
+	return false;
+    st->loading = st->packed = true;
+    st->size = (size_t)size;
+    st->data = (byte *)malloc(st->size);
+    if (st->data && rfread(st->data, 1, st->size, f) == size)
+	return true;
+    free(st->data);
+    st->data = NULL;
+    return false;
+}
+
 qboolean
 HL_SaveGame(const char *name)
 {
@@ -854,6 +900,7 @@ HL_SaveGame(const char *name)
     for (l = hl_levels; l; l = l->next)
 	HL_WriteLevel(f, l);
     HL_WriteInt(f, hls.view && !hls.view->isfree ? HL_NUM(hls.view) : 0);
+    HL_WriteHeard(f);
     rfclose(f);
     HL_FreeLevel(notes);
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));
@@ -885,8 +932,10 @@ HL_LoadGame(const char *name)
     hl_level_t *notes, *l;
     hl_savedata_t *sd;
     RFILE *f;
-    int count, i, skill_now, version, view;
+    int count, i, skill_now, version, view, heard_version = 0;
+    state_t heard;
 
+    memset(&heard, 0, sizeof(heard));
     if (!HL_SavePath(name, path, sizeof(path)) || !(f = rfopen(path, "rb")))
 	return false;
     if (!rfgets(line, sizeof(line), f) || !rfgets(line, sizeof(line), f)
@@ -919,11 +968,14 @@ HL_LoadGame(const char *name)
 	HL_KeepLevel(l);
     }
     view = i < count ? 0 : HL_ReadInt(f);	/* (an older one has none) */
+    if (i == count)
+	(void)HL_ReadHeard(f, &heard, &heard_version);
     rfclose(f);
     l = HL_KeptLevel(map);
     if (i < count || !l) {
 	HL_FreeLevel(notes);
 	HL_ForgetLevels();
+	free(heard.data);
 	Con_Printf("%s is damaged\n", name);
 	return true;
     }
@@ -933,6 +985,7 @@ HL_LoadGame(const char *name)
     if (hl_game.reset_global)
 	hl_game.reset_global();
     if (!HL_LoadWorld(map, "")) {
+	free(heard.data);
 	HL_FreeLevel(notes);
 	return true;
     }
@@ -943,12 +996,20 @@ HL_LoadGame(const char *name)
     }
     HL_FreeLevel(notes);
     HL_PLAYER->isfree = false;
-    if (!HL_RestoreLevel(l, true))
+    if (!HL_RestoreLevel(l, true)) {
+	free(heard.data);
 	Host_Error("Half-Life: no memory to load %s", name);
+    }
     if (view > 1 && view < hls.num_edicts && !HL_Edict(view)->isfree)
 	hls.view = HL_Edict(view);
     HL_ActivateLevel(false);
     HL_ClientBegin();
+    if (heard.data) {
+	HL_HeardState(&heard, heard_version);
+	if (heard.failed)
+	    S_StopAllSounds(true);
+	free(heard.data);
+    }
     strlcpy(hl_lastsave, name, sizeof(hl_lastsave));
     return true;
 }

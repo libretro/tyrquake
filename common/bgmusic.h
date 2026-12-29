@@ -35,7 +35,7 @@ void BGM_Play (const char *filename);
 void BGM_Prepare (const char *name);
 void BGM_Stop (void);
 /* Once a frame; heard is false for one whose sound nobody will hear. */
-void BGM_Update (qboolean heard);
+void BGM_Update (qboolean heard, float seconds);	/* since the last one */
 /* Adds the next `frames` stereo frames of the music to out, floats in
  * [-1, 1] at out_rate Hz. */
 void BGM_Mix (float *out, int frames, int out_rate, float level);

@@ -46,6 +46,7 @@ void State_Sound(state_t *st, struct sfx_s **sfx);
 /* a number that must be in [lo, hi]: one that is not fails the load */
 void State_Range(state_t *st, int *p, int lo, int hi);
 
+#define STATE_VERSION 5	/* (1 to 4 are read too: see where it is asked) */
 size_t   State_Size(void);
 qboolean State_Save(void *data, size_t size);
 qboolean State_Load(const void *data, size_t size);
@@ -77,7 +78,7 @@ void Cmd_State(state_t *st);		/* cmd.c */
 void Host_State(state_t *st);		/* host.c */
 void Loop_State(state_t *st);		/* net_loop.c */
 void S_State(state_t *st, qboolean older);		/* snd_main.c */
-void BGM_State(state_t *st);		/* bgmusic.c */
+void BGM_State(state_t *st, int version);	/* bgmusic.c */
 void Sys_State(state_t *st);		/* libretro.c */
 
 #endif /* SAVESTATE_H */

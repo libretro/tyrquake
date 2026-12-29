@@ -102,6 +102,14 @@ typedef struct {
 } bgm_ask_t;
 static bgm_ask_t bgm_want, bgm_now;
 static qboolean  bgm_paused;
+/* Seconds since a track that is played once was asked for: where it is, for
+ * whoever opens it later than that.  Of the one that is open, how much of
+ * it was passed over to get there, or -1 when it is there; and where the
+ * last one ended. */
+#define BGM_LONGEST 3600.0f
+static float     bgm_played;
+static float     bgm_passed = -1.0f;
+static float     bgm_ended;
 
 static void BGM_Close (void);
 
@@ -114,6 +122,7 @@ static void BGM_Ask (int kind, int track, qboolean looping, const char *name)
 	strlcpy(bgm_want.name, name, sizeof(bgm_want.name));
 	bgm_want.serial++;
 	bgm_paused       = false;
+	bgm_played       = 0.0f;
 }
 
 static void BGM_Play_f (void)
@@ -490,7 +499,7 @@ void BGM_Resume (void)
 	bgm_paused = false;
 }
 
-void BGM_State (state_t *st)
+void BGM_State (state_t *st, int version)
 {
 	State_Range(st, &bgm_want.kind, bgm_none, bgm_file);
 	State_Range(st, &bgm_want.track, 0, 255);
@@ -498,6 +507,10 @@ void BGM_State (state_t *st)
 	State_String(st, bgm_want.name, sizeof(bgm_want.name));
 	State_Word(st, &bgm_want.serial);
 	State_Word(st, &bgm_paused);
+	if (version >= 5)
+		State_Word(st, &bgm_played);
+	else
+		bgm_played = 0.0f;
 	if (st->loading)
 	{
 		/* Music that is playing already plays on. */
@@ -505,6 +518,12 @@ void BGM_State (state_t *st)
 			&& bgm_now.track == bgm_want.track
 			&& bgm_now.looping == bgm_want.looping
 			&& !strcmp(bgm_now.name, bgm_want.name);
+		if (!(bgm_played >= 0.0f && bgm_played <= BGM_LONGEST))
+			bgm_played = 0.0f;
+		/* (that has ended since is begun again) */
+		if (same && !bgmstream && version >= 5 && bgm_want.kind == bgm_track
+				&& !bgm_want.looping && bgm_played + 1.0f < bgm_ended)
+			same = false;
 		bgm_now.serial = same ? bgm_want.serial : bgm_want.serial - 1;
 	}
 }
@@ -665,6 +684,7 @@ static qboolean BGM_Fill (int want)
 			break;
 		}
 		/* EOF */
+		bgm_ended = bgm_played;
 		if (!bgmloop || (bgm_now.kind == bgm_track && !bgm_now.looping))
 			break;
 		if (just_rewound)
@@ -899,8 +919,45 @@ void BGM_Mix (float *out, int frames, int out_rate, float level)
 	bgm_gain = vol;
 }
 
-void BGM_Update (qboolean heard)
+/* A track goes on where it was: what is before that is decoded and dropped,
+ * so much a frame that no frame waits for it. */
+static void BGM_CatchUp (void)
 {
+	const int frame_bytes = bgmstream->info.width * bgmstream->info.channels;
+	const int rate = bgmstream->info.rate;
+	int left, n, res;
+
+	if (rate <= 0 || frame_bytes <= 0)
+	{
+		bgm_passed = -1.0f;
+		return;
+	}
+	bgm_buf_stream = NULL;		/* (it is the room for that too) */
+	for (left = rate / 2; left > 0; left -= n)
+	{
+		n = (int)((bgm_played - bgm_passed) * (float)rate);
+		if (n <= 0)
+		{
+			bgm_passed = -1.0f;
+			return;
+		}
+		if (n > BGM_FRAMES)
+			n = BGM_FRAMES;
+		res = S_CodecReadStream(bgmstream, n * frame_bytes, bgm_buf.b);
+		if (res <= 0)
+		{
+			bgm_ended = bgm_passed;
+			BGM_Close();
+			return;
+		}
+		bgm_passed += (float)(res / frame_bytes) / (float)rate;
+	}
+}
+
+void BGM_Update (qboolean heard, float seconds)
+{
+	const qboolean once = bgm_want.kind == bgm_track && !bgm_want.looping;
+
 	if (heard && bgm_now.serial != bgm_want.serial)
 	{
 		BGM_Close();
@@ -909,9 +966,15 @@ void BGM_Update (qboolean heard)
 			BGM_OpenTrack((byte)bgm_now.track);
 		else if (bgm_now.kind == bgm_file)
 			BGM_OpenFile(bgm_now.name);
+		/* (not for the frames that run-ahead hides) */
+		bgm_passed = once && bgm_played > 0.5f ? 0.0f : -1.0f;
 	}
+	if (heard && bgmstream && bgm_passed >= 0.0f)
+		BGM_CatchUp();
 	if (heard && bgmstream && bgmstream->status != STREAM_NONE)
-		bgmstream->status = bgm_paused ? STREAM_PAUSE : STREAM_PLAY;
+		bgmstream->status = bgm_paused || bgm_passed >= 0.0f ? STREAM_PAUSE : STREAM_PLAY;
+	if (once && !bgm_paused && bgm_played < BGM_LONGEST)
+		bgm_played += seconds;
 
 	/* NaN compares false with everything: test for it by name, or a
 	 * 'bgmvolume nan' from the console is never put right. */
@@ -931,6 +994,9 @@ void BGM_Forget(void)
    FORGET(bgm_want);
    FORGET(bgm_now);
    FORGET(bgm_paused);
+   FORGET(bgm_played);
+   FORGET(bgm_ended);
+   bgm_passed = -1.0f;
    FORGET(bgm_buf);
    FORGET(bgm_have);
    FORGET(bgm_pos);

@@ -2388,7 +2388,7 @@ static void audio_step(void)
 
    frames = audio_owed(&audio_frames_owed) - audio_ahead;
 
-   BGM_Update(push_audio);
+   BGM_Update(push_audio, 1.0f / framerate);
    if (cls.state == ca_active)
       S_Update(r_origin, vpn, vright, vup);
    else

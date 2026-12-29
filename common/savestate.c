@@ -47,7 +47,6 @@
 #endif
 
 #define STATE_MAGIC   0x54535154	/* "TQST" */
-#define STATE_VERSION 4	/* (1 to 3 are read too: see where it is asked) */
 
 enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2 };
 
@@ -415,7 +414,7 @@ State_Game(state_t *st, const state_header_t *h)
     SCR_State(st);
     V_State(st);
     Con_State(st);
-    BGM_State(st);
+    BGM_State(st, h->version);
     if (h->kind == STATE_LEVEL) {
 	PR_State(st);
 	PR_TempState(st);

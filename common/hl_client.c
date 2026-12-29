@@ -1506,6 +1506,31 @@ HL_ClientState(state_t *st)
     }
 }
 
+/* What is heard, for a saved game: who is in the middle of a sentence, what
+ * else sounds, and the music */
+void
+HL_HeardState(state_t *st, int version)
+{
+    int i, j;
+
+    State_Block(st, hl_speakers, (int)(sizeof(hl_speakers) / 4));
+    State_Block(st, hl_speech, (int)(sizeof(hl_speech) / 4));
+    State_Block(st, hl_voices, (int)(sizeof(hl_voices) / 4));
+    State_Words(st, hl_voicepitch, HL_VOICES);
+    if (st->loading) {
+	for (i = 0; i < HL_SPEAKERS; i++) {
+	    hl_speakers[i].count = qclamp(hl_speakers[i].count, 0, HL_WORDS);
+	    hl_speakers[i].next = qclamp(hl_speakers[i].next, 0, HL_WORDS);
+	    for (j = 0; j < HL_WORDS; j++)
+		hl_speakers[i].words[j][39] = 0;
+	}
+	for (i = 0; i < HL_VOICES; i++)
+	    hl_voices[i].name[sizeof(hl_voices[i].name) - 1] = 0;
+    }
+    S_State(st, version < 4);
+    BGM_State(st, version);
+}
+
 /* What came to it with the second version of the states: an older one has
  * none of it */
 void
