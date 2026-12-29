@@ -91,6 +91,24 @@ void S_StartSound(int entnum, int entchannel, sfx_t *sfx,
 		  vec3_t origin, float fvol, float attenuation);
 void S_StaticSound(sfx_t *sfx, vec3_t origin, float vol, float attenuation);
 void S_StopSound(int entnum, int entchannel);
+
+/* What Half-Life has more of.  `pitch` is how fast it goes, in a hundred;
+ * `start` and `end` cut it and `squeeze` leaves that much of it out all along,
+ * all in a hundred too (0, 100 and 0: all of it).  One that repeats is there
+ * from now on, whether it is heard as yet or not. */
+typedef struct {
+    int entnum, entchannel;
+    sfx_t *sfx;
+    vec3_t origin;
+    float volume, attenuation;
+    int pitch, start, end, squeeze;
+} s_voice_t;
+void S_StartVoice(const s_voice_t *v);
+/* One that plays goes on louder (volume >= 0) or faster (pitch > 0); false:
+ * there is none */
+qboolean S_ChangeVoice(int entnum, int entchannel, const sfx_t *sfx, float volume, int pitch);
+/* Sounds go with what makes them: @where has where that is, or is false */
+void S_FollowSounds(qboolean (*where)(int entnum, vec3_t origin));
 void S_MoveSound(int entnum, int entchannel, const vec3_t origin);
 void S_StopAllSounds(qboolean clear);
 void S_Update(vec3_t origin, vec3_t v_forward, vec3_t v_right, vec3_t v_up);

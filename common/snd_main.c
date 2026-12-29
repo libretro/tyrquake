@@ -89,6 +89,13 @@ typedef struct {
 				 * and is moved on when it next is */
     unsigned listed;		/* the S_Update that put it on snd_heard */
     qboolean fresh;		/* started since the last frame was mixed */
+
+    /* Half-Life's (see S_Bend): how much of the sound goes by in a frame of
+     * the output, 16.16, or 0 for one that is played as it is and has none
+     * of the rest; the part of a sample `pos` is past; how much of it is
+     * left out, in a hundred; and where it ends, or 0 */
+    int step, frac;
+    int squeeze, end;
 } channel_t;
 
 /* Channel layout:
@@ -128,7 +135,13 @@ static vec3_t listener_right;
 static vec3_t listener_up;
 static vec_t sound_nominal_clip_dist = 1000.0;
 
+#ifdef SND_SMALL_HEAP
 #define	MAX_SFX 512
+#else
+#define	MAX_SFX 3072		/* (all that Half-Life has are 2500) */
+#endif
+#define SFX_CHAINS 256
+static short sfx_first[SFX_CHAINS], sfx_next[MAX_SFX];	/* one past each */
 static sfx_t *known_sfx;	/* hunk allocated [MAX_SFX] */
 static int num_sfx;
 
@@ -317,6 +330,8 @@ S_Shutdown(void)
 static sfx_t *
 S_FindName(const char *name)
 {
+    unsigned sum = 0;
+    const char *c;
     int i;
     sfx_t *sfx;
 
@@ -324,16 +339,20 @@ S_FindName(const char *name)
 	Con_Printf("S_FindName: bad name\n");
 	return NULL;
     }
-    for (i = 0; i < num_sfx; i++)
-	if (!strcmp(known_sfx[i].name, name))
-	    return &known_sfx[i];
+    for (c = name; *c; c++)
+	sum = sum * 33 + (unsigned char)*c;
+    sum = (sum ^ (sum >> 8)) % SFX_CHAINS;
+    for (i = sfx_first[sum]; i; i = sfx_next[i - 1])
+	if (!strcmp(known_sfx[i - 1].name, name))
+	    return &known_sfx[i - 1];
     if (num_sfx == MAX_SFX) {
 	Con_Printf("S_FindName: out of sfx_t\n");
 	return NULL;
     }
-    sfx = &known_sfx[i];
+    sfx = &known_sfx[num_sfx];
     strlcpy(sfx->name, name, sizeof(sfx->name));
-    num_sfx++;
+    sfx_next[num_sfx] = sfx_first[sum];
+    sfx_first[sum]    = (short)++num_sfx;
     return sfx;
 }
 
@@ -383,6 +402,39 @@ S_Release(channel_t *ch)
     ch->out_l = ch->out_r = 0;
 }
 
+/* How much of its sound has gone by since a voice was where `pos` is */
+static unsigned
+S_Passed(const channel_t *ch)
+{
+    const unsigned n = snd_clock - ch->seen;
+
+    if (!ch->step)
+	return n;
+    return (unsigned)((((uint64_t)n * (unsigned)ch->step + (unsigned)ch->frac) >> 16) * 100
+		      / (unsigned)(100 - ch->squeeze));
+}
+
+static unsigned
+S_Length(const channel_t *ch)
+{
+    return (unsigned)(ch->step && ch->end ? ch->end : ch->sfx->length);
+}
+
+#ifndef SND_SMALL_HEAP
+/* Where a voice is that got to @pos: around, or at the end */
+static int
+S_Around(const channel_t *ch, unsigned pos)
+{
+    const unsigned length = S_Length(ch), from = (unsigned)ch->sfx->loopstart;
+
+    if (pos < length)
+	return (int)pos;
+    if (ch->sfx->loopstart < 0 || (ch->step && ch->end))
+	return (int)length;
+    return (int)(from + (pos - from) % (length - from));
+}
+#endif
+
 /* Seconds of the sound a voice still has to play. */
 static float
 S_LifeLeft(const channel_t *ch)
@@ -391,10 +443,10 @@ S_LifeLeft(const channel_t *ch)
     unsigned at;
     if (!s || s->state <= 0)
 	return 0.0f;
-    at = (unsigned)ch->pos + (snd_clock - ch->seen);
-    if (at >= (unsigned)s->length)
+    at = (unsigned)ch->pos + S_Passed(ch);
+    if (at >= S_Length(ch))
 	return 0.0f;
-    return (float)((unsigned)s->length - at) / (float)snd_speed;
+    return (float)(S_Length(ch) - at) / (float)snd_speed;
 }
 
 static channel_t *
@@ -476,20 +528,20 @@ SND_Spatialize(channel_t *ch)
 	ch->leftvol = 0.0f;
 }
 
-void
-S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
-	     float fvol, float attenuation)
+static channel_t *
+S_Start(int entnum, int entchannel, sfx_t *sfx, const vec3_t origin,
+	float fvol, float attenuation)
 {
     channel_t *target_chan, *check;
     int ch_idx;
 
     if (!sound_started || !sfx || !S_ValidSfx(sfx))
-	return;
+	return NULL;
 
     /* pick a channel to play on */
     target_chan = SND_PickChannel(entnum, entchannel);
     if (!target_chan)
-	return;
+	return NULL;
 
     /* spatialize */
     memset(target_chan, 0, sizeof(*target_chan));
@@ -501,10 +553,10 @@ S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
     SND_Spatialize(target_chan);
 
     if (!target_chan->leftvol && !target_chan->rightvol)
-	return;			/* not audible at all */
+	return NULL;		/* not audible at all */
 
     if (!S_LoadSound(sfx))
-	return;			/* couldn't load the sound's data */
+	return NULL;		/* couldn't load the sound's data */
 
     target_chan->sfx   = sfx;
     target_chan->fresh = true;
@@ -532,6 +584,14 @@ S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
 	    break;
 	}
     }
+    return target_chan;
+}
+
+void
+S_StartSound(int entnum, int entchannel, sfx_t *sfx, vec3_t origin,
+	     float fvol, float attenuation)
+{
+    S_Start(entnum, entchannel, sfx, origin, fvol, attenuation);
 }
 
 void
@@ -546,6 +606,10 @@ S_StopSound(int entnum, int entchannel)
 	    return;
 	}
     }
+    /* (Half-Life's that repeat; the others there are nobody's) */
+    for (; entnum > 0 && i < total_channels; i++)
+	if (channels[i].entnum == entnum && channels[i].entchannel == entchannel)
+	    S_Release(&channels[i]);
 }
 
 /* A sound goes with what makes it (Hexen II says where to) */
@@ -593,8 +657,115 @@ S_CullEntry(int i)
     float *c = snd_cull[i];
 
     VectorCopy(ch->origin, c);
-    c[3] = ch->dist_mult > 0.0f ? 1.0f / (ch->dist_mult * ch->dist_mult) : 3.0e38f;
+    /* (what he has with him is as loud as it is wherever it says it is) */
+    c[3] = ch->dist_mult > 0.0f && (!ch->entnum || ch->entnum != cl.viewentity) ? 1.0f / (ch->dist_mult * ch->dist_mult) : 3.0e38f;
     snd_live[i] = 1;
+}
+
+static void S_CullEntry(int i);
+
+static int
+S_Step(int pitch)
+{
+    pitch = pitch < 1 ? 1 : pitch > 255 ? 255 : pitch;
+    return pitch * 65536 / 100;
+}
+
+void
+S_StartVoice(const s_voice_t *v)
+{
+    channel_t *ch = NULL;
+    sfx_t *sfx = v->sfx;
+    int i;
+
+    if (!sound_started || !sfx || !S_ValidSfx(sfx) || !S_LoadSound(sfx))
+	return;
+    if (v->entchannel != 0)
+	S_StopSound(v->entnum, v->entchannel);
+    if (sfx->loopstart >= 0) {
+	for (i = NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; i < total_channels; i++)
+	    if (!channels[i].sfx)
+		break;
+	if (i < MAX_CHANNELS) {
+	    ch = &channels[i];
+	    if (i == total_channels)
+		total_channels++;
+	    memset(ch, 0, sizeof(*ch));
+	    ch->sfx        = sfx;
+	    ch->entnum     = v->entnum;
+	    ch->entchannel = v->entchannel;
+	    VectorCopy(v->origin, ch->origin);
+	    ch->master_vol = v->volume * 255.0f;
+	    ch->dist_mult  = v->attenuation / sound_nominal_clip_dist;
+	    ch->fresh      = true;
+	    ch->seen       = snd_clock;
+	    snd_heard_valid = false;
+	    S_CullEntry(i);
+	    SND_Spatialize(ch);
+	}
+    }
+    if (!ch)
+	ch = S_Start(v->entnum, v->entchannel, sfx, v->origin, v->volume, v->attenuation);
+    if (!ch)
+	return;
+#ifndef SND_SMALL_HEAP
+    if (v->pitch != 100 || v->squeeze > 0 || (v->end > 0 && v->end < 100)) {
+	ch->step    = S_Step(v->pitch);
+	ch->squeeze = v->squeeze < 0 ? 0 : v->squeeze > 90 ? 90 : v->squeeze;
+	if (v->end > 0 && v->end < 100)
+	    ch->end = (int)((int64_t)sfx->length * v->end / 100) + 1;
+    }
+    if (v->start > 0 && v->start < 100)
+	ch->pos = (int)((int64_t)sfx->length * v->start / 100);
+#endif
+}
+
+qboolean
+S_ChangeVoice(int entnum, int entchannel, const sfx_t *sfx, float volume, int pitch)
+{
+    qboolean found = false;
+    int i;
+
+    for (i = NUM_AMBIENTS; sound_started && i < total_channels; i++) {
+	channel_t *ch = &channels[i];
+
+	if (!ch->sfx || ch->sfx != sfx || ch->entnum != entnum || ch->entchannel != entchannel)
+	    continue;
+	found = true;
+	if (volume >= 0.0f)
+	    ch->master_vol = volume * 255.0f;
+#ifndef SND_SMALL_HEAP
+	if (pitch > 0 && (pitch != 100 || ch->step)) {
+	    /* (what went by did at the pitch it had) */
+	    ch->pos   = S_Around(ch, (unsigned)ch->pos + S_Passed(ch));
+	    ch->seen  = snd_clock;
+	    ch->step  = S_Step(pitch);
+	}
+#endif
+    }
+    return found;
+}
+
+void
+S_FollowSounds(qboolean (*where)(int entnum, vec3_t origin))
+{
+    int i;
+
+    for (i = NUM_AMBIENTS; sound_started && i < total_channels; i++) {
+	channel_t *ch = &channels[i];
+	vec3_t at;
+
+	if (i == snd_dyn_top && i < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS) {
+	    i = NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS - 1;
+	    continue;
+	}
+	if (!ch->sfx || ch->entnum <= 0 || !where(ch->entnum, at)
+	    || VectorCompare(at, ch->origin))
+	    continue;
+	VectorCopy(at, ch->origin);
+	if (i >= NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS)
+	    S_CullEntry(i);
+    }
 }
 
 void
@@ -749,7 +920,7 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	    S_Heard(ch);
 	else if (s < known_sfx || s >= known_sfx + MAX_SFX
 		 || (s->loopstart < 0 && (unsigned)ch->pos
-		     + (snd_clock - ch->seen) >= (unsigned)s->length))
+		     + S_Passed(ch) >= S_Length(ch)))
 	    /* Not heard, and not visited by S_Render: one that plays
 	     * once is over when it would have been. */
 	    ch->sfx = NULL;
@@ -809,12 +980,12 @@ S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
 	/* try to combine static sounds with a previous channel of the
 	 * same sound effect so we don't mix five torches every frame */
 	/* see if it can just use the last one */
-	if (!combine || combine->sfx != ch->sfx) {
+	if (!combine || combine->sfx != ch->sfx || combine->step != ch->step) {
 	    /* search for one (the search ends on this one itself) */
 	    combine = channels + MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS;
 	    for (j = MAX_DYNAMIC_CHANNELS + NUM_AMBIENTS; j < i;
 		 j++, combine++)
-		if (combine->sfx == ch->sfx)
+		if (combine->sfx == ch->sfx && combine->step == ch->step)
 		    break;
 	}
 	if (combine != ch) {
@@ -1259,6 +1430,59 @@ S_Finish(short *out16, int frames, float bound, qboolean music, float level)
     }
 }
 
+#ifndef SND_SMALL_HEAP
+/* The next frames of a voice that is not played as it is: faster or slower,
+ * between samples in a straight line, and without a part of every twentieth
+ * of a second when it is squeezed, one end of which goes over into the other.
+ * Returns how many there are before it ends. */
+#define SND_BEND_FADE 128
+static short snd_bent[AUDIO_MAX_FRAMES + SND_BUS_SLACK];
+
+static int
+S_Bend(channel_t *ch, const sfx_t *s, const short *pcm, int frames)
+{
+    const unsigned step = (unsigned)ch->step;
+    const int length = (int)S_Length(ch);
+    const int from = s->loopstart >= 0 && !ch->end ? s->loopstart : -1;
+    const int block = snd_speed / 20, skip = block * ch->squeeze / 100;
+    int pos = ch->pos, i;
+    unsigned frac = (unsigned)ch->frac;
+
+    for (i = 0; i < frames; i++) {
+	int v, after;
+
+	if (pos >= length) {
+	    if (from < 0)
+		break;
+	    pos = from + (pos - from) % (length - from);
+	}
+	after = pos + 1 < length ? pcm[pos + 1] : from >= 0 ? pcm[from] : pcm[pos];
+	v = pcm[pos] + (((after - pcm[pos]) * (int)(frac >> 2)) >> 14);
+	if (skip) {
+	    const int left = block - skip - pos % block;
+
+	    if (left <= 0) {
+		pos += block - pos % block;
+		i--;
+		continue;
+	    }
+	    if (left < SND_BEND_FADE)
+		v += ((pos + skip < length ? pcm[pos + skip] : 0) - v)
+		    * (SND_BEND_FADE - left) / SND_BEND_FADE;
+	}
+	snd_bent[i] = (short)v;
+	frac += step;
+	pos  += (int)(frac >> 16);
+	frac &= 0xffff;
+    }
+    memset(snd_bent + i, 0, (size_t)(frames + SND_BUS_SLACK - i) * sizeof(short));
+    ch->pos  = S_Around(ch, (unsigned)pos);
+    ch->frac = (int)frac;
+    return i;
+}
+
+#endif
+
 /* One voice's part of a frame. */
 static void
 S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
@@ -1268,6 +1492,10 @@ S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
     const short *pcm;
     unsigned behind;
     int gl, gr;
+#ifndef SND_SMALL_HEAP
+    sfx_t bent;
+    int go_on = 0;
+#endif
 
     if (!s)
 	return;
@@ -1291,14 +1519,14 @@ S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
 	ch->fresh  = false;
 	ch->out_l  = ch->out_r = 0;
 	ch->gain_l = ch->gain_r = 0;
-	if (s->loopstart < 0 && (unsigned)ch->pos + (snd_clock - ch->seen)
-				+ (unsigned)frames >= (unsigned)s->length)
+	if (s->loopstart < 0 && (unsigned)ch->pos + S_Passed(ch)
+				+ (unsigned)frames >= S_Length(ch))
 	    ch->sfx = NULL;
 	return;
     }
     /* Where it has got to while it was not heard */
-    behind = snd_clock - ch->seen;
-    if (behind || ch->pos >= s->length) {
+    behind = S_Passed(ch);
+    if (behind || (!ch->step && ch->pos >= s->length)) {
 	uint64_t at = (uint64_t)(unsigned)ch->pos + behind;
 	if (at >= (unsigned)s->length) {
 	    if (s->loopstart < 0) {
@@ -1317,8 +1545,24 @@ S_Voice(channel_t *ch, int idx, int *bl, int *br, int frames, float vol,
     pcm = (const short *)s->cache.data;
     if (!pcm || ch->fresh || !((snd_frame + (unsigned)idx) & 31))
 	pcm = S_LoadSound(s);
+#ifndef SND_SMALL_HEAP
+    if (pcm && ch->step) {	/* what is made of them, as a sound to itself */
+	const int made = S_Bend(ch, s, pcm, frames);
+	bent           = *s;
+	bent.length    = made < frames ? made : frames + 1;
+	bent.loopstart = -1;
+	go_on   = ch->pos;
+	ch->pos = 0;
+	s       = &bent;
+	pcm     = made ? snd_bent : NULL;
+    }
+#endif
     if (!pcm || !S_MixChannel(ch, s, pcm, bl, br, frames, gl, gr, bound))
 	ch->sfx = NULL;
+#ifndef SND_SMALL_HEAP
+    if (ch->step)
+	ch->pos = go_on;
+#endif
 }
 
 static void
@@ -1428,7 +1672,7 @@ S_Render(short *out16, int frames, qboolean silent)
 	const sfx_t *s = ch->sfx;
 	if (s >= known_sfx && s < known_sfx + MAX_SFX && s->cache.data) {
 	    const char *p = (const char *)s->cache.data
-			  + (size_t)((unsigned)ch->pos + (snd_clock - ch->seen)) * sizeof(short);
+			  + (size_t)((unsigned)ch->pos + S_Passed(ch)) * sizeof(short);
 	    int k;
 	    for (k = 0; k < frames * (int)sizeof(short); k += 64)
 		SNDK_FETCH(p + k);
@@ -1514,7 +1758,7 @@ void S_EndPrecaching(void)
  * stays as it is: where the voices of a loaded state stand somewhere else
  * than the output does, the difference is a step like any other. */
 void
-S_State(state_t *st)
+S_State(state_t *st, qboolean older)
 {
     int i, count = sound_started ? total_channels : 0;
     int rate = snd_speed;
@@ -1534,7 +1778,8 @@ S_State(state_t *st)
     State_Words(st, ambient_vol_accum, NUM_AMBIENTS);
     for (i = 0; i < count && !st->failed; i++) {
 	memset(&ch, 0, sizeof(ch));
-	if (!st->loading && channels[i].sfx)
+	/* (one that cannot be played would not come back) */
+	if (!st->loading && channels[i].sfx && channels[i].sfx->state >= 0)
 	    ch = channels[i];
 	State_Sound(st, &ch.sfx);
 	State_Word(st, &ch.entnum);
@@ -1563,6 +1808,23 @@ S_State(state_t *st)
 	channels[i] = ch;
 	if (i >= NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS)
 	    S_CullEntry(i);
+    }
+    for (i = 0; i < count && !older && !st->failed; i++) {
+	memset(&ch, 0, sizeof(ch));
+	if (!st->loading && channels[i].sfx && channels[i].sfx->state >= 0)
+	    ch = channels[i];
+	State_Range(st, &ch.step, 0, 3 * 65536);
+	State_Range(st, &ch.frac, 0, 65535);
+	State_Range(st, &ch.squeeze, 0, 90);
+	State_Range(st, &ch.end, 0, 0x7fffffff);
+	if (!st->loading || !sound_started || !channels[i].sfx)
+	    continue;
+	channels[i].step    = ch.step;
+	channels[i].frac    = ch.frac;
+	channels[i].squeeze = ch.squeeze;
+	if (rate != snd_speed)
+	    ch.end = (int)((double)ch.end * snd_speed / rate);
+	channels[i].end     = qmin(ch.end, channels[i].sfx->length);
     }
     if (!st->loading || !sound_started)
 	return;
@@ -1594,6 +1856,7 @@ void S_Forget(void)
    FORGET(listener_right);
    FORGET(known_sfx);
    FORGET(num_sfx);
+   FORGET(sfx_first);
    FORGET(ambient_sfx);
    FORGET(ambient_vol_accum);
    FORGET(snd_step_l);

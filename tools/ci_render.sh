@@ -989,6 +989,41 @@ for told in test_beam test_laser test_say; do
     on_deko3d hl_told ${told} "${told}, deko3d"
     on_metal hl_told ${told} "${told}, metal"
 done
+# What is heard: every tone of it for as long as it is to be, at its pitch
+hl_heard() {        # <what> <frames> <commands> <tones, see tools/sound_is.py>
+    what="$1"; frames="$2"; cmds="$3"; shift 3
+    hl_run "${CORE}" open.iso heard \
+        "volume 0.5\nbgmvolume 0\n${FIRST:-}map hltest2\n${W60}${cmds}" --frames "${frames}" \
+        --near 0 --opt tyrquake_renderer=software --wav "${OUT}/heard.wav" ${STATES:-}
+    status=$?
+    grep -q "more than .* models\|mod_numknown" "${OUT}/log" && status=1
+    [ ${status} -eq 0 ] && python3 tools/sound_is.py "${OUT}/heard.wav" "$@" > "${OUT}/log" 2>&1
+    hl_ok $? "heard: ${what}"
+}
+W60=$(i=0; while [ $i -lt 60 ]; do printf 'wait\\n'; i=$((i+1)); done)
+SAY="test_snd 1 3 test.wav 100 80"
+hl_heard "a sound" 400 "${SAY} 0 100\n" 220:4
+hl_heard "one that goes twice as fast" 400 "${SAY} 0 200\n" 441:2
+hl_heard "one made faster as it plays" 500 "${SAY} 0 100\n${W60}${SAY} 128 150\n" 220:1 331:2
+hl_heard "one made less loud as it plays" 500 "${SAY} 0 100\n${W60}test_snd 1 3 test.wav 50 80 64 100\n" 220:4
+LOOP="test_snd 1 3 loop.wav 100 80"
+hl_heard "one that repeats, begun far away, goes with what makes it" 500 \
+    "test_away 4000\nwait\nwait\n${LOOP} 0 100\n${W60}test_away 64\n${W60}test_away 4000\n${W60}test_away 64\n${W60}${LOOP} 32 100\n" \
+    110:1 -:1 110:1
+hl_heard "two that the level makes" 500 \
+    "test_snd 0 6 test.wav 100 80 0 100\n${W60}test_snd 0 6 tick.wav 100 80 0 100\n" 220:1 +:1 220:2
+SAY="test_snd 1 2 !TALK"
+hl_heard "a word that is higher and cut" 400 "${SAY}0 100 80 0 100\n" 441:1
+hl_heard "a sentence that is lower and cut, and a word that is not lower" 500 "${SAY}1 100 80 0 100\n" 110:2 220:1
+hl_heard "a word that is squeezed" 400 "${SAY}2 100 80 0 100\n" +:2
+STATES="--run-ahead 2 --state-check 7"
+hl_heard "the same with states loaded all along" 500 "${SAY}1 100 80 0 100\n" 110:2 220:1
+STATES=
+FIRST=$(i=0; while [ $i -lt 600 ]; do printf 'play n%d\\n' $i; i=$((i+1)); done)
+hl_heard "a sound after 600 others" 1100 "test_snd 1 3 test.wav 100 80 0 100\n" 220:4
+FIRST="map hltest3\nwait\nwait\ntest_many 1\nmap hltest1\nwait\nwait\nmap hltest3\nwait\nwait\n"
+hl_heard "a sound in levels with 900 models" 500 "test_snd 1 3 test.wav 100 80 0 100\n" 220:4
+FIRST=
 # The compute renderer draws all of that as the software renderer does, and
 # the CPU next to none of the pictures: what lies over them, too
 exact() {           # <run function, with a _ok> <directory> <files> <what> <arguments...>

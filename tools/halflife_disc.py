@@ -174,11 +174,13 @@ def model():
     return bytes(out)
 
 
-def voice():
-    """Four seconds as loud as can be"""
-    data = bytes(255 if i // 25 & 1 else 1 for i in range(11025 * 4))
-    return (b"RIFF" + struct.pack("<i", 36 + len(data)) + b"WAVEfmt " + struct.pack("<ihhiihh", 16, 1, 1, 11025, 11025, 1, 8)
-            + b"data" + struct.pack("<i", len(data)) + data)
+def voice(seconds=4, half=25, loops=False):
+    """Seconds as loud as can be, over and over or once"""
+    data = bytes(255 if i // half & 1 else 1 for i in range(11025 * seconds // 100 * 100))
+    cue = b"cue " + struct.pack("<iiii4siii", 28, 1, 1, 0, b"data", 0, 0, 0) if loops else b""
+    return (b"RIFF" + struct.pack("<i", 36 + len(data) + len(cue)) + b"WAVEfmt "
+            + struct.pack("<ihhiihh", 16, 1, 1, 11025, 11025, 1, 8)
+            + b"data" + struct.pack("<i", len(data)) + data + cue)
 
 
 def main():
@@ -188,7 +190,10 @@ def main():
     filler = b"".join(rnd.randbytes(700) + bytes([i & 255]) * 324 for i in range(5 * 1024))
     src = open(levels + "/hl/valve/pak0.pak", "rb").read()
     ofs, size = struct.unpack("<ii", src[4:12])
-    inside = [("filler.bin", filler), ("models/test.mdl", model()), ("sound/test.wav", voice())]
+    inside = [("filler.bin", filler), ("models/test.mdl", model()), ("sound/test.wav", voice()), ("sound/vox/test.wav", voice()),
+              ("sound/loop.wav", voice(1, 50, True)), ("sound/tick.wav", voice(1, 10)),
+              ("sound/sentences.txt", b"// how it is said\r\nTALK0 test(p200 e50)\r\n"
+               b"TALK1 (p50) (e25) test test(p100)\r\nTALK2 test(t50)\r\n")]
     for i in range(size // 64):
         e = src[ofs + i * 64:ofs + (i + 1) * 64]
         at, n = struct.unpack("<ii", e[56:])

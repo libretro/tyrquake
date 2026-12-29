@@ -76,7 +76,7 @@ void M_State(state_t *st);		/* menu.c */
 void Cmd_State(state_t *st);		/* cmd.c */
 void Host_State(state_t *st);		/* host.c */
 void Loop_State(state_t *st);		/* net_loop.c */
-void S_State(state_t *st);		/* snd_main.c */
+void S_State(state_t *st, qboolean older);		/* snd_main.c */
 void BGM_State(state_t *st);		/* bgmusic.c */
 void Sys_State(state_t *st);		/* libretro.c */
 

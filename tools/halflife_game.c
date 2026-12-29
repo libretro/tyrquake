@@ -56,6 +56,15 @@ void *memmove(void *p, const void *s, size_t n)
 	*--d = *--f;
     return p;
 }
+static int Number(const char *s)
+{
+    int n = 0;
+
+    while (*s >= '0' && *s <= '9')
+	n = n * 10 + *s++ - '0';
+    return n;
+}
+
 static int Same(const char *a, const char *b)
 {
     while (*a && *a == *b)
@@ -91,11 +100,12 @@ static own_t *Make(hl_edict_t *e, unsigned kind)
 
 static void Init(void)
 {
-    static hl_cvar_t limits[3];
-    static const char *const names[3] = { "mp_teamplay", "mp_fraglimit", "mp_timelimit" };
+    static hl_cvar_t limits[4];
+    static const char *const names[4] = { "mp_teamplay", "mp_fraglimit", "mp_timelimit",
+					  "test_many" };
     unsigned a[2], b[2], c[2];
     int i;
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < 4; i++) {
 	limits[i].name = (hl_ref_t)names[i];
 	limits[i].string = (hl_ref_t)"0";
 	eng.cvar_register(&limits[i]);
@@ -303,6 +313,8 @@ static int Spawn(hl_edict_t *e)
 	eng.precache_model("models/test.mdl");
 	eng.set_model(e, "models/test.mdl");
 	eng.precache_sound("test.wav");
+	eng.precache_sound("loop.wav");
+	eng.precache_sound("tick.wav");
 	speaker = e;
 	E2(e)->framerate = 1;
 	E2(e)->animtime = globals->time;
@@ -310,6 +322,19 @@ static int Spawn(hl_edict_t *e)
     }
     if (o->kind == WORLD) {
 	beam = eng.precache_model("sprites/beam.spr");
+	/* (many levels have more models between them than any has) */
+	if (eng.cvar_get_float("test_many") > 0) {
+	    static char many[300][16];
+	    const char *level = (const char *)globals->string_base + globals->mapname;
+	    int i;
+	    for (i = 0; i < 300; i++) {
+		char *n = many[i];
+		n[0] = 'm', n[1] = '/', n[2] = level[6], n[3] = (char)('0' + i / 100);
+		n[4] = (char)('0' + i / 10 % 10), n[5] = (char)('0' + i % 10);
+		n[6] = '.', n[7] = 'm', n[8] = 'd', n[9] = 'l', n[10] = 0;
+		eng.precache_model(n);
+	    }
+	}
 	/* (one there is not, as theirs do, and in one level only) */
 	if (Same((const char *)globals->string_base + globals->mapname, "hltest2"))
 	    eng.precache_model("models/none.mdl");
@@ -690,6 +715,30 @@ static void Command(hl_edict_t *e)
     if (Same(eng.cmd_argv(0), "test_say")) {
 	if (speaker)
 	    eng.emit_sound(speaker, 2, "test.wav", 1, 0.8f, 0, 100);
+	return;
+    }
+    /* test_snd <who> <channel> <file> <volume> <attenuation> <flags> <pitch>,
+     * of the box or (0) of the level where the player is; in a hundred */
+    if (Same(eng.cmd_argv(0), "test_snd")) {
+	if (!Number(eng.cmd_argv(1)))
+	    eng.emit_ambient(0, E1(e)->origin, eng.cmd_argv(3), Number(eng.cmd_argv(4)) * 0.01f,
+			     Number(eng.cmd_argv(5)) * 0.01f, Number(eng.cmd_argv(6)),
+			     Number(eng.cmd_argv(7)));
+	else if (speaker)
+	    eng.emit_sound(speaker, Number(eng.cmd_argv(2)), eng.cmd_argv(3),
+			   Number(eng.cmd_argv(4)) * 0.01f, Number(eng.cmd_argv(5)) * 0.01f,
+			   Number(eng.cmd_argv(6)), Number(eng.cmd_argv(7)));
+	return;
+    }
+    /* test_away <how far>: the box goes there */
+    if (Same(eng.cmd_argv(0), "test_away")) {
+	if (speaker) {
+	    float at[3];
+	    at[0] = E1(e)->origin[0] + (float)Number(eng.cmd_argv(1));
+	    at[1] = E1(e)->origin[1];
+	    at[2] = E1(e)->origin[2];
+	    eng.set_origin(speaker, at);
+	}
 	return;
     }
     if (!Same(eng.cmd_argv(0), "test_show"))

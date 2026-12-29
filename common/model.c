@@ -52,9 +52,20 @@ static model_t *loadmodel;
 static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size);
 static model_t *Mod_LoadModel(model_t *mod, qboolean crash);
 
+/* Every model there has been since the start, and every inline model that a
+ * level has had the most of: Half-Life has more than a thousand. */
+#ifdef SND_SMALL_HEAP
 #define MAX_MOD_KNOWN 512
+#else
+#define MAX_MOD_KNOWN 2048
+#endif
+#define MOD_CHAINS 256
 static model_t mod_known[MAX_MOD_KNOWN];
+static short mod_first[MOD_CHAINS], mod_next[MAX_MOD_KNOWN];	/* one past each */
 static int mod_numknown;
+
+static jmp_buf mod_abort;
+static int mod_abort_live;
 
 static const model_loader_t *mod_loader;
 
@@ -115,6 +126,7 @@ void
 Mod_Shutdown(void)
 {
     memset(mod_known, 0, sizeof(mod_known));
+    memset(mod_first, 0, sizeof(mod_first));
     mod_numknown = 0;
 }
 
@@ -515,27 +527,33 @@ Mod_FindName
 static model_t *
 Mod_FindName(const char *name)
 {
+    unsigned sum = 0;
+    const char *c;
     int i;
     model_t *mod;
 
     if (!name[0])
 	SV_Error("%s: NULL name", __func__);
 
-/**/
-/* search the currently loaded models */
-/**/
-    for (i = 0, mod = mod_known; i < mod_numknown; i++, mod++)
-	if (!strcmp(mod->name, name))
-	    break;
+    /* search the models there have been */
+    for (c = name; *c; c++)
+	sum = sum * 33 + (unsigned char)*c;
+    sum = (sum ^ (sum >> 8)) % MOD_CHAINS;
+    for (i = mod_first[sum]; i; i = mod_next[i - 1])
+	if (!strcmp(mod_known[i - 1].name, name))
+	    return &mod_known[i - 1];
 
-    if (i == mod_numknown) {
-	if (mod_numknown == MAX_MOD_KNOWN)
-	    SV_Error("mod_numknown == MAX_MOD_KNOWN");
-	strlcpy(mod->name, name, sizeof(mod->name));
-	mod->needload = true;
-	mod_numknown++;
+    if (mod_numknown == MAX_MOD_KNOWN) {
+	if (mod_abort_live)	/* (a level with too many of its own) */
+	    SV_Error("more than %d models", MAX_MOD_KNOWN);
+	Host_Error("more than %d models", MAX_MOD_KNOWN);
+	return &mod_known[0];
     }
-
+    mod = &mod_known[mod_numknown];
+    strlcpy(mod->name, name, sizeof(mod->name));
+    mod->needload = true;
+    mod_next[mod_numknown] = mod_first[sum];
+    mod_first[sum]         = (short)++mod_numknown;
     return mod;
 }
 
@@ -550,8 +568,6 @@ Loads a model into the cache
  * runs: what a loader would copy out unchanged can be pointed at. */
 static qboolean mod_borrowed;
 
-static jmp_buf mod_abort;
-static int mod_abort_live;
 
 /*
 ==================

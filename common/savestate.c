@@ -48,7 +48,7 @@
 #endif
 
 #define STATE_MAGIC   0x54535154	/* "TQST" */
-#define STATE_VERSION 3	/* (1 and 2 are read too: see where it is asked) */
+#define STATE_VERSION 4	/* (1 to 3 are read too: see where it is asked) */
 
 enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2 };
 
@@ -435,10 +435,10 @@ State_Game(state_t *st, const state_header_t *h)
     if (h->kind == STATE_HEXEN2)
 	H2_State(st);
     Cmd_State(st);
-    S_State(st);
+    S_State(st, h->version < 4);
     if (h->kind == STATE_HALFLIFE) {
 	HL_LevelsState(st);
-	HL_ClientMoreState(st, h->version < 2);
+	HL_ClientMoreState(st, h->version);
 	if (h->version >= 3)
 	    HL_ParkState(st);
 	else

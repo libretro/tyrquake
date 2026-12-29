@@ -605,6 +605,12 @@ typedef struct {
 /*
  * The numbers they agree on
  */
+/* What a sound is asked to do */
+#define HL_SND_STOP          0x20
+#define HL_SND_VOLUME        0x40	/* the one there is, louder */
+#define HL_SND_PITCH         0x80	/* or faster */
+#define HL_SND_CHANGE        (HL_SND_VOLUME | HL_SND_PITCH)
+
 #define HL_FL_FLY            0x1
 #define HL_FL_SWIM           0x2
 #define HL_FL_CONVEYOR       0x4

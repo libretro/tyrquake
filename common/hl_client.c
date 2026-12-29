@@ -99,6 +99,7 @@ typedef struct {
     char name[64];
 } hl_voice_t;
 static hl_voice_t hl_voices[HL_VOICES];
+static int hl_voicepitch[HL_VOICES];	/* in a hundred */
 
 /* The players: how they walk, and what they carry */
 typedef struct {
@@ -236,6 +237,14 @@ typedef struct {
     vec3_t org;
 } hl_speaker_t;
 static hl_speaker_t hl_speakers[HL_SPEAKERS];
+/* and how: "word(p110 v80 s10 e90 t20)" is higher, not so loud, without its
+ * beginning and end, and quicker, all in a hundred */
+enum { SAID_PITCH = 0, SAID_VOLUME, SAID_START, SAID_END, SAID_TIME, SAID_COUNT };
+typedef struct {
+    int pitch;			/* his */
+    byte how[HL_WORDS][8];	/* (SAID_COUNT of them) */
+} hl_speech_t;
+static hl_speech_t hl_speech[HL_SPEAKERS];
 
 void
 HL_ClientPrecacheSound(const char *name)
@@ -265,7 +274,7 @@ HL_ClientWaveLength(const char *name)
 
 /* He says this now, or nothing (NULL) */
 static void
-HL_Voice(int ent, const char *name)
+HL_Voice(int ent, const char *name, int pitch)
 {
     hl_voice_t *v = NULL;
     int i;
@@ -284,6 +293,7 @@ HL_Voice(int ent, const char *name)
     v->ent = ent;
     v->start = (float)hls.time;
     strlcpy(v->name, name, sizeof(v->name));
+    hl_voicepitch[v - hl_voices] = pitch;
 }
 
 /* How far his mouth is open: as loud as he is just now */
@@ -294,7 +304,8 @@ HL_Mouth(int ent)
 
     for (i = 0; i < HL_VOICES; i++)
 	if (hl_voices[i].ent == ent) {
-	    const float now = (float)hls.time - hl_voices[i].start;
+	    const float now = ((float)hls.time - hl_voices[i].start)
+		* (float)hl_voicepitch[i] * 0.01f;
 	    const int loud = S_Loudness(S_PrecacheSound(hl_voices[i].name), now);
 	    if (loud < 0)
 		hl_voices[i].ent = 0;	/* it is over */
@@ -337,13 +348,32 @@ HL_FindSentence(const char *name, char *out, size_t size)
     return NULL;
 }
 
+/* What is in brackets, from @s on; returns where it ends */
+static const char *
+HL_HowSaid(const char *s, byte *how)
+{
+    static const char keys[] = "pvset";
+
+    while (*s && *s != ')' && *s != '}') {
+	const char *key = strchr(keys, *s);
+	if (key && isdigit((unsigned char)s[1])) {
+	    const int n = atoi(s + 1);
+	    how[key - keys] = (byte)(n > 255 ? 255 : n);
+	}
+	s++;
+    }
+    return *s ? s + 1 : s;
+}
+
 static void
 HL_Say(int ent, int channel, const char *sentence, const float *org, float volume,
-       float attenuation)
+       float attenuation, int pitch)
 {
+    byte how[8] = { 100, 100, 0, 100, 0, 0, 0, 0 };	/* of those to come */
+    hl_speech_t *said;
     char line[512], dir[32] = "vox/";
     hl_speaker_t *sp = NULL;
-    char *s, *slash;
+    const char *s, *slash;
     int i;
 
     if (!HL_FindSentence(sentence, line, sizeof(line)))
@@ -358,6 +388,9 @@ HL_Say(int ent, int channel, const char *sentence, const float *org, float volum
     if (!sp)
 	return;
     memset(sp, 0, sizeof(*sp));
+    said = &hl_speech[sp - hl_speakers];
+    memset(said, 0, sizeof(*said));
+    said->pitch = pitch;
     sp->ent = ent;
     sp->channel = channel;
     sp->volume = volume;
@@ -369,7 +402,7 @@ HL_Say(int ent, int channel, const char *sentence, const float *org, float volum
 	s++;
     slash = strchr(s, '/');
     if (slash) {		/* the first word may name a directory */
-	char *last = slash, *c;
+	const char *last = slash, *c;
 	for (c = s; *c && !isspace((unsigned char)*c) && *c != '('; c++)
 	    if (*c == '/')
 		last = c;
@@ -390,17 +423,19 @@ HL_Say(int ent, int channel, const char *sentence, const float *org, float volum
 	    s++;
 	    continue;
 	}
-	if (*s == '(' || *s == '{') {	/* how it is said */
-	    while (*s && *s != ')' && *s != '}')
-		s++;
-	    if (*s)
-		s++;
+	if (*s == '(' || *s == '{') {	/* how the rest is said */
+	    s = HL_HowSaid(s + 1, how);
 	    continue;
 	}
 	while (*s && !isspace((unsigned char)*s) && *s != '(' && *s != ',' && *s != '.') {
 	    if (n < sizeof(word) - 1)
 		word[n++] = *s;
 	    s++;
+	}
+	if (n && sp->count < HL_WORDS) {
+	    memcpy(said->how[sp->count], how, sizeof(how));
+	    if (*s == '(')		/* how this one is */
+		s = HL_HowSaid(s + 1, said->how[sp->count]);
 	}
 	while (*s == ',' || *s == '.') {
 	    stop = 1;
@@ -418,6 +453,30 @@ HL_Say(int ent, int channel, const char *sentence, const float *org, float volum
     }
 }
 
+/* (the player is always at his own ears) */
+static int
+HL_Ears(int ent)
+{
+    return ent == hl_net.me ? cl.viewentity : ent;
+}
+
+/* A sound goes with what makes it, where that is anything */
+static qboolean
+HL_WhereIs(int ent, vec3_t org)
+{
+    const hl_edict_t *e;
+    int i;
+
+    if (ent <= 0 || ent >= hls.num_edicts || ent == cl.viewentity)
+	return false;
+    e = HL_Edict(ent);
+    if (e->isfree || !EV2(e)->modelindex)
+	return false;
+    for (i = 0; i < 3; i++)
+	org[i] = EV1(e)->origin[i] + (EV2(e)->mins[i] + EV2(e)->maxs[i]) * 0.5f;
+    return true;
+}
+
 static void
 HL_Speak(void)
 {
@@ -425,15 +484,19 @@ HL_Speak(void)
 
     for (i = 0; i < HL_SPEAKERS; i++) {
 	hl_speaker_t *sp = &hl_speakers[i];
+	const hl_speech_t *said = &hl_speech[i];
 	if (!sp->count)
 	    continue;
 	sp->wait -= (float)host_frametime;
 	while (sp->wait <= 0) {
+	    s_voice_t v;
+	    const byte *how;
 	    const char *w;
 	    if (sp->next == sp->count) {
 		sp->count = 0;
 		break;
 	    }
+	    how = said->how[sp->next];
 	    w = sp->words[sp->next++];
 	    if (!*w) {
 		sp->wait += 0.25f;
@@ -441,11 +504,22 @@ HL_Speak(void)
 	    }
 	    if (sp->ent > 0 && sp->ent < hls.num_edicts && !HL_Edict(sp->ent)->isfree)
 		VectorCopy(EV1(HL_Edict(sp->ent))->origin, sp->org);
-	    sp->wait += HL_SoundLength(w);
-	    S_StartSound(sp->ent, sp->channel, S_PrecacheSound(w), sp->org, sp->volume,
-			 sp->attenuation);
+	    v.entnum      = HL_Ears(sp->ent);
+	    v.entchannel  = sp->channel;
+	    v.sfx         = S_PrecacheSound(w);
+	    VectorCopy(sp->org, v.origin);
+	    v.volume      = sp->volume * (float)how[SAID_VOLUME] * 0.01f;
+	    v.attenuation = sp->attenuation;
+	    v.pitch       = qclamp(how[SAID_PITCH] + said->pitch - 100, 1, 255);
+	    v.start       = qmin((int)how[SAID_START], 99);
+	    v.end         = qclamp((int)how[SAID_END], v.start + 1, 100);
+	    v.squeeze     = qmin((int)how[SAID_TIME], 90);
+	    v.volume      = qmin(v.volume, 1.0f);
+	    sp->wait += HL_SoundLength(w) * (float)(v.end - v.start)
+		* (float)(100 - v.squeeze) / (float)(v.pitch * 100);
+	    S_StartVoice(&v);
 	    if (sp->channel == 2)
-		HL_Voice(sp->ent, w);
+		HL_Voice(sp->ent, w, v.pitch);
 	}
     }
 }
@@ -454,41 +528,62 @@ void
 HL_ClientSound(int ent, int channel, const char *sample, const float *org,
 	       float volume, float attenuation, int flags, int pitch)
 {
-    vec3_t at;
+    s_voice_t v;
     int i;
 
-    (void)pitch;
     if (!sample || !*sample)
 	return;
     if (channel == 5)		/* (a stream is a voice like another) */
 	channel = 2;
-    if (flags & 32) {
-	S_StopSound(ent, channel);
+    volume = qclamp(volume, 0.0f, 1.0f);
+    if (pitch < 1 || pitch > 255)
+	pitch = 100;
+    if (flags & HL_SND_STOP) {
+	S_StopSound(HL_Ears(ent), channel);
 	if (channel == 2)
-	    HL_Voice(ent, NULL);
+	    HL_Voice(ent, NULL, 0);
 	for (i = 0; i < HL_SPEAKERS; i++)
 	    if (hl_speakers[i].ent == ent && hl_speakers[i].channel == channel)
 		hl_speakers[i].count = 0;
 	return;
     }
-    if (flags & 3)		/* louder or higher: it plays on */
-	return;
-    VectorCopy(org, at);
     if (*sample == '!') {
-	HL_Say(ent, channel, sample + 1, at, volume, attenuation);
+	for (i = 0; (flags & HL_SND_CHANGE) && i < HL_SPEAKERS; i++)
+	    if (hl_speakers[i].count && hl_speakers[i].ent == ent
+		&& hl_speakers[i].channel == channel) {
+		if (flags & HL_SND_VOLUME)
+		    hl_speakers[i].volume = volume;
+		if (flags & HL_SND_PITCH)
+		    hl_speech[i].pitch = pitch;
+		return;
+	    }
+	HL_Say(ent, channel, sample + 1, org, volume, attenuation, pitch);
 	return;
     }
     if (*sample == '*')
 	sample++;
+    v.sfx = S_PrecacheSound(sample);
+    if ((flags & HL_SND_CHANGE)
+	&& S_ChangeVoice(HL_Ears(ent), channel, v.sfx, flags & HL_SND_VOLUME ? volume : -1.0f,
+			 flags & HL_SND_PITCH ? pitch : 0))
+	return;
     if (channel == 2) {
 	for (i = 0; i < HL_SPEAKERS; i++)
 	    if (hl_speakers[i].ent == ent && hl_speakers[i].channel == channel)
 		hl_speakers[i].count = 0;
-	HL_Voice(ent, sample);
+	HL_Voice(ent, sample, pitch);
     }
-    /* (the player is always at his own ears) */
-    S_StartSound(ent == hl_net.me ? cl.viewentity : ent, channel, S_PrecacheSound(sample), at,
-		 volume > 1 ? 1 : volume, attenuation);
+    v.entnum      = HL_Ears(ent);
+    /* (what the level itself makes, as bullets do on it, goes on at once) */
+    v.entchannel  = ent ? channel : 0;
+    VectorCopy(org, v.origin);
+    v.volume      = volume;
+    v.attenuation = attenuation;
+    v.pitch       = pitch;
+    v.start       = 0;
+    v.end         = 100;
+    v.squeeze     = 0;
+    S_StartVoice(&v);
 }
 
 /*
@@ -1414,11 +1509,26 @@ HL_ClientState(state_t *st)
 /* What came to it with the second version of the states: an older one has
  * none of it */
 void
-HL_ClientMoreState(state_t *st, qboolean older)
+HL_ClientMoreState(state_t *st, int version)
 {
-    int i;
+    int i, j;
 
-    if (older) {
+    if (version < 4) {		/* (all of them spoke alike) */
+	for (i = 0; i < HL_VOICES; i++)
+	    hl_voicepitch[i] = 100;
+	for (i = 0; i < HL_SPEAKERS; i++) {
+	    hl_speech[i].pitch = 100;
+	    for (j = 0; j < HL_WORDS; j++) {
+		memset(hl_speech[i].how[j], 0, sizeof(hl_speech[i].how[j]));
+		hl_speech[i].how[j][SAID_PITCH] = hl_speech[i].how[j][SAID_VOLUME]
+		    = hl_speech[i].how[j][SAID_END] = 100;
+	    }
+	}
+    } else {
+	State_Words(st, hl_voicepitch, HL_VOICES);
+	State_Block(st, hl_speech, (int)(sizeof(hl_speech) / 4));
+    }
+    if (version < 2) {
 	memset(hl_kept, 0, sizeof(hl_kept));
 	memset(hl_voices, 0, sizeof(hl_voices));
 	return;
@@ -2097,6 +2207,7 @@ HL_ReadFromServer(void)
     HL_ShowBeams();
     HL_ShowSprites();
     HL_Speak();
+    S_FollowSounds(HL_WhereIs);
     CL_UpdateTEnts();
 }
 
@@ -2116,6 +2227,8 @@ void HL_ClientForget(void)
    FORGET(hl_beams);
    FORGET(hl_num_beams);
    FORGET(hl_voices);
+   FORGET(hl_voicepitch);
+   FORGET(hl_speech);
    FORGET(hl_people);
    FORGET(hl_attack2);
    FORGET(hl_duck);
