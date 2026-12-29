@@ -2496,19 +2496,22 @@ HL_LoadWorld(const char *map, const char *spot)
 
 /*
  * The game has its entities: they are told.  Those of a level that is started
- * settle, with the clock standing and none of it told to them; those that
- * are walked in on or loaded go on.
+ * settle, with the clock standing and none of it told to them, for as long as
+ * a server with players to come does it; for one player it is only a moment,
+ * as what a level begins with (a fade, its titles) is for him to see.  Those
+ * that are walked in on or loaded go on.
  */
 void
 HL_ActivateLevel(qboolean settle)
 {
+    const qboolean alone = hl_net.maxplayers <= 1;
     int i;
 
     hl_game.activate(hl_edicts, hls.num_edicts, hl_net.maxplayers);
     hls.active = true;
     HL_UpdateMovevars();
-    hls.frametime = settle ? 0.8f : 0.001f;
-    for (i = settle ? 16 : 1; i; i--)
+    hls.frametime = !settle ? 0.001f : alone ? 0.1f : 0.8f;
+    for (i = !settle ? 1 : alone ? 2 : 16; i; i--)
 	HL_Physics();
     hls.loading = false;
 }

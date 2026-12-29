@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "input.h"
 #include "quakedef.h"
+#include "hl_server.h"
 #include "halflife.h"
 #include "rhi.h"
 #include "screen.h"
@@ -1032,6 +1033,8 @@ void V_RenderView(void)
    else
       R_RenderView();
 
+   if (HL_Active())
+      Draw_ViewFade();
    if (crosshair.value)
       Draw_Crosshair();
 }

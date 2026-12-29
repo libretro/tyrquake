@@ -1130,6 +1130,84 @@ Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part, int scale,
     }
 }
 
+viewfade_t view_fade;
+
+static void
+Draw_FadeColours(byte (*to)[3])
+{
+    const byte *c = view_palette;
+    int i, j;
+
+    for (i = 0; i < 256; i++, c += 3)
+	for (j = 0; j < 3; j++)
+	    to[i][j] = (byte)(c[j] + ((view_fade.percent * (view_fade.color[j] - c[j])) >> 8));
+}
+
+static void
+Draw_MakeFade(gpu_over_t *over)
+{
+    byte to[256][3];
+    int i;
+
+    Draw_FadeColours(to);
+    for (i = 0; i < 256; i++) {
+	over->adds[i] = 0;
+	over->leaves[i] = (unsigned)(to[i][0] | to[i][1] << 8 | to[i][2] << 16);
+    }
+}
+
+/* Where a picture is the palette's bytes: each is what is nearest to its colour
+ * in the fade.  (The hardware renderers have it in their frame.) */
+void
+Draw_ViewFade(void)
+{
+    const int x = scr_vrect.x, y = scr_vrect.y, w = scr_vrect.width, h = scr_vrect.height;
+    qboolean view, sent = false;
+    byte to[256][3], map[256];
+    int i, u, v;
+
+    if (view_fade.percent <= 0 || g_rhi_hw_raster)
+	return;
+    if (gpu_walls.on && gpu_walls.num_surfs) {
+	gpu_part_t p;
+	byte key[8];
+
+	memset(key, 0, sizeof(key));
+	key[0] = 1;
+	memcpy(key + 1, view_fade.color, 3);
+	key[4] = (byte)view_fade.percent;
+	memset(&p, 0, sizeof(p));
+	p.x     = p.u = x;
+	p.y     = p.v = y;
+	p.end   = x + w;
+	p.down  = y + h;
+	p.scale = 1;
+	p.over  = GpuWalls_OverFor(key, Draw_MakeFade);
+	sent    = GpuWalls_Part(&p);
+	if (!sent)
+	    GpuWalls_Give();
+    }
+    view = gpu_layer.on && !gpu_layer.whole;
+    if (!sent)
+	GpuWalls_Over(y, h);
+    Draw_FadeColours(to);
+    for (i = 0; i < 256; i++)
+	map[i] = palmap2[to[i][0] >> 2][to[i][1] >> 2][to[i][2] >> 2];
+    if (view)
+	map[LAYER_NOTHING] = LAYER_NOTHING;
+    for (v = y; v < y + h; v++) {
+	byte *out = vid.buffer + v * vid.rowbytes + x;
+
+	if (sent && !gpu_layer.drawn[v])
+	    continue;		/* nothing is there */
+	if (sent)
+	    GpuWalls_Over(v, 1);
+	for (u = 0; u < w; u++)
+	    out[u] = map[out[u]];
+    }
+}
+
+
 
 #define CONBACK_CHAR_W	8
 #define CONBACK_CHAR_H	8
@@ -1415,6 +1493,7 @@ void Draw_Forget(void)
 {
    FORGET(r_rectdesc);
    FORGET(draw_chars);
+   FORGET(view_fade);
    FORGET(draw_disc);
    FORGET(draw_backtile);
    FORGET(menu_cachepics);

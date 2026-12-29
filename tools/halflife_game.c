@@ -470,6 +470,7 @@ static void Save(hl_edict_t *e, hl_savedata_t *sd)
     t->flags |= OWN(e)->kind == PLAYER ? HL_ENTRY_MOVEABLE : 0;
 }
 
+static int again;		/* he is to be told that he begins */
 static int Restore(hl_edict_t *e, hl_savedata_t *sd, int global)
 {
     hl_ent1_t was;
@@ -493,6 +494,7 @@ static int Restore(hl_edict_t *e, hl_savedata_t *sd, int global)
     else if (mine.kind == PLAYER)
     {
 	PutAgain(e);
+	again = 1;
 	VectorCopy(was.v_angle, E1(e)->angles);
 	E2(e)->fixangle = 1;
 	eng.alert_message(1, "TEST player back with %d, moved %.0f %.0f %.0f\n", mine.thoughts,
@@ -730,6 +732,20 @@ static void Command(hl_edict_t *e)
 			   Number(eng.cmd_argv(6)), Number(eng.cmd_argv(7)));
 	return;
     }
+    /* test_fade: to red, for good */
+    if (Same(eng.cmd_argv(0), "test_fade")) {
+	static const int fade[10] = { 0, 16, 0, 16, 5, 0, 200, 0, 0, 150 };
+	Tell("ScreenFade", 0, 10, fade);
+	return;
+    }
+    /* test_dark: the same to black at once, and the game's name on it */
+    if (Same(eng.cmd_argv(0), "test_dark")) {
+	static const int fade[10] = { 0, 16, 0, 16, 5, 0, 0, 0, 0, 255 };
+	static const int none[1] = { 0 };
+	Tell("ScreenFade", 0, 10, fade);
+	Tell("GameTitle", 0, 1, none);
+	return;
+    }
     /* test_away <how far>: the box goes there */
     if (Same(eng.cmd_argv(0), "test_away")) {
 	if (speaker) {
@@ -762,8 +778,12 @@ static void Command(hl_edict_t *e)
  * (the suite's core is built for that with X86_JUMPS=2000000) */
 static void Busy(void)
 {
+    static const int none[1] = { 0 };
     int i;
     frames++;
+    if (again)
+	Tell("ResetHUD", 0, 1, none);
+    again = 0;
     for (i = 0; i < 50000; i++)
 	__asm__ volatile("");
 }

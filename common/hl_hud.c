@@ -55,6 +55,7 @@ extern qboolean scr_drawloading, sb_showscores;
 extern byte *host_basepal;
 
 hl_hud_t hl_hud;
+static double hud_loaded = -1;	/* when a saved game was */
 hl_weapon_t hl_weapons[HL_WEAPONS];
 int hl_ammo[HL_AMMOS];
 static char *hl_titles;
@@ -749,8 +750,8 @@ HL_HudMessage(const char *name, hl_read_t *r)
     else if (!strcmp(name, "HudText") || !strcmp(name, "HudTextPro"))
 	Hud_SayTitle(HL_ReadString(r));
     else if (!strcmp(name, "GameTitle")) {
-	if (HL_ReadByte(r))
-	    hl_hud.title = (float)hls.time;
+	/* (what is in it is 0: that it comes is what it says) */
+	hl_hud.title = (float)hls.time;
     } else if (!strcmp(name, "Damage")) {
 	vec3_t from;
 	int armor = HL_ReadByte(r), blood = HL_ReadByte(r), bits;
@@ -764,7 +765,8 @@ HL_HudMessage(const char *name, hl_read_t *r)
 	    Hud_Hurt(from);
 	if ((armor > 0 || blood > 0) && !hud_pain[0]) {
 	    cshift_t *c = &cl.cshifts[CSHIFT_DAMAGE];
-	    c->percent = qmin(150, c->percent + 3 * qmax(10, blood + armor));
+	    c->initialpct = c->percent = qmin(150, c->percent + 3 * qmax(10, blood + armor));
+	    c->time = cl.time;
 	    c->destcolor[0] = 255;
 	    c->destcolor[1] = c->destcolor[2] = blood ? 0 : 100;
 	}
@@ -773,6 +775,8 @@ HL_HudMessage(const char *name, hl_read_t *r)
     else if (!strcmp(name, "Geiger"))
 	hl_hud.geiger = HL_ReadByte(r);
     else if (!strcmp(name, "ResetHUD")) {
+	if (hls.time >= hud_loaded && hls.time < hud_loaded + 0.5)
+	    return true;
 	hl_hud.hidden = hl_hud.fov = hl_hud.train = hl_hud.geiger = 0;
 	memset(&hl_hud.fade, 0, sizeof(hl_hud.fade));
 	memset(hl_hud.pain, 0, sizeof(hl_hud.pain));
@@ -913,6 +917,14 @@ HL_HudFrame(void)
     }
 }
 
+/* The game begins with him anew then and says so, but what was on his screen
+ * is there again already */
+void
+HL_HudLoaded(void)
+{
+    hud_loaded = hls.time;
+}
+
 /* A save state.  (Written as it lies: this is only built where that is the
  * same.) */
 void
@@ -927,6 +939,7 @@ HL_HudState(state_t *st)
 	return;
     hl_hud.weapon &= HL_WEAPONS - 1;
     hl_hud.choice &= HL_WEAPONS - 1;
+    hl_hud.geiger &= 255;
     for (i = 0; i < HL_WEAPONS; i++) {
 	hl_weapons[i].name[31] = 0;
 	/* (a level that was begun for the state has made no weapons) */
@@ -1634,6 +1647,7 @@ HL_DrawHud(void)
 void HL_HudForget(void)
 {
    FORGET(hl_hud);
+   hud_loaded = -1;
    FORGET(hl_weapons);
    FORGET(hl_ammo);
    FORGET(hl_titles);

@@ -257,6 +257,7 @@ qboolean HL_OpenForLoad(const char *map);
 void HL_LevelsState(state_t *st);
 void HL_ClientMoreState(state_t *st, int version);
 void HL_HeardState(state_t *st, int version);
+void HL_SeenState(state_t *st);
 void HL_ParkState(state_t *st);
 void HL_ForgetLevels(void);
 qboolean HL_LastSave(char *name, size_t size);

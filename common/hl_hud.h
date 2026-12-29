@@ -73,6 +73,7 @@ void HL_HudInit(void);
 void HL_HudWeapon(const char *name);	/* the game may have it */
 void HL_HudNewMap(void);
 void HL_HudState(state_t *st);
+void HL_HudLoaded(void);		/* of a saved game */
 void HL_HudFrame(void);
 qboolean HL_HudMessage(const char *name, hl_read_t *r);	/* false: another's */
 void HL_HudText(hl_read_t *r);	/* one with its place and colour */

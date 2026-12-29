@@ -65,6 +65,13 @@ void Draw_StringScaled(int x, int y, char *str, int scale);
  * added to what is there; or, with no tint, are colours and 255 is nothing.
  * No pic: all of it is light.  What is not on the screen is left out. */
 typedef struct { int s, t, w, h; } drawpart_t;
+/* A fade of Half-Life's, over the view and under what is drawn on it; percent
+ * is of 256, as a cshift_t's.  (One to a colour, not to the dark, is a shift of
+ * the palette where there is one: those colours are not in it.) */
+typedef struct { byte color[3]; int percent; } viewfade_t;
+extern viewfade_t view_fade;
+void Draw_ViewFade(void);
+
 void Draw_Part(int x, int y, const qpic_t *pic, const drawpart_t *part,
 	       int scale, const byte *tint);
 

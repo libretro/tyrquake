@@ -709,7 +709,7 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
     [ "$(grep -c "TEST sums ${SUMS}" "${OUT}/log")" = 3 ] || status=1
     for line in "TEST curves 0" "TEST words one -2 3.250 4 5a" \
                 'TEST spawn test_clock "hltest2" at 10 -20 30' \
-                "TEST settled in 16, told 0" "TEST stands on 0" \
+                "TEST settled in 2, told 0" "TEST stands on 0" \
                 "TEST rules 0$" "TEST later 0$" \
                 "TEST thought 3 on hltest1" "TEST touched by the player" \
                 "TEST player back with 77, moved 0 0 8" "TEST thought 3 on hltest2" \
@@ -1054,6 +1054,44 @@ hl_music "a track that ended, in a saved game from before" open.iso 900 \
 KEEP_SAVE=1
 hl_music "that game, after a new start" open.iso 400 "load a\n" 689:2
 KEEP_SAVE=
+# and what is seen that the level does not know of, though the game says to him
+# that he begins
+for what in fade beam; do
+    hl_run "${CORE}" open.iso seen "con_notifytime 0\nmap hltest2\n${W60}test_${what}\n${W60}save a\n" \
+        --frames 200 --near 4 --dump 190 --opt tyrquake_renderer=software
+    KEEP_SAVE=1
+    hl_run "${CORE}" open.iso again "con_notifytime 0\nload a\n" --frames 100 --near 4 --dump 70 \
+        --opt tyrquake_renderer=software \
+        && python3 tools/frames_near.py "${OUT}/play/seen_00190.ppm" \
+            "${OUT}/play/again_00070.ppm" 1 > "${OUT}/log" 2>&1
+    hl_ok $? "a ${what} in a saved game"
+    KEEP_SAVE=
+done
+# A fade is over the view and under the words, and is what the game asked for
+for how in software vulkan compute; do
+    case ${how} in
+        software) set -- --opt tyrquake_renderer=software ;;
+        vulkan)   set -- ${VK} ;;
+        compute)  set -- ${VK} --opt tyrquake_compute_rendering=enabled ;;
+    esac
+    for what in fade dark; do
+        hl_run "${CORE}" open.iso "${what}" "con_notifytime 0\nmap hltest2\n${W60}test_${what}\n" \
+            --frames 120 --near 4 --dump 110 "$@" \
+            && python3 - "${what}" "${OUT}/play/${what}_00110.ppm" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+b = open(sys.argv[2], 'rb').read().split(b'\n', 3)[3]
+p = [b[i:i + 3] for i in range(0, len(b), 3)]
+if sys.argv[1] == 'fade':
+    part = sum(r > 60 and r > 2 * max(g, b) for r, g, b in p) / len(p)
+    print('red: %.3f' % part)
+    sys.exit(part < 0.9)
+black, words = (sum(f(max(c)) for c in p) for f in (lambda v: v < 9, lambda v: v > 90))
+print('black %d, words %d of %d' % (black, words, len(p)))
+sys.exit(black < len(p) * 0.9 or words < 100)
+EOF
+        hl_ok $? "$([ ${what} = fade ] && echo "a fade to red" || echo "words on a fade to black"), ${how}"
+    done
+done
 # (an image has no tracks: they can lie with what is saved)
 rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/valve/media"
 cp "${OUT}/play/installed/valve/media/Half-Life01.mp3" "${OUT}/save/valve/media/Half-Life12.mp3"

@@ -3727,6 +3727,14 @@ static void hw_draw_view(const refdef_t *rd)
     hw_flush_blend();
     if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
         hw_dispatch_warp();
+    if (view_fade.percent > 0 && HL_Active())
+    {
+        unsigned rgba = 0;
+        memcpy(&rgba, view_fade.color, 3);
+        ((unsigned char *)&rgba)[3] = (unsigned char)view_fade.percent;
+        hw_quad(hw_tex_white, (float)scr_vrect.x, (float)scr_vrect.y, (float)scr_vrect.width,
+                (float)scr_vrect.height, 0.5f, 0.5f, 0.5f, 0.5f, rgba);
+    }
 }
 
 static void hw_end_frame(void)

@@ -37,6 +37,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "compat/strl.h"
 
 #include "quakedef.h"
+#include "rhi.h"
 #include "bgmusic.h"
 #include "client.h"
 #include "cmd.h"
@@ -1531,6 +1532,44 @@ HL_HeardState(state_t *st, int version)
     BGM_State(st, version);
 }
 
+/* What is seen that the level does not know of, for a saved game: words, a
+ * fade, the beams, and what his hands are at.  Models have other numbers in
+ * a level that is made again: they go by name. */
+void
+HL_SeenState(state_t *st)
+{
+    char name[MAX_QPATH];
+    int i, count = 0;
+
+    if (!st->loading)
+	for (i = 0; i < HL_BEAMS; i++)
+	    if (hl_kept[i].kind != BEAM_FREE)
+		count = i + 1;
+    HL_HudState(st);
+    State_Word(st, &hl_viewseq);
+    State_Word(st, &hl_viewstart);
+    State_Word(st, &hl_viewevent);
+    State_Range(st, &count, 0, HL_BEAMS);
+    for (i = 0; i < count && !st->failed; i++) {
+	hl_kept_beam_t b = hl_kept[i];
+	memset(name, 0, sizeof(name));
+	if (!st->loading && b.kind != BEAM_FREE && b.model > 0 && b.model < HL_MODELS)
+	    strlcpy(name, hls.models_name[b.model], sizeof(name));
+	State_Words(st, &b, (int)(sizeof(b) / 4));
+	State_String(st, name, sizeof(name));
+	if (!st->loading || st->failed)
+	    continue;
+	b.model = b.kind != BEAM_FREE ? HL_ModelIndex(name, true) : 0;
+	if (b.kind < BEAM_FREE || b.kind > BEAM_FOLLOW || b.model <= 0)
+	    b.kind = BEAM_FREE;
+	if (HL_EdictOf(b.ends[0]))
+	    b.serial = HL_EdictOf(b.ends[0])->serial;
+	hl_kept[i] = b;
+    }
+    if (st->loading)
+	HL_HudLoaded();
+}
+
 /* What came to it with the second version of the states: an older one has
  * none of it */
 void
@@ -2122,6 +2161,7 @@ HL_PlayerState(void)
 	cl.punchangle[PITCH] = HL_RandomFloat(-s, s) * 0.1f;
     }
 
+    view_fade.percent = c->initialpct = c->percent = 0;
     if (hl_hud.fade.color[3] && (hl_hud.fade.end > 0 || (hl_hud.fade.flags & 4))) {
 	const float now = (float)hls.time;
 	const float life = hl_hud.fade.end - hl_hud.fade.start;
@@ -2137,10 +2177,19 @@ HL_PlayerState(void)
 		: life > 0 ? 1 - (now - hl_hud.fade.start - hl_hud.fade.hold) / life : 0;
 	}
 	a = a < 0 ? 0 : a > 1 ? 1 : a;
-	c->percent = (int)(a * hl_hud.fade.color[3]);
-	c->destcolor[0] = hl_hud.fade.color[0];
-	c->destcolor[1] = hl_hud.fade.color[1];
-	c->destcolor[2] = hl_hud.fade.color[2];
+	i = (int)(a * hl_hud.fade.color[3]);
+	if (g_rhi_hw_raster || qmax(hl_hud.fade.color[0], qmax(hl_hud.fade.color[1],
+						hl_hud.fade.color[2])) <= 32) {
+	    memcpy(view_fade.color, hl_hud.fade.color, 3);
+	    view_fade.percent = i;
+	} else {
+	    /* (V_UpdatePalette takes from it by the time since) */
+	    c->initialpct = c->percent = i;
+	    c->time = cl.time;
+	    c->destcolor[0] = hl_hud.fade.color[0];
+	    c->destcolor[1] = hl_hud.fade.color[1];
+	    c->destcolor[2] = hl_hud.fade.color[2];
+	}
 	if (!a && now > hl_hud.fade.end + hl_hud.fade.hold)
 	    hl_hud.fade.color[3] = 0;
     }
