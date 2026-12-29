@@ -328,6 +328,10 @@ The draw path is everything `retro_run` reaches while a level plays.
 
 ## Sound
 
+- **There is no CD drive, only its files.** `cd play` and `cd loop`, the `sounds`
+  of a Half-Life level and `svc_cdtrack` all ask `common/bgmusic.c` for a
+  track: `music/trackNN`, or the name it has in Half-Life's `media/`. They may
+  lie in the game's directory of the saves too, as an `.iso` holds none.
 - **MIDI is played here, from no recordings.** `common/snd_midi.c` is a codec
   like the others: it reads the tune, and makes its sound at the output rate
   when it is asked for frames. Its instruments are SoundFont regions, of a

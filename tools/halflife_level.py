@@ -13,7 +13,7 @@ would have it, for a core to draw the same.
   <out>/game/maps/hltest1.bsp, hltest2.bsp  the same with what
                              tools/halflife_game.c plays: a clock, and in the
                              first a trigger that leads to the second; and
-                             hltest3.bsp, from under a sky (gfx/env)
+                             hltest3.bsp, from under a sky (gfx/env), with track 2
   <out>/game/sprites, titles.txt, decals.wad  numbers, a weapon and a title
                              of ours, for tools/hud_check.py: every part a
                              plain block; and a mark for walls
@@ -357,7 +357,8 @@ def main():
     under = [re.sub(r'"origin" "[^"]*"', '"origin" "60 900 96"', e)
              if '"info_player_start"' in e else e for e in keep[1:]]
     under.append('{\n"classname" "trigger_camera"\n"origin" "60 900 96"\n}')
-    lumps[ENT] = "\n".join([world.replace('"none"', '"test"')] + under).encode("latin-1") + b"\0"
+    lumps[ENT] = "\n".join([re.sub(r'\n"sounds" "[^"]*"', "", world.replace('"none"', '"test"'))
+                             .replace("{", '{\n"sounds" "2"', 1)] + under).encode("latin-1") + b"\0"
     outside = write_bsp(30, lumps)
 
     write_pack(out + "/quake/id1/pak1.pak", [("maps/hltest.bsp", quake)])

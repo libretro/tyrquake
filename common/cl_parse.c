@@ -23,7 +23,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "forget.h"
 #include "compat/strl.h"
 
-#include "cdaudio.h"
 #include "client.h"
 #include "cmd.h"
 #include "console.h"
@@ -1349,12 +1348,10 @@ CL_ParseServerMessage(void)
             cl.paused = MSG_ReadByte();
             if (cl.paused)
             {
-               CDAudio_Pause();
                BGM_Pause();
             }
             else
             {
-               CDAudio_Resume();
                BGM_Resume();
             }
             break;

@@ -1544,6 +1544,27 @@ HL_ClientMoreState(state_t *st, int version)
 	hl_voices[i].name[sizeof(hl_voices[i].name) - 1] = 0;
 }
 
+/* The track that a level has of its own, as the ride at the start does, once;
+ * with none, or 1, which is no music, what plays goes on. */
+static void
+HL_LevelMusic(void)
+{
+    const char *data = COM_Parse(cl.worldmodel ? cl.worldmodel->entities : NULL);
+    char key[64];
+    int track;
+
+    while (data && (data = COM_Parse(data)) && com_token[0] != '}') {
+	strlcpy(key, com_token, sizeof(key));
+	data = COM_Parse(data);
+	if (!data || strcmp(key, "sounds"))
+	    continue;
+	track = Q_atoi(com_token);
+	if (track > 1 && track < 100)
+	    BGM_PlayCDtrack((byte)track, false);
+	return;
+    }
+}
+
 /* Everything is loaded: the player opens his eyes. */
 void
 HL_ClientBegin(void)
@@ -1567,6 +1588,7 @@ HL_ClientBegin(void)
     key_dest = key_game;
     vid.recalc_refdef = 1;	/* no status bar */
     R_NewMap();
+    HL_LevelMusic();
     SCR_EndLoadingPlaque();
 }
 

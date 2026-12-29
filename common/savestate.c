@@ -16,7 +16,6 @@
 #include <compat/strl.h>
 
 #include "forget.h"
-#include "cdaudio.h"
 #include "client.h"
 #include "cmd.h"
 #include "common.h"

@@ -37,7 +37,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "server.h"
 #include "sound.h"
 #include "bgmusic.h"
-#include "cdaudio.h"
 #include "savestate.h"
 
 /* we need to declare some mouse variables here, 
@@ -252,7 +251,6 @@ void CL_Disconnect(void)
    /* stop sounds (especially looping!) */
    S_StopAllSounds(true);
    BGM_Stop();
-   CDAudio_Stop();
 
    /* Clear up view, remove palette shift */
    scr_centertime_off = 0;

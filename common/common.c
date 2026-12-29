@@ -1202,11 +1202,25 @@ static qboolean COM_SameName(const char *a, const char *b, qboolean halflife)
       : halflife && !strcasecmp(a, b);
 }
 
+static qboolean COM_IsMusic(const char *filename)
+{
+   return !strncasecmp(filename, "music/", 6) || !strncasecmp(filename, "media/", 6);
+}
+
 static qboolean COM_NotHere(const searchpath_t *search, const char *filename)
 {
    if (!search->halflife)
-      return false;
-   if (!strncasecmp(filename, "maps/", 5) || !strncasecmp(filename, "sound/", 6)
+   {
+      /* (and the tracks of a Quake below it are no music for its levels) */
+      const searchpath_t *above = com_searchpaths;
+      if (!COM_IsMusic(filename))
+         return false;
+      while (above && above != search && !above->halflife)
+         above = above->next;
+      return above && above != search;
+   }
+   if (COM_IsMusic(filename)
+         || !strncasecmp(filename, "maps/", 5) || !strncasecmp(filename, "sound/", 6)
          || !strncasecmp(filename, "models/", 7) || !strncasecmp(filename, "sprites/", 8)
          || !strncasecmp(filename, "gfx/env/", 8))
       return false;
@@ -1370,7 +1384,7 @@ int file_from_pak; /* global indicating file came from pack file */
 int COM_FOpenFile(const char *filename, RFILE **file)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH], clean[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_QPATH * 4];
    pack_t *pak;
    int i;
 
@@ -1401,7 +1415,7 @@ int COM_FOpenFile(const char *filename, RFILE **file)
             }
       } else {
          /* check a file in the directory tree */
-         if (!static_registered && !search->halflife)
+         if (!static_registered && !search->halflife && !COM_IsMusic(filename))
          {
             /* if not a registered version, don't ever go beyond base */
             if (strchr(filename, '/') || strchr(filename, '\\'))
@@ -1432,7 +1446,7 @@ Returns whether the file is found in the quake filesystem.
 qboolean COM_FileExists (const char *filename)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH], clean[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_QPATH * 4];
    pack_t *pak;
    int i;
 
@@ -1458,7 +1472,7 @@ qboolean COM_FileExists (const char *filename)
             }
       } else {
          /* check a file in the directory tree */
-         if (!static_registered && !search->halflife)
+         if (!static_registered && !search->halflife && !COM_IsMusic(filename))
          {
             /* if not a registered version, don't ever go beyond base */
             if (strchr(filename, '/') || strchr(filename, '\\'))
@@ -1604,7 +1618,7 @@ static int loadsize;
 static int COM_FindPakFile(const char *filename, pack_t **pak_out)
 {
    searchpath_t *search;
-   char path[MAX_OSPATH], clean[MAX_OSPATH];
+   char path[MAX_OSPATH], clean[MAX_QPATH * 4];
    int i;
 
    filename = COM_CleanName(filename, clean, sizeof(clean));

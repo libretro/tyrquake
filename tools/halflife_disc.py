@@ -174,6 +174,15 @@ def model():
     return bytes(out)
 
 
+def tune(seconds):
+    """A tone of 689 Hz as an MPEG file that needs no encoder: layer I, with the
+    lowest of its 32 bands as loud all along"""
+    bits = "1000".ljust(128, "0") + format(3, "06b")
+    bits += "".join(format(500 if i & 1 else 10, "09b") for i in range(12))
+    data = int(bits.ljust(132 * 8, "0"), 2).to_bytes(132, "big")
+    return (b"\xff\xff\x40\xc0" + data) * (11025 * seconds // 96)
+
+
 def voice(seconds=4, half=25, loops=False):
     """Seconds as loud as can be, over and over or once"""
     data = bytes(255 if i // half & 1 else 1 for i in range(11025 * seconds // 100 * 100))
@@ -212,6 +221,8 @@ def main():
         "valve/titles.txt": open(levels + "/game/titles.txt", "rb").read(),
         "valve/dlls/hl.dll": open(dll, "rb").read(),
         "valve/pak0.pak": pack(inside),
+        "valve/media/Half-Life01.mp3": tune(3),
+        "valve/music/track03.wav": voice(2, 10),
     }
     os.makedirs(out, exist_ok=True)
     listed = "valve/liblist.gam"

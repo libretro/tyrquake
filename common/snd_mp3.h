@@ -1,4 +1,4 @@
-/* MP3 decoding support using libmad or libmpg123. */
+/* MP3 streaming music support. */
 
 #if !defined(_SND_MP3_H_)
 #define _SND_MP3_H_
@@ -10,4 +10,3 @@ extern snd_codec_t mp3_codec;
 #endif	/* USE_CODEC_MP3 */
 
 #endif	/* ! _SND_MP3_H_ */
-

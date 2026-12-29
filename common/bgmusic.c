@@ -29,7 +29,6 @@
 #include "common.h"
 #include "cmd.h"
 #include "sound.h"
-#include "cdaudio.h"
 
 #include "snd_codec.h"
 #ifdef USE_CODEC_MIDI
@@ -165,6 +164,31 @@ static void BGM_Stop_f (void)
 	BGM_Stop();
 }
 
+/* What a drive with the game's disc in it is told: the tracks are files here.
+ * Half-Life's levels ask for their music with it. */
+static void BGM_CD_f (void)
+{
+	const char *what = Cmd_Argv(1);
+	const int track = Cmd_Argc() > 2 ? Q_atoi(Cmd_Argv(2)) : 0;
+	const qboolean loop = !strcasecmp(what, "loop");
+
+	if (loop || !strcasecmp(what, "play"))
+	{
+		if (track > 0 && track < 100)
+			BGM_PlayCDtrack((byte)track, loop);
+		else
+			BGM_Stop();
+	}
+	else if (!strcasecmp(what, "stop"))
+		BGM_Stop();
+	else if (!strcasecmp(what, "pause"))
+		BGM_Pause();
+	else if (!strcasecmp(what, "resume"))
+		BGM_Resume();
+	else
+		Con_Printf("cd play|loop <track>, stop, pause, resume\n");
+}
+
 qboolean BGM_Init (void)
 {
 	music_handler_t *handlers = NULL;
@@ -172,6 +196,7 @@ qboolean BGM_Init (void)
 
 	Cvar_RegisterVariable(&bgm_extmusic);
 	Cmd_AddCommand("music", BGM_Play_f);
+	Cmd_AddCommand("cd", BGM_CD_f);
 	Cmd_AddCommand("music_pause", BGM_Pause_f);
 	Cmd_AddCommand("music_resume", BGM_Resume_f);
 	Cmd_AddCommand("music_loop", BGM_Loop_f);
@@ -325,14 +350,33 @@ static void BGM_OpenFile (const char *filename)
 	Con_Printf("Couldn't handle music file %s\n", filename);
 }
 
-/* Is there a file for it?  Its kind, and *ext what it ends in. */
-static unsigned int BGM_FindTrack (byte track, const char **ext)
+/* The names that the tracks of Half-Life's disc, from the second on, have as
+ * files in its media directory */
+static const char *BGM_MediaName (int track, char *name, int size)
+{
+	/* Half-Life, Prospero and Suspense, by their letter and number */
+	static const char names[27][4] = {
+		"H01", "P01", "H12", "H07", "H10", "S01", "S03", "H09", "H02",
+		"H13", "H04", "H15", "H14", "H16", "S02", "H03", "H08", "P02",
+		"H05", "P04", "H11", "H06", "P03", "H17", "P05", "S05", "S07"
+	};
+	const char *n;
+
+	if (track < 2 || track > 28)
+		return NULL;
+	n = names[track - 2];
+	snprintf(name, size, "media/%s%s.mp3", *n == 'H' ? "Half-Life"
+			: *n == 'P' ? "Prospero" : "Suspense", n + 1);
+	return name;
+}
+
+/* Is there a file for it?  Its kind, and in name[MAX_OSPATH] which. */
+static unsigned int BGM_FindTrack (byte track, char *name)
 {
 	char tmp[MAX_OSPATH];
 	unsigned int type = 0;
 	music_handler_t *handler;
 
-	*ext = NULL;
 	if (no_extmusic || !bgm_extmusic.value)
 		return 0;
 	for (handler = music_handlers; handler; handler = handler->next)
@@ -344,16 +388,22 @@ static unsigned int BGM_FindTrack (byte track, const char **ext)
 		if (!COM_FileExists(tmp))
 			continue;
 		type = handler->type;
-		*ext = handler->ext;
+		memcpy(name, tmp, sizeof(tmp));
+	}
+	if (!type && S_CodecIsAvailable(CODECTYPE_MP3) == 1
+			&& BGM_MediaName(track, tmp, sizeof(tmp)) && COM_FileExists(tmp))
+	{
+		type = CODECTYPE_MP3;
+		memcpy(name, tmp, sizeof(tmp));
 	}
 	return type;
 }
 
 qboolean BGM_HasTrack (byte track)
 {
-	const char *ext;
+	char name[MAX_OSPATH];
 
-	return BGM_FindTrack(track, &ext) != 0;
+	return BGM_FindTrack(track, name) != 0;
 }
 
 qboolean BGM_HasFile (const char *name)
@@ -384,7 +434,7 @@ void BGM_Prepare (const char *name)
 #endif
 }
 
-static void BGM_OpenTrack (byte track, qboolean looping)
+static void BGM_OpenTrack (byte track)
 {
 /* instead of searching by the order of music_handlers, do so by
  * the order of searchpath priority: the file from the searchpath
@@ -393,21 +443,14 @@ static void BGM_OpenTrack (byte track, qboolean looping)
  * is below *.ogg in the music_handler order, the mp3 will still
  * have priority over track02.ogg from, say, id1.
  */
-	char tmp[MAX_OSPATH];
-	const char *ext;
-	unsigned int type;
+	char name[MAX_OSPATH];
+	const unsigned int type = BGM_FindTrack(track, name);
 
-	if (CDAudio_Play(track, looping) == 0)
-		return;			/* success */
-	type = BGM_FindTrack(track, &ext);
-	if (ext)
-	{
-		snprintf(tmp, sizeof(tmp), "%s/track%02d.%s",
-				MUSIC_DIRNAME, (int)track, ext);
-		bgmstream = S_CodecOpenStreamType(tmp, type);
-		if (! bgmstream)
-			Con_Printf("Couldn't handle music file %s\n", tmp);
-	}
+	if (!type)
+		return;
+	bgmstream = S_CodecOpenStreamType(name, type);
+	if (!bgmstream)
+		Con_Printf("Couldn't handle music file %s\n", name);
 }
 
 static void BGM_Close (void)
@@ -622,7 +665,7 @@ static qboolean BGM_Fill (int want)
 			break;
 		}
 		/* EOF */
-		if (!bgmloop)
+		if (!bgmloop || (bgm_now.kind == bgm_track && !bgm_now.looping))
 			break;
 		if (just_rewound)
 		{
@@ -863,7 +906,7 @@ void BGM_Update (qboolean heard)
 		BGM_Close();
 		bgm_now = bgm_want;
 		if (bgm_now.kind == bgm_track)
-			BGM_OpenTrack((byte)bgm_now.track, bgm_now.looping);
+			BGM_OpenTrack((byte)bgm_now.track);
 		else if (bgm_now.kind == bgm_file)
 			BGM_OpenFile(bgm_now.name);
 	}

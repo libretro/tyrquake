@@ -58,7 +58,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "bgmusic.h"
 #include "keys.h"
-#include "cdaudio_driver.h"
 #include "input.h"
 
 #include "client.h"
@@ -88,7 +87,6 @@ qboolean isDedicated;
 #define RETRO_DEVICE_MODERN  RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 2)
 #define RETRO_DEVICE_JOYPAD_ALT  RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 1)
 
-extern void CDAudio_Update(void);
 
 unsigned width       = 320;
 unsigned height      = 200;
@@ -2395,7 +2393,6 @@ static void audio_step(void)
       S_Update(r_origin, vpn, vright, vup);
    else
       S_Update(vec3_origin, vec3_origin, vec3_origin, vec3_origin);
-   CDAudio_Update();
 
    if (!push_audio)
       S_Render(NULL, (int)frames, true);
@@ -2405,23 +2402,6 @@ static void audio_step(void)
       audio_rested = false;
    }
 }
-
-
-/*
- * CD (TODO)
- */
-
-int CDDrv_IsAudioTrack(byte track) { return 0; }
-int CDDrv_PlayTrack(byte track) { return 1; }
-int CDDrv_IsPlaying(byte track) { return 0; }
-int CDDrv_InitDevice(void) { return -1; }
-void CDDrv_CloseDevice(void) { }
-void CDDrv_Eject(void) { }
-void CDDrv_CloseDoor(void) { }
-void CDDrv_Stop(void) { }
-void CDDrv_Pause(void) { }
-void CDDrv_Resume(byte track) { }
-int CDDrv_GetMaxTrack(byte *track) { return 0; }
 
 /*
  * INPUT (TODO)

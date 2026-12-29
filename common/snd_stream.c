@@ -1,5 +1,5 @@
 /*
- * Streaming Ogg Vorbis and FLAC music through libretro-common.
+ * Streaming Ogg Vorbis, FLAC and MP3 music through libretro-common.
  *
  * Copyright (C) 2010-2012 O.Sezer <sezero@users.sourceforge.net>
  *
@@ -35,6 +35,10 @@
 #include "snd_flac.h"
 #include <formats/rflac.h>
 #endif
+#ifdef USE_CODEC_MP3
+#include "snd_mp3.h"
+#include <formats/rmp3.h>
+#endif
 
 typedef struct
 {
@@ -44,10 +48,14 @@ typedef struct
 #ifdef USE_CODEC_FLAC
 	rflac_t *flac;
 #endif
+#ifdef USE_CODEC_MP3
+	rmp3_stream_t *mp3;
+	size_t taken, given;	/* of the window: it takes a part at a time */
+#endif
 	byte input[32768];
 } music_decoder_t;
 
-/* Both decoders borrow this window until they ask for more input.
+/* The decoders borrow this window until they ask for more input.
  * FS_fread keeps the last window inside the current pack member. */
 static qboolean Music_Fill(snd_stream_t *stream)
 {
@@ -67,8 +75,40 @@ static qboolean Music_Fill(snd_stream_t *stream)
 			rflac_set_eof(d->flac);
 	}
 #endif
+#ifdef USE_CODEC_MP3
+	if (d->mp3)
+	{
+		d->taken = 0;
+		d->given = n;
+		if (FS_feof(&stream->fh))
+			rmp3_stream_set_eof(d->mp3);
+	}
+#endif
 	return true;
 }
+
+#ifdef USE_CODEC_MP3
+/* A tag in front, with a picture in it say, is passed over unread. */
+static int Music_Mp3(snd_stream_t *stream, float *out, size_t frames, size_t *wrote)
+{
+	music_decoder_t *d = stream->priv;
+	size_t took = 0;
+	int status;
+
+	rmp3_stream_set_in(d->mp3, d->input + d->taken, d->given - d->taken);
+	rmp3_stream_set_out_f32(d->mp3, out, frames);
+	status = rmp3_stream_process(d->mp3, &took, wrote);
+	d->taken += took;
+	if (status == RMP3_STREAM_NEED_IN)
+	{
+		const long at = FS_ftell(&stream->fh);
+		const uint64_t skip = rmp3_stream_skip_in(d->mp3, INT_MAX / 2);
+		if (skip && (at < 0 || FS_fseek(&stream->fh, (long)skip, SEEK_CUR)))
+			return RMP3_STREAM_ERROR;
+	}
+	return status;
+}
+#endif
 
 static void Music_Free(snd_stream_t *stream)
 {
@@ -79,9 +119,14 @@ static void Music_Free(snd_stream_t *stream)
 #ifdef USE_CODEC_FLAC
 	rflac_free(d->flac);
 #endif
+#ifdef USE_CODEC_MP3
+	rmp3_stream_free(d->mp3);
+#endif
 	free(d);
 	stream->priv = NULL;
 }
+
+static int Music_Rewind(snd_stream_t *stream);
 
 static qboolean Music_Open(snd_stream_t *stream)
 {
@@ -123,6 +168,27 @@ static qboolean Music_Open(snd_stream_t *stream)
 		} while (!info);
 		rate = info->sample_rate;
 		channels = info->channels;
+	}
+#endif
+#ifdef USE_CODEC_MP3
+	if (stream->codec->type == CODECTYPE_MP3)
+	{
+		size_t wrote = 0;
+		int status;
+		d->mp3 = rmp3_stream_new();
+		if (!d->mp3 || !Music_Fill(stream))
+			goto fail;
+		rmp3_stream_set_gapless(d->mp3, 1);
+		/* The first frame says what it is, and is played later. */
+		while (!rmp3_stream_info(d->mp3, &channels, &rate))
+		{
+			status = Music_Mp3(stream, NULL, 0, &wrote);
+			if (status == RMP3_STREAM_NEED_IN ? !Music_Fill(stream)
+				: status != RMP3_STREAM_OK)
+				goto fail;
+		}
+		if (Music_Rewind(stream) < 0)
+			goto fail;
 	}
 #endif
 	if (!rate || rate > INT_MAX || !channels || channels > 2)
@@ -182,6 +248,19 @@ static int Music_Read(snd_stream_t *stream, int bytes, void *buffer)
 				continue;
 		}
 #endif
+#ifdef USE_CODEC_MP3
+		if (d->mp3)
+		{
+			status = Music_Mp3(stream, out, frames, &wrote);
+			if (status == RMP3_STREAM_ERROR)
+				return -1;
+			done += wrote * stride;
+			if (status == RMP3_STREAM_END)
+				break;
+			if (status != RMP3_STREAM_NEED_IN)
+				continue;
+		}
+#endif
 		if (!Music_Fill(stream))
 			break;
 	}
@@ -191,7 +270,12 @@ static int Music_Read(snd_stream_t *stream, int bytes, void *buffer)
 static int Music_Rewind(snd_stream_t *stream)
 {
 	music_decoder_t *d = stream->priv;
-	if (FS_fseek(&stream->fh, 0, SEEK_SET))
+	long start = 0;
+#ifdef USE_CODEC_MP3
+	if (d->mp3)
+		start = (long)rmp3_stream_rewind(d->mp3);
+#endif
+	if (FS_fseek(&stream->fh, start, SEEK_SET))
 		return -1;
 #ifdef USE_CODEC_VORBIS
 	if (d->vorbis)
@@ -231,6 +315,14 @@ snd_codec_t vorbis_codec =
 snd_codec_t flac_codec =
 {
 	CODECTYPE_FLAC, true, "flac", Music_Init, Music_Shutdown,
+	Music_Open, Music_Read, Music_Rewind, Music_Close, NULL
+};
+#endif
+
+#ifdef USE_CODEC_MP3
+snd_codec_t mp3_codec =
+{
+	CODECTYPE_MP3, true, "mp3", Music_Init, Music_Shutdown,
 	Music_Open, Music_Read, Music_Rewind, Music_Close, NULL
 };
 #endif

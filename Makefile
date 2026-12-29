@@ -11,15 +11,12 @@ HAVE_NETWORKING=1
 USE_CODEC_WAVE=1
 USE_CODEC_FLAC=1
 USE_CODEC_VORBIS=1
-USE_CODEC_MP3=0
+USE_CODEC_MP3=1
 USE_CODEC_OPUS=0
 # either mikmod (preferred) or modplug, not both
 USE_CODEC_MIKMOD=0
 USE_CODEC_MODPLUG=0
 USE_CODEC_UMX=0
-
-# which library to use for mp3 decoding: mad or mpg123
-MP3LIB=mad
 
 ifeq ($(platform),)
 platform = unix
@@ -464,6 +461,7 @@ CXXFLAGS += -D_XBOX -D_XBOX1
 STATIC_LINKING=1
 HAS_GCC := 0
 USE_CODEC_FLAC=0
+USE_CODEC_MP3=0
 LIBS += ws2_32.lib
 
 # Windows MSVC 2010 Xbox 360
@@ -682,6 +680,7 @@ else ifneq (,$(findstring windows_msvc2017,$(platform)))
 	LDFLAGS += -DLL
 
 USE_CODEC_FLAC=0
+USE_CODEC_MP3=0
 
 LIBS += ws2_32.lib
 
@@ -756,18 +755,9 @@ ifneq ($(DEBUG), 1)
 $(CORE_DIR)/common/bgmusic.o: CFLAGS += -O3
 $(CORE_DIR)/common/r_alias.o: CFLAGS += -O3
 endif
-ifneq ($(MP3LIB),mpg123)
-ifneq ($(MP3LIB),mad)
-$(error Invalid MP3LIB setting)
-endif
-endif
-ifeq ($(MP3LIB),mad)
-mp3_obj=snd_mp3.o
-lib_mp3dec=-lmad
-endif
-ifeq ($(MP3LIB),mpg123)
-mp3_obj=snd_mpg123.o
-lib_mp3dec=-lmpg123
+# (no room for one more decoder)
+ifneq (,$(filter $(platform),ngc wii psp1 ctr))
+USE_CODEC_MP3=0
 endif
 
 CODECLIBS  :=
@@ -792,7 +782,6 @@ CFLAGS+= -DUSE_CODEC_VORBIS
 endif
 ifeq ($(USE_CODEC_MP3),1)
 CFLAGS+= -DUSE_CODEC_MP3
-CODECLIBS+= $(lib_mp3dec)
 endif
 ifeq ($(USE_CODEC_MIKMOD),1)
 CFLAGS+= -DUSE_CODEC_MIKMOD

@@ -1024,6 +1024,32 @@ hl_heard "a sound after 600 others" 1100 "test_snd 1 3 test.wav 100 80 0 100\n" 
 FIRST="map hltest3\nwait\nwait\ntest_many 1\nmap hltest1\nwait\nwait\nmap hltest3\nwait\nwait\n"
 hl_heard "a sound in levels with 900 models" 500 "test_snd 1 3 test.wav 100 80 0 100\n" 220:4
 FIRST=
+# Its music: a track of the disc's, by either name that has as a file, once or
+# over and over, and that of a level itself
+hl_music() {        # <what> <content> <frames> <commands> <tones>
+    what="$1"; content="$2"; frames="$3"; cmds="$4"; shift 4
+    hl_run "${CORE}" "${content}" music "volume 0\nbgmvolume 1\n${cmds}" --frames "${frames}" \
+        --near 0 --opt tyrquake_renderer=software --wav "${OUT}/heard.wav" ${STATES:-} \
+        && python3 tools/sound_is.py "${OUT}/heard.wav" "$@" > "${OUT}/log" 2>&1
+    hl_ok $? "music: ${what}"
+}
+TO="map hltest2\n${W60}"
+hl_music "a track, once" open.iso 400 "${TO}cd play   2\n" 689:3
+hl_music "a track, in a directory" installed/valve/pak0.pak 400 "${TO}cd play 2\n" 689:3
+hl_music "a track, over and over" open.iso 600 "${TO}cd loop 2\n" 689
+hl_music "one after another, held and gone on with" open.iso 500 \
+    "${TO}cd play 2\n${W60}cd play 3\n${W60}cd pause\n${W60}cd resume\n" 689:1 551:1 -:1 551:1
+hl_music "a track, stopped" open.iso 300 "${TO}cd play 2\n${W60}cd stop\n" 689:1
+hl_music "a level's own" open.iso 400 "map hltest3\n" 689:3
+STATES="--run-ahead 2 --state-check 7"
+hl_music "the same with states loaded all along" open.iso 400 "${TO}cd play 2\n" 689:3
+STATES=
+# (an image has no tracks: they can lie with what is saved)
+rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/valve/media"
+cp "${OUT}/play/installed/valve/media/Half-Life01.mp3" "${OUT}/save/valve/media/Half-Life12.mp3"
+KEEP_SAVE=1
+hl_music "a track beside the saved games" open.iso 400 "${TO}cd play 4\n" 689:3
+KEEP_SAVE=
 # The compute renderer draws all of that as the software renderer does, and
 # the CPU next to none of the pictures: what lies over them, too
 exact() {           # <run function, with a _ok> <directory> <files> <what> <arguments...>

@@ -20,7 +20,6 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 /* host.c -- coordinates spawning and killing of local servers */
 
 #include "forget.h"
-#include "cdaudio.h"
 #include "cmd.h"
 #include "console.h"
 #include "draw.h"
@@ -851,7 +850,6 @@ Host_Init(quakeparms_t *parms)
 	R_Init();
 
 	S_Init();
-	CDAudio_Init();
 	BGM_Init();
 
 	if (!hexen2_game)
@@ -892,7 +890,6 @@ static void
 Host_Forget(void)
 {
     BGM_Forget();
-    CD_Forget();
     CL_Forget();
     CL_InputForget();
     CL_ParseForget();
@@ -988,7 +985,6 @@ Host_Shutdown(void)
 
     HL_Shutdown();
     H2_Shutdown();
-    CDAudio_Shutdown();
     NET_Shutdown();
     BGM_Shutdown();
     S_Shutdown();

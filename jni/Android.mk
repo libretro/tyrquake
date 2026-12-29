@@ -4,11 +4,12 @@ CORE_DIR := $(abspath $(LOCAL_PATH)/..)
 
 USE_CODEC_FLAC   := 1
 USE_CODEC_VORBIS := 1
+USE_CODEC_MP3    := 1
 
 include $(CORE_DIR)/Makefile.common
 
 COREFLAGS := -ffast-math -funroll-loops -DINLINE=inline -DNQ_HACK -DQBASEDIR=. -DTYR_VERSION=0.62 -D__LIBRETRO__ -DANDROID $(INCFLAGS)
-COREFLAGS += -DUSE_CODEC_WAVE -DUSE_CODEC_VORBIS -DUSE_CODEC_FLAC
+COREFLAGS += -DUSE_CODEC_WAVE -DUSE_CODEC_VORBIS -DUSE_CODEC_FLAC -DUSE_CODEC_MP3
 
 GIT_VERSION := " $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)"
 ifneq ($(GIT_VERSION)," unknown")

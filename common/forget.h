@@ -16,7 +16,6 @@
 #define FORGET(x) memset(&(x), 0, sizeof(x))
 
 void BGM_Forget(void);
-void CD_Forget(void);
 void CL_Forget(void);
 void CL_InputForget(void);
 void CL_ParseForget(void);
