@@ -324,6 +324,21 @@ Studio_Data(const model_t *mod)
 	? (const studio_t *)mod->cache.data : NULL;
 }
 
+int
+Studio_Bodies(const model_t *mod)
+{
+    const studio_t *st = Studio_Data(mod);
+    const studiopart_t *part;
+    int i, count = 1;
+
+    if (!st)
+	return 1;
+    part = AT(st->hdr, st->hdr->bodyparts, studiopart_t);
+    for (i = 0; i < st->hdr->numbodyparts && count < 65536; i++, part++)
+	count *= qclamp(part->nummodels, 1, 256);
+    return count;
+}
+
 const studioseq_t *
 Studio_Seq(const studio_t *st, int seq)
 {

@@ -1256,12 +1256,14 @@ HL_SetModel(hl_edict_t *e, const char *name)
 	HL_SetSize(e, vec3_origin, vec3_origin);
 }
 
-static int
+int
 HL_ModelFrames(int i)
 {
     const model_t *m = i > 0 && i < HL_MODELS ? hls.models[i] : NULL;
 
-    return m && m->type != mod_brush ? m->numframes : 1;
+    /* (of a model: its bodies, not what it does) */
+    return !m || m->type == mod_brush ? 1 : m->type == mod_studio ? Studio_Bodies(m)
+	: m->numframes;
 }
 
 static void *
@@ -2751,7 +2753,8 @@ HL_Restart(void)
 static void
 HL_Reload_f(void)
 {
-    if (!hls.active || hl_net.maxplayers > 1)
+    /* (one of many that waited: it has begun again already) */
+    if (!hls.active || hl_net.maxplayers > 1 || hls.frames < 2)
 	return;
     if (hls.next_load[0] || HL_LastSave(hls.next_load, sizeof(hls.next_load)))
 	return;

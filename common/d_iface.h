@@ -112,9 +112,12 @@ typedef struct {
     float scale;		/* units to a texel, across */
     float along, shift;		/* and down it; how many texels down its middle is
 				 * from the picture's (a beam's are not a sprite's) */
-    enum { SPRITE_SOLID = 0, SPRITE_MIX, SPRITE_ADD } mode;
+    enum { SPRITE_SOLID = 0, SPRITE_MIX, SPRITE_ADD,
+	   SPRITE_COVER, SPRITE_COVER_ADD	/* a texel says how much (msprite_t) */
+    } mode;
     int alpha;
     byte color[3];
+    byte cover[3];		/* the picture's colour, for that */
 } spritelook_t;
 extern spritelook_t r_spritelook;
 

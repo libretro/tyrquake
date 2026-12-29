@@ -797,6 +797,7 @@ HL_ReadLevel(RFILE *f, int version)
  * not missed by who does not know it. */
 #define PART_SIZE (512 * 1024)
 enum { PART_HEARD, PART_SEEN, PART_COUNT };
+#define PART_VERSION 5		/* what they are written as: of STATE_VERSION */
 typedef struct {
     state_t st;			/* no data: not there */
     int version;
@@ -823,10 +824,10 @@ HL_WriteParts(RFILE *f)
 	st.size = PART_SIZE;
 	st.data = (byte *)malloc(st.size);
 	if (st.data)
-	    HL_PartState(i, &st, STATE_VERSION);
+	    HL_PartState(i, &st, PART_VERSION);
 	if (!st.data || st.failed)
 	    st.at = 0;
-	HL_WriteInt(f, STATE_VERSION);
+	HL_WriteInt(f, PART_VERSION);
 	HL_WriteInt(f, (int)st.at);
 	rfwrite(st.data, 1, st.at, f);
 	free(st.data);
@@ -843,7 +844,7 @@ HL_ReadParts(RFILE *f, hl_part_t *parts)
 	state_t *st = &parts[i].st;
 	const int version = HL_ReadInt(f), size = HL_ReadInt(f);
 
-	if (version < 5 || version > STATE_VERSION || size < 0 || size > PART_SIZE)
+	if (version < 5 || version > PART_VERSION || size < 0 || size > PART_SIZE)
 	    return;
 	if (!size)
 	    continue;

@@ -83,6 +83,88 @@ static void D_SpriteMakeOver(gpu_over_t *over)
    }
 }
 
+/* One that covers does it in so many steps, each with sums of its own */
+#define COVERS 16
+static byte cover_step[256];
+static byte cover_adds[COVERS][3], cover_leaves[COVERS][256][3];
+static int cover_overs[COVERS], cover_made;
+
+static void D_CoverTables(void)
+{
+   static byte of[768], look[7];
+   static int alpha = -1;
+   const byte *pal = view_palette;
+   byte now[7];
+   int i, j, k;
+
+   memcpy(now, r_spritelook.color, 3);
+   memcpy(now + 3, r_spritelook.cover, 3);
+   now[6] = (byte)r_spritelook.mode;
+   if (memcmp(of, pal, sizeof(of)) || memcmp(look, now, sizeof(now)))
+   {
+      for (k = 0; k < COVERS; k++)
+      {
+         const int much = k * 255 / (COVERS - 1);
+         const int left = r_spritelook.mode == SPRITE_COVER_ADD ? 255 : 255 - much;
+
+         for (j = 0; j < 3; j++)
+            cover_adds[k][j] = (byte)((r_spritelook.cover[j] * r_spritelook.color[j] / 255)
+                  * much / 255 >> 2);
+         for (i = 0; i < 256; i++)
+            for (j = 0; j < 3; j++)
+               cover_leaves[k][i][j] = (byte)(pal[i * 3 + j] * left / 255 >> 2);
+      }
+      memcpy(of, pal, sizeof(of));
+      memcpy(look, now, sizeof(now));
+   }
+   if (alpha == r_spritelook.alpha)
+      return;
+   alpha = r_spritelook.alpha;
+   for (i = 0; i < 255; i++)
+      cover_step[i] = (byte)((i * alpha / 254 * (COVERS - 1) + 127) / 255);
+}
+
+static void D_CoverMakeOver(gpu_over_t *over)
+{
+   const byte *a = cover_adds[cover_made];
+   int i;
+
+   for (i = 0; i < 256; i++)
+   {
+      const byte *b = cover_leaves[cover_made][i];
+
+      over->adds[i]   = (unsigned)(a[0] << 2 | a[1] << 10 | a[2] << 18);
+      over->leaves[i] = (unsigned)(b[0] << 2 | b[1] << 10 | b[2] << 18);
+   }
+}
+
+/* false: the GPU has no room for them */
+static qboolean D_CoverOvers(void)
+{
+   byte key[8];
+
+   memset(key, 0, sizeof(key));
+   key[0] = (byte)(1 + r_spritelook.mode);
+   memcpy(key + 2, r_spritelook.color, 3);
+   memcpy(key + 5, r_spritelook.cover, 3);
+   for (cover_made = 1; cover_made < COVERS; cover_made++)
+   {
+      key[1] = (byte)cover_made;
+      cover_overs[cover_made] = GpuWalls_OverFor(key, D_CoverMakeOver);
+      if (cover_overs[cover_made] < 0)
+         return false;
+   }
+   return true;
+}
+
+static INLINE byte D_CoverOver(int step, byte there)
+{
+   const byte *a = cover_adds[step], *b = cover_leaves[step][there];
+   int red = a[0] + b[0], green = a[1] + b[1], blue = a[2] + b[2];
+
+   return palmap2[red > 63 ? 63 : red][green > 63 ? 63 : green][blue > 63 ? 63 : blue];
+}
+
 static int D_SpriteOverFor(void)
 {
    byte key[8];
@@ -116,6 +198,27 @@ static INLINE byte D_SpriteOver(byte texel, byte there)
    int red = a[0] + b[0], green = a[1] + b[1], blue = a[2] + b[2];
 
    return palmap2[red > 63 ? 63 : red][green > 63 ? 63 : green][blue > 63 ? 63 : blue];
+}
+
+/* A model that is seen through: the over that the GPU lays it over with, or
+ * else it is by D_MixOver.  What fades has few steps, for the tables. */
+int D_MixStart(const struct hl_look_s *look)
+{
+   int over = 0;
+
+   D_GlassLook(look);
+   r_spritelook.mode  = SPRITE_MIX;
+   r_spritelook.alpha = qclamp(look->alpha + 8, 0, 255) & ~15;
+   if (gpu_walls.on && (over = D_SpriteOverFor()) < 0)
+      GpuWalls_Give();
+   if (!gpu_walls.on)
+      D_SpriteOverTables();
+   return over;
+}
+
+byte D_MixOver(byte texel, byte there)
+{
+   return D_SpriteOver(texel, there);
 }
 
 /*
@@ -332,7 +435,27 @@ D_SpriteDrawSpans(sspan_t * pspan)
             }
          }
 
-         if (r_spritelook.mode != SPRITE_SOLID && gpu_walls.on)
+         if (r_spritelook.mode >= SPRITE_COVER)
+         {
+            int u = (int)(pdest - (byte *)d_viewbuffer) - screenwidth * pspan->v;
+
+            do {
+               btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
+               btemp = cover_step[btemp];
+               if (btemp && gpu_walls.on)
+                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND, izi >> 16,
+                        cover_overs[btemp]);
+               else if (btemp && *pz <= (izi >> 16))
+                  *pdest = D_CoverOver(btemp, *pdest);
+               izi += izistep;
+               u++;
+               pdest++;
+               pz++;
+               s += sstep;
+               t += tstep;
+            } while (--spancount > 0);
+         }
+         else if (r_spritelook.mode != SPRITE_SOLID && gpu_walls.on)
          {
             int u = (int)(pdest - (byte *)d_viewbuffer) - screenwidth * pspan->v;
 
@@ -667,12 +790,21 @@ D_DrawSprite(void)
    D_SpriteScanLeftEdge(spans);
    D_SpriteScanRightEdge(spans);
    sprite_over = 0;
-   if (gpu_walls.on && r_spritelook.mode != SPRITE_SOLID)
-      sprite_over = D_SpriteOverFor();
-   if (GpuWalls_Sprite(spans, sprite_height, sprite_over))
-      return;
-   if (r_spritelook.mode != SPRITE_SOLID)
-      D_SpriteOverTables();
+   if (r_spritelook.mode >= SPRITE_COVER)
+   {
+      D_CoverTables();
+      if (gpu_walls.on && !D_CoverOvers())
+         sprite_over = -1;
+   }
+   else
+   {
+      if (gpu_walls.on && r_spritelook.mode != SPRITE_SOLID)
+         sprite_over = D_SpriteOverFor();
+      if (GpuWalls_Sprite(spans, sprite_height, sprite_over))
+         return;
+      if (r_spritelook.mode != SPRITE_SOLID)
+         D_SpriteOverTables();
+   }
    if (gpu_walls.on && r_spritelook.mode == SPRITE_SOLID)
       for (i = 0; i < nump; i++)
          GpuPixels_Begin((int)qmin(pverts[i].u, pverts[0].u) - 1,

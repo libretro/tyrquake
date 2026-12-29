@@ -158,7 +158,8 @@ def model():
     mesh = put(struct.pack("<5i", faces, t, 0, 6, 0))
     part = put(name("cubes", 64) + struct.pack("<if", 0, 32) + struct.pack(
         "<10i", 1, mesh, 16, vb, v, 6, nb, n, 0, 0))
-    body = put(name("body", 64) + struct.pack("<3i", 1, 1, part))
+    out.extend(out[part:part + 112] * 2)        # (three to choose from, all alike)
+    body = put(name("body", 64) + struct.pack("<3i", 3, 1, part))
     pic = bytes(255 if 24 <= x < 40 and 24 <= y < 40 else (x >> 5) + 2 * (y >> 5)
                 for y in range(64) for x in range(64))
     pal = bytes((250, 40, 40, 40, 230, 60, 60, 80, 250, 240, 230, 70)) + b"\0" * 753 + b"\0\0\xff"
@@ -200,6 +201,7 @@ def main():
     src = open(levels + "/hl/valve/pak0.pak", "rb").read()
     ofs, size = struct.unpack("<ii", src[4:12])
     inside = [("filler.bin", filler), ("models/test.mdl", model()), ("sound/test.wav", voice()), ("sound/vox/test.wav", voice()),
+              *(("sound/player/pl_shell%d.wav" % i, voice(1, 10)) for i in (1, 2, 3)),
               ("sound/loop.wav", voice(1, 50, True)), ("sound/tick.wav", voice(1, 10)),
               ("sound/sentences.txt", b"// how it is said\r\nTALK0 test(p200 e50)\r\n"
                b"TALK1 (p50) (e25) test test(p100)\r\nTALK2 test(t50)\r\n")]

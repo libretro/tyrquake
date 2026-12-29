@@ -303,27 +303,24 @@ void Mod_LoadSpriteModel(model_t *mod, void *buffer)
       byte own[256 * 3], *rgba;
       int n;
       HL_LevelMap(map, palette, 256);
-      if (format == 2)	/* so much of the last colour */
+      if (format == 2)	/* so much of the last colour (msprite_t) */
          for (i = 0; i < 256; i++)
-         {
-            byte c[3];
-            c[0] = palette[765] * i / 255;
-            c[1] = palette[766] * i / 255;
-            c[2] = palette[767] * i / 255;
-            HL_LevelMap(map + i, c, 1);
-         }
+            map[i] = (byte)qmin(i, 254);
       for (i = 0; i < 256; i++)
          if (format == 3 ? i == 255 : format && palette[i * 3] < 8
                && palette[i * 3 + 1] < 8 && palette[i * 3 + 2] < 8 && format == 1)
             map[i] = 255;	/* nothing there */
       for (i = 0; i < 256; i++)
          for (n = 0; n < 3; n++)
-            own[i * 3 + n] = format == 2 ? (byte)(palette[765 + n] * i / 255)
-               : palette[i * 3 + n];
+            own[i * 3 + n] = palette[(format == 2 ? 255 : i) * 3 + n];
       rgba = HL_OwnPalette(own, -1);
       for (i = 0; i < 256; i++)
-         if (map[i] == 255)
+         if (format == 2)
+            rgba[i * 4 + 3] = (byte)i;
+         else if (map[i] == 255)
             rgba[i * 4 + 3] = 0;
+      psprite->covers = format == 2;
+      memcpy(psprite->cover, palette + 765, 3);
       for (i = 0; i < numframes; i++)
       {
          mspriteframedesc_t *d = &psprite->frames[i];

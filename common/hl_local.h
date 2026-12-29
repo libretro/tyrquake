@@ -172,6 +172,7 @@ void HL_FreeEdict(hl_edict_t *e);
 void HL_ClearEdict(hl_edict_t *e);
 hl_edict_t *HL_NamedEdict(hl_edict_t *e, hl_string_t classname);
 int HL_ModelIndex(const char *name, qboolean precache);
+int HL_ModelFrames(int i);
 float HL_CvarValue(const char *name);
 void HL_BeginLevel(const char *map, const char *spot);
 void HL_EndLevel(void);

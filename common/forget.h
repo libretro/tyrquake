@@ -29,6 +29,7 @@ void HL_PaletteForget(void);
 void HL_TexturesForget(void);
 void HL_ClientForget(void);
 void HL_DecalForget(void);
+void HL_PiecesForget(void);
 void HL_GameForget(void);
 void HL_NetGameForget(void);
 void HL_HudForget(void);

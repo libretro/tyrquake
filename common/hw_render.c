@@ -3124,7 +3124,7 @@ static hw_texref_t *hw_glow_texture(const byte *data, int w, int h)
         o[0] = (unsigned char)(c[0] * 255 / most);
         o[1] = (unsigned char)(c[1] * 255 / most);
         o[2] = (unsigned char)(c[2] * 255 / most);
-        o[3] = (unsigned char)(own && !c[3] ? 0 : most);
+        o[3] = (unsigned char)(own ? most * c[3] / 255 : most);
     }
     if (r->tex >= 0)
         hw_dev->tex_destroy(r->tex);
@@ -3161,7 +3161,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
 
         l = l < 0 ? 0 : l > 255 ? 255 : l;
         if (over)
-            l = l * 2 > 255 ? 255 : l * 2;
+            l = l * 4 > 255 ? 255 : l * 4;	/* (the solid pipe does) */
         for (k = 0; k < 3; k++)
         {
             const float t = l * r_studiotint[k];
@@ -3193,6 +3193,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
 void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
 {
     const int over = r_spritelook.mode;
+    const qboolean adds = over == SPRITE_ADD || over == SPRITE_COVER_ADD;
     byte white[4];
     hw_texref_t *r;
     unsigned first = hw_num_indices;
@@ -3206,7 +3207,7 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
         memcpy(white, r_spritelook.color, 3);
         white[3] = (byte)r_spritelook.alpha;
     }
-    r = over == SPRITE_ADD
+    r = adds
         ? hw_glow_texture((const byte *)&frame->rdata[0], frame->width, frame->height)
         : hw_sprite_texture((const byte *)&frame->rdata[0], frame->width,
                             frame->height, 255);
@@ -3219,7 +3220,7 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
                    corner[i][4] / (float)frame->height, white);
     hw_quad_indices(hw_num_verts);
     hw_num_verts += 4;
-    hw_add_draw(over == SPRITE_ADD ? HW_PIPE_ADD : over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE,
+    hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE,
                 HW_VB_STREAM, r->tex,
                 hw_tex_white, hw_consts_world, first, 6, HW_DRAW_SCISSOR);
 }

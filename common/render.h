@@ -114,7 +114,8 @@ typedef struct entity_s {
 /* How an alias model is drawn over what is there: with holes (Half-Life's
  * at 255, Hexen II's at 0), and then with every other colour shining
  * through, all of them, or each a tint of its own */
-enum { ALIAS_SOLID, ALIAS_PLAIN, ALIAS_HOLES, ALIAS_HOLEY, ALIAS_ODD, ALIAS_OVER, ALIAS_TINT };
+enum { ALIAS_SOLID, ALIAS_PLAIN, ALIAS_HOLES, ALIAS_HOLEY, ALIAS_ODD, ALIAS_OVER, ALIAS_TINT,
+       ALIAS_MIX, ALIAS_MIX_HOLES };	/* (Half-Life's: D_MixStart) */
 int R_AliasMode(const entity_t *e);
 #define R_OwnLit(e) (((e)->drawflags & 7) == 7)	/* by its abslight */
 

@@ -102,6 +102,7 @@ typedef float bonemat_t[3][4];
 void Mod_LoadStudioModel(model_t *mod, const void *buffer, int size, qboolean lent);
 
 const studio_t *Studio_Data(const model_t *mod);
+int Studio_Bodies(const model_t *mod);	/* how many it can look like */
 const studioseq_t *Studio_Seq(const studio_t *st, int seq);
 
 /* The frame a pose is at by now, in frames of its sequence */

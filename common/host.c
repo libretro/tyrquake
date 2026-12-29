@@ -903,6 +903,7 @@ Host_Forget(void)
     HL_TexturesForget();
     HL_ClientForget();
     HL_DecalForget();
+    HL_PiecesForget();
     HL_GameForget();
     HL_NetGameForget();
     HL_HudForget();

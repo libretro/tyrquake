@@ -47,6 +47,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_decal.h"
 #include "hl_hud.h"
 #include "hl_net.h"
+#include "hl_pieces.h"
 #include "host.h"
 #include "keys.h"
 #include "screen.h"
@@ -901,10 +902,11 @@ HL_TempEntity(hl_read_t *r)
 	i = HL_ReadShort(r);
 	j = HL_ReadByte(r);
 	k = HL_ReadByte(r);
-	s = HL_AddSprite(i, a, j * 0.1f, (float)k, 0, HL_RENDER_TEXTURE, 128);
+	s = HL_AddSprite(i, a, j * 0.1f, (float)k, 0, HL_RENDER_ALPHA, 255);
 	if (s) {
 	    s->vel[2] = 30;
-	    s->color[0] = s->color[1] = s->color[2] = (byte)HL_RandomLong(20, 35);
+	    /* (of two greys: each one takes tables of its own) */
+	    s->color[0] = s->color[1] = s->color[2] = (byte)(HL_RandomLong(0, 1) ? 32 : 24);
 	}
 	break;
     }
@@ -1075,16 +1077,47 @@ HL_TempEntity(hl_read_t *r)
 	i = HL_ReadShort(r);
 	HL_ClientDecal(a, HL_ClientDecalIndex("{lambda06"), i, false);
 	break;
-    case 108: {			/* what is broken, in pieces */
-	int m, count;
+    case 105: {			/* water that fizzes */
+	const hl_edict_t *e = HL_EdictOf(HL_ReadShort(r));
+	i = HL_ReadShort(r);
+	j = HL_ReadByte(r);
+	if (e)
+	    HL_Bubbles(EV2(e)->absmin, EV2(e)->absmax,
+		       EV2(e)->absmax[2] - EV2(e)->absmin[2], i, j + 1, 0, false);
+	break;
+    }
+    case 106: {			/* a shell, thrown out */
+	float yaw;
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
+	yaw = HL_ReadByte(r) * (360.0f / 256);
+	i = HL_ReadShort(r);
+	j = HL_ReadByte(r);
+	HL_Shell(i, a, b, yaw, j, HL_ReadByte(r) * 0.1f);
+	break;
+    }
+    case 107: {			/* one model, thrown all over */
+	float speed;
+	HL_ReadCoords(r, a);
+	speed = HL_ReadShort(r) * 0.125f;
+	i = HL_ReadShort(r);
+	j = HL_ReadShort(r);
+	HL_Break(i, a, vec3_origin, vec3_origin, speed, qmax(j, 1),
+		 HL_ReadByte(r) * 0.1f, 0);
+	break;
+    }
+    case 108: {			/* what is broken, in pieces */
+	vec3_t size;
+	float random;
+	int count, life;
+	HL_ReadCoords(r, a);
+	HL_ReadCoords(r, size);
 	HL_ReadCoords(r, b);
-	HL_ReadByte(r);
-	m = HL_ReadShort(r);
+	random = HL_ReadByte(r) * 10.0f;
+	i = HL_ReadShort(r);
 	count = HL_ReadByte(r);
-	(void)m;
-	R_RunParticleEffect(a, b, 5, count ? count * 4 : 40);
+	life = HL_ReadByte(r);
+	HL_Break(i, a, size, b, random, count, life * 0.1f, HL_ReadByte(r));
 	break;
     }
     case 111:
@@ -1092,11 +1125,16 @@ HL_TempEntity(hl_read_t *r)
 	HL_Sparks(a, vec3_origin, 6);
 	break;
     case 113:			/* bubbles */
-    case 114:
+    case 114: {			/* ... behind something */
+	float height;
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
-	R_RunParticleEffect(a, (float *)vec3_origin, 4, 10);
+	height = HL_ReadShort(r) * 0.125f;
+	i = HL_ReadShort(r);
+	j = HL_ReadByte(r);
+	HL_Bubbles(a, b, height, i, j, HL_ReadShort(r) * 0.125f, type == 114);
 	break;
+    }
     case 115: {			/* blood that flies */
 	int spray, drop, colour, scale;
 	HL_ReadCoords(r, a);
@@ -1145,28 +1183,29 @@ typedef struct {
     int anim, anims;
     float kick;
     int shots;			/* that leave marks and are seen */
+    int shells;			/* thrown out: 1, or of a shotgun, 2 and 3 */
 } hl_event_t;
 
 static const hl_event_t hl_events[] = {
-    { "glock1", "weapons/pl_gun3.wav", 0, 3, 1, 2, 1 },
-    { "glock2", "weapons/pl_gun3.wav", 0, 3, 1, 2, 1 },
-    { "mp5", "weapons/hks%d.wav", 3, 5, 3, 2, 1 },
-    { "mp52", "weapons/glauncher%d.wav", 2, 2, 1, 10, 0 },
-    { "shotgun1", "weapons/sbarrel1.wav", 0, 1, 1, 5, 6 },
-    { "shotgun2", "weapons/dbarrel1.wav", 0, 2, 1, 10, 12 },
-    { "python", "weapons/357_shot%d.wav", 2, 2, 1, 10, 1 },
-    { "crossbow1", "weapons/xbow_fire1.wav", 0, 4, 1, 2, 0 },
-    { "crossbow2", "weapons/xbow_fire1.wav", 0, 4, 1, 2, 0 },
-    { "rpg", "weapons/rocketfire1.wav", 0, 3, 1, 5, 0 },
-    { "gauss", "weapons/gauss2.wav", 0, 6, 1, 2, 1 },
-    { "gaussspin", "ambience/pulsemachine.wav", 0, -1, 0, 0, 0 },
-    { "egon_fire", "weapons/egon_windup2.wav", 0, 5, 4, 0, 0 },
-    { "egon_stop", "weapons/egon_off1.wav", 0, 0, 1, 0, 0 },
-    { "firehornet", "agrunt/ag_fire%d.wav", 3, 5, 1, 2, 0 },
-    { "snarkfire", NULL, 0, 5, 1, 0, 0 },
-    { "tripfire", NULL, 0, 6, 1, 0, 0 },
-    { "crowbar", "weapons/cbar_miss1.wav", 0, 4, 1, 0, 0 },
-    { "train", NULL, 0, -1, 0, 0, 0 }
+    { "glock1", "weapons/pl_gun3.wav", 0, 3, 1, 2, 1, 1 },
+    { "glock2", "weapons/pl_gun3.wav", 0, 3, 1, 2, 1, 1 },
+    { "mp5", "weapons/hks%d.wav", 3, 5, 3, 2, 1, 1 },
+    { "mp52", "weapons/glauncher%d.wav", 2, 2, 1, 10, 0, 0 },
+    { "shotgun1", "weapons/sbarrel1.wav", 0, 1, 1, 5, 6, 2 },
+    { "shotgun2", "weapons/dbarrel1.wav", 0, 2, 1, 10, 12, 3 },
+    { "python", "weapons/357_shot%d.wav", 2, 2, 1, 10, 1, 0 },
+    { "crossbow1", "weapons/xbow_fire1.wav", 0, 4, 1, 2, 0, 0 },
+    { "crossbow2", "weapons/xbow_fire1.wav", 0, 4, 1, 2, 0, 0 },
+    { "rpg", "weapons/rocketfire1.wav", 0, 3, 1, 5, 0, 0 },
+    { "gauss", "weapons/gauss2.wav", 0, 6, 1, 2, 1, 0 },
+    { "gaussspin", "ambience/pulsemachine.wav", 0, -1, 0, 0, 0, 0 },
+    { "egon_fire", "weapons/egon_windup2.wav", 0, 5, 4, 0, 0, 0 },
+    { "egon_stop", "weapons/egon_off1.wav", 0, 0, 1, 0, 0, 0 },
+    { "firehornet", "agrunt/ag_fire%d.wav", 3, 5, 1, 2, 0, 0 },
+    { "snarkfire", NULL, 0, 5, 1, 0, 0, 0 },
+    { "tripfire", NULL, 0, 6, 1, 0, 0, 0 },
+    { "crowbar", "weapons/cbar_miss1.wav", 0, 4, 1, 0, 0, 0 },
+    { "train", NULL, 0, -1, 0, 0, 0, 0 }
 };
 
 static void
@@ -1233,6 +1272,21 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 	if (ev->shots || ev->kick) {
 	    VectorMA(eye, 16, f, end);
 	    HL_Light(end, 200, 0.05f, ent);
+	}
+	for (j = 1; j <= ev->shells; j++) {
+	    /* (a shotgun's second and third are its one or two) */
+	    const int shell = HL_ModelIndex(ev->shells > 1 ? "models/shotgunshell.mdl"
+					    : "models/shell.mdl", false);
+	    const float side = HL_RandomFloat(50, 70), high = HL_RandomFloat(100, 150);
+	    vec3_t vel;
+	    int k;
+	    if (ev->shells > 1 && j == 1)
+		continue;
+	    for (k = 0; k < 3; k++) {
+		end[k] = eye[k] - u[k] * 12 + f[k] * 20 + r[k] * 4;
+		vel[k] = EV1(who)->velocity[k] + r[k] * side + u[k] * high + f[k] * 25;
+	    }
+	    HL_Shell(shell, end, vel, angles[YAW], ev->shells > 1 ? 2 : 1, 2.5f);
 	}
 	for (j = 0; j < ev->shots; j++) {
 	    const float spread = ev->shots > 1 ? 0.08f : 0.01f;
@@ -1442,6 +1496,7 @@ HL_ClientNewMap(void)
 	cl_entities[i].colormap = vid.colormap;
     HL_HudNewMap();
     HL_DecalsNewMap();
+    HL_PiecesNewMap();
     if (!hl_sentences)
 	hl_sentences = (char *)HL_LoadFilePm("sound/sentences.txt", 0, &len);
 }
@@ -1576,6 +1631,11 @@ void
 HL_ClientMoreState(state_t *st, int version)
 {
     int i, j;
+
+    if (version < 6)
+	HL_PiecesNewMap();
+    else
+	HL_PiecesState(st);
 
     if (version < 4) {		/* (all of them spoke alike) */
 	for (i = 0; i < HL_VOICES; i++)
@@ -2302,6 +2362,7 @@ HL_ReadFromServer(void)
     }
     HL_ShowBeams();
     HL_ShowSprites();
+    HL_ShowPieces();
     HL_Speak();
     S_FollowSounds(HL_WhereIs);
     CL_UpdateTEnts();

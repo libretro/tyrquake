@@ -124,7 +124,8 @@ static int frames, settled = -1;	/* those of the level before there is a player 
 static int ruled, moves, crated;
 static hl_edict_t *turner, *crate, *speaker;
 static int making;
-static int beam;
+static int beam, smoke;
+static int lost;			/* so many more frames: "test_reload" */
 
 static hl_edict_t *Thing(const float *at, int solid, int movetype, const float *mins,
 			 const float *maxs)
@@ -312,6 +313,8 @@ static int Spawn(hl_edict_t *e)
     if (o->kind == BOX) {
 	eng.precache_model("models/test.mdl");
 	eng.set_model(e, "models/test.mdl");
+	eng.alert_message(1, "TEST bodies %d\n",
+			  eng.model_frames(eng.model_index("models/test.mdl")));
 	eng.precache_sound("test.wav");
 	eng.precache_sound("loop.wav");
 	eng.precache_sound("tick.wav");
@@ -321,7 +324,9 @@ static int Spawn(hl_edict_t *e)
 	eng.set_origin(e, E1(e)->origin);
     }
     if (o->kind == WORLD) {
+	lost = 0;
 	beam = eng.precache_model("sprites/beam.spr");
+	smoke = eng.precache_model("sprites/smoke.spr");
 	/* (many levels have more models between them than any has) */
 	if (eng.cvar_get_float("test_many") > 0) {
 	    static char many[300][16];
@@ -634,6 +639,41 @@ static void Glow(hl_edict_t *e)
 	E2(b)->scale = 1;
     }
 }
+/* What flies about for a while, in front of him.  "test_smoke": what an
+ * explosion leaves; "test_shell": one that falls; "test_broken": a pane;
+ * "test_bubbles": two, that rise */
+static void Pieces(hl_edict_t *e, int type)
+{
+    static const float add[] = { -32, 130, 0, 32, 180, 40 }, front[] = { 0, 90, -2 };
+    int i;
+    eng.message_begin(0, 23, 0, 0);
+    eng.write_byte(type);
+    for (i = 0; i < (type == 113 ? 6 : 3); i++)
+	eng.write_coord(E1(e)->origin[i % 3] + (type == 113 ? add[i] : type == 5 ? front[i]
+							: i ? i == 1 ? 120 : 16 : 0));
+    if (type == 5) {
+	eng.write_short(smoke);
+	eng.write_byte(8);
+	eng.write_byte(1);
+    } else if (type == 113) {
+	eng.write_coord(120);
+	eng.write_short(smoke);
+	eng.write_byte(8);
+	eng.write_coord(40);
+    } else {
+	for (i = 0; i < 3; i++)
+	    eng.write_coord(type == 108 ? 16 : i == 2 ? 100 : 0);
+	for (i = 0; type == 108 && i < 3; i++)
+	    eng.write_coord(0);
+	eng.write_byte(type == 108 ? 4 : 0);
+	eng.write_short(eng.model_index("models/test.mdl"));
+	eng.write_byte(type == 108 ? 3 : 1);
+	eng.write_byte(15);
+	if (type == 108)
+	    eng.write_byte(1);
+    }
+    eng.message_end();
+}
 static void Command(hl_edict_t *e)
 {
     static const int weapon[] = { 2, 90, 255, 255, 1, 1, 2, 0 }, current[] = { 1, 2, 30 };
@@ -644,6 +684,26 @@ static void Command(hl_edict_t *e)
     int far_y = (int)(E1(e)->origin[1] + 400) * 8, x = (int)E1(e)->origin[0] * 8;
     if (Same(eng.cmd_argv(0), "test_mark")) {
 	Mark(e);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_reload")) {	/* as theirs, of one who died */
+	lost = 100;
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_smoke")) {
+	Pieces(e, 5);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_shell")) {
+	Pieces(e, 106);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_broken")) {
+	Pieces(e, 108);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_bubbles")) {
+	Pieces(e, 113);
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_beam")) {
@@ -781,6 +841,8 @@ static void Busy(void)
     static const int none[1] = { 0 };
     int i;
     frames++;
+    if (lost > 0 && lost--)
+	eng.server_command("reload\n");
     if (again)
 	Tell("ResetHUD", 0, 1, none);
     again = 0;

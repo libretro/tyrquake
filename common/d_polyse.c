@@ -203,7 +203,7 @@ void D_PolysetScanLeftEdge(int height);
 extern int coloredlights;
 
 /* How the model is drawn, as render.h has it; but for 0 it is drawn here */
-int d_polyset_holes;
+int d_polyset_holes, d_polyset_over;
 qboolean d_polyset_own;	/* the skin's bytes are its own: none shine */
 
 static void D_DrawSubdiv(void);
@@ -247,6 +247,12 @@ D_PolysetPixels(void)
    int x0 = vid.width, y0 = vid.height, x1 = 0, y1 = 0;
    int i, j;
 
+   if (d_polyset_holes >= ALIAS_MIX)
+   {
+      if (!GpuPixels_Room(0, GPU_PIXEL_BLEND))
+         GpuWalls_Give();
+      return;
+   }
    if (d_polyset_holes >= ALIAS_HOLEY)
    {
       if (!GpuPixels_Room(0, GPU_PIXEL_TINT) || !GpuPixels_Room(0, GPU_PIXEL_OVER))
@@ -1177,6 +1183,61 @@ static void D_PolysetDrawSpansOver(spanpackage_t *pspanpackage)
    } while (pspanpackage->count != -999999);
 }
 
+/* Half-Life's that are seen through; nothing is hidden by them */
+static void D_PolysetDrawSpansMix(spanpackage_t *span)
+{
+   const int hole = d_polyset_holes == ALIAS_MIX_HOLES ? 255 : -1;
+   const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
+
+   for (; span->count != -999999; span++)
+   {
+      int lcount = d_aspancount - span->count;
+      const int at      = (int)((byte *)span->pdest - (byte *)d_viewbuffer);
+      const int y       = at / screenwidth;
+      int x             = at - y * screenwidth;
+      byte *lpdest      = (byte *)span->pdest;
+      const byte *lptex = span->ptex;
+      const int16_t *lpz = span->pz;
+      int lsfrac = span->sfrac, ltfrac = span->tfrac, llight = span->light;
+      int lzi = span->zi;
+
+      errorterm += erroradjustup;
+      if (errorterm >= 0)
+      {
+         d_aspancount += d_countextrastep;
+         errorterm -= erroradjustdown;
+      }
+      else
+         d_aspancount += ubasestep;
+
+      for (; lcount > 0; lcount--, x++, lpdest++, lpz++)
+      {
+         if (*lptex != hole && (gpu_walls.on || (lzi >> 16) >= *lpz))
+         {
+            const byte pix = ((const byte *)acolormap)[*lptex
+               + ((llight + dtab[y & 3][x & 3]) & 0xFF00)];
+
+            if (gpu_walls.on)
+               GpuPixels_Put(x, y, GPU_PIXEL_BLEND | pix, lzi >> 16, d_polyset_over);
+            else
+               *lpdest = D_MixOver(pix, *lpdest);
+         }
+         lzi     = (int)((unsigned)lzi + (unsigned)r_zistepx);
+         llight += r_lstepx;
+         lptex  += a_ststepxwhole;
+         lsfrac += a_sstepxfrac;
+         lptex  += lsfrac >> 16;
+         lsfrac &= 0xFFFF;
+         ltfrac += a_tstepxfrac;
+         if (ltfrac & 0x10000)
+         {
+            lptex  += r_affinetridesc.skinwidth;
+            ltfrac &= 0xFFFF;
+         }
+      }
+   }
+}
+
 /* The same for a skin with holes */
 static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
 {
@@ -1472,6 +1533,8 @@ static void D_PolysetDrawSpans(spanpackage_t *spans, int v)
 {
    if (polyset_rows)
       D_PolysetHandRows(spans, v);
+   else if (d_polyset_holes >= ALIAS_MIX)
+      D_PolysetDrawSpansMix(spans);
    else if (d_polyset_holes >= ALIAS_HOLEY)
       D_PolysetDrawSpansOver(spans);
    else if (d_polyset_holes == ALIAS_HOLES)

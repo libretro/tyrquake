@@ -209,6 +209,10 @@ def hud(out):
     # what a beam is of: light down its middle, dark at its sides
     beam = bytes(255 - abs(x * 2 - 15) * 16 for y in range(16) for x in range(16))
     open(out + "/sprites/beam.spr", "wb").write(sprite([(16, 16, beam)]))
+    # smoke: how much of white, none at all in its corners
+    round_ = bytes(max(0, 255 - ((2 * x - 31) ** 2 + (2 * y - 31) ** 2) // 4)
+                   for y in range(32) for x in range(32))
+    open(out + "/sprites/smoke.spr", "wb").write(sprite([(32, 32, round_)], 2))
     open(out + "/sprites/hud.txt", "w").write("%d\n%s" % (parts.count("\n"), parts))
     open(out + "/sprites/weapon_test.txt", "w").write("%d // two sizes\n%s" % (arts.count("\n"), arts))
     # what can be left on a wall: the second is a red square, all but its edge

@@ -710,7 +710,7 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
         "developer 1\nmap hltest1\n${W100}save t1\n${W100}load t1\n" --frames 260
     status=$?
     [ "$(grep -c "TEST sums ${SUMS}" "${OUT}/log")" = 3 ] || status=1
-    for line in "TEST curves 0" "TEST words one -2 3.250 4 5a" \
+    for line in "TEST curves 0" "TEST bodies 3" "TEST words one -2 3.250 4 5a" \
                 'TEST spawn test_clock "hltest2" at 10 -20 30' \
                 "TEST settled in 2, told 0" "TEST stands on 0" \
                 "TEST rules 0$" "TEST later 0$" \
@@ -735,6 +735,12 @@ if [ -n "${CORE_NOSOCK:-}" ]; then
         && grep -q "TEST thought .* on hltest2" "${OUT}/log"
     hl_ok $? "a saved game in a new core"
     KEEP_SAVE=""
+    # One who died asks for his last saved game all the time: once is enough
+    # (and where he starts is a way to the next level)
+    hl_run "${CORE_NOSOCK}" open.iso said \
+        "developer 1\nmap hltest1\n${W10}${W10}${W10}${W10}test_reload\n${W100}" --frames 300 \
+        && [ "$(grep -c "TEST spawn test_clock" "${OUT}/log")" -le 3 ]
+    hl_ok $? "a level begins again once"
 fi
 # The ways through a level that came without them, which the library makes in
 # one think of 8 million steps: over many frames, with nothing to be saved
@@ -1019,6 +1025,7 @@ SAY="test_snd 1 2 !TALK"
 hl_heard "a word that is higher and cut" 400 "${SAY}0 100 80 0 100\n" 441:1
 hl_heard "a sentence that is lower and cut, and a word that is not lower" 500 "${SAY}1 100 80 0 100\n" 110:2 220:1
 hl_heard "a word that is squeezed" 400 "${SAY}2 100 80 0 100\n" +:2
+hl_heard "a shell that lands" 300 "test_shell\n" 551
 STATES="--run-ahead 2 --state-check 7"
 hl_heard "the same with states loaded all along" 500 "${SAY}1 100 80 0 100\n" 110:2 220:1
 STATES=
@@ -1095,6 +1102,29 @@ EOF
         hl_ok $? "$([ ${what} = fade ] && echo "a fade to red" || echo "words on a fade to black"), ${how}"
     done
 done
+# What flies about: smoke has no corners, what is broken is seen through, and
+# all of it is gone in the end, also of a state that is loaded all along
+hl_flies() {        # <what it is told> <when> <after> <least> <most> <what> <arguments...>
+    told="$1"; at="$2"; after="$3"; least="$4"; most="$5"; what="$6"; shift 6
+    for n in 0 1; do
+        hl_run "${CORE}" open.iso "flies$n" \
+            "scr_conspeed 9999\nr_drawviewmodel 0\nr_drawentities 1\nmap hltest2\n${W60}$([ $n = 0 ] || echo "${told}")\n" \
+            --frames $((after + 1)) --near 3 --dump "${at},${after}" "$@" || break
+    done && python3 tools/flies_check.py "${OUT}/play/flies" "${at}" "${after}" "${least}" "${most}" > "${OUT}/log" 2>&1
+    hl_ok $? "${told}, ${what}"
+}
+for how in software compute vulkan opengl; do
+    case ${how} in
+        software) set -- --opt tyrquake_renderer=software --run-ahead 1 --state-check 7 ;;
+        compute)  set -- ${VK} --opt tyrquake_compute_rendering=enabled ;;
+        vulkan)   set -- ${VK} ;;
+        opengl)   set -- --glcore --opt tyrquake_renderer=opengl ;;
+    esac
+    hl_flies test_smoke   75 240 0.5 0.85 "${how}" "$@"
+    hl_flies test_shell   75 240 0.3 1 "${how}" "$@"
+    hl_flies test_broken  75 300 0.3 1 "${how}" "$@"
+    hl_flies test_bubbles 90 400 0.02 0.8 "${how}" "$@"
+done
 # (an image has no tracks: they can lie with what is saved)
 rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/valve/media"
 cp "${OUT}/play/installed/valve/media/Half-Life01.mp3" "${OUT}/save/valve/media/Half-Life12.mp3"
@@ -1127,6 +1157,9 @@ hl_exact "a beam"                 "${SCENE}${W100}test_beam\n"
 # (what an edge of a face has no other for is no row of it)
 hl_exact "lightning"              "${SCENE}${W100}test_bolts\n"
 hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
+hl_exact "smoke"                  "${SCENE}${W100}test_smoke\n"
+hl_exact "what is broken"         "${SCENE}${W100}test_broken\n"
+hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
 # What is seen through hides nothing that is behind it, nor cuts it
 hl_exact "grates behind grates"   "${SCENE}${W100}test_panes\n"

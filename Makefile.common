@@ -191,6 +191,7 @@ SOURCES_C += \
 	$(CORE_DIR)/common/hl_font.c \
 	$(CORE_DIR)/common/hl_game.c \
 	$(CORE_DIR)/common/hl_hud.c \
+	$(CORE_DIR)/common/hl_pieces.c \
 	$(CORE_DIR)/common/hl_move.c \
 	$(CORE_DIR)/common/hl_net.c \
 	$(CORE_DIR)/common/hl_phys.c \

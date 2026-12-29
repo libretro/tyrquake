@@ -40,7 +40,6 @@ extern float aliasxscale, aliasyscale, aliasxcenter, aliasycenter;
 extern affinetridesc_t r_affinetridesc;
 extern void *acolormap;
 extern float ziscale;
-extern int d_polyset_holes;
 
 static finalvert_t studio_final[STUDIO_CORNERS];
 static auxvert_t studio_aux[STUDIO_CORNERS];
@@ -137,6 +136,10 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 
     /* (what the rasteriser does by the pixel is one light for all here) */
     d_polyset_holes = (mesh->flags & STUDIO_MASKED) ? ALIAS_HOLES : ALIAS_PLAIN;
+    if (R_IsGlass(e)) {
+	d_polyset_over = D_MixStart(e->look);
+	d_polyset_holes = d_polyset_holes == ALIAS_HOLES ? ALIAS_MIX_HOLES : ALIAS_MIX;
+    }
     r_affinetridesc.numtriangles = 1;
     for (i = 0; i + 2 < mesh->numindices; i += 3) {
 	const int *t = &mesh->indices[i];

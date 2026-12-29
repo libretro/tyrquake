@@ -293,6 +293,15 @@ static void R_SetupAndDrawSprite(void)
 R_DrawSprite
 ================
 */
+/* Of one whose texels say how much they cover */
+static void R_SpriteCovers(const msprite_t *sprite)
+{
+   if (!sprite->covers)
+      return;
+   r_spritelook.mode = r_spritelook.mode == SPRITE_ADD ? SPRITE_COVER_ADD : SPRITE_COVER;
+   memcpy(r_spritelook.cover, sprite->cover, 3);
+}
+
 void R_DrawSprite(const entity_t *e)
 {
    int i;
@@ -314,6 +323,15 @@ void R_DrawSprite(const entity_t *e)
       if (!look->color[0] && !look->color[1] && !look->color[2])
          memset(r_spritelook.color, 255, 3);
    }
+
+   if (psprite->covers && r_spritelook.mode == SPRITE_SOLID)
+   {
+      r_spritelook.alpha = look && look->rendermode ? look->alpha : 255;
+      memset(r_spritelook.color, 255, 3);
+      if (look && (look->color[0] || look->color[1] || look->color[2]))
+         memcpy(r_spritelook.color, look->color, 3);
+   }
+   R_SpriteCovers(psprite);
 
    r_spritedesc.pspriteframe = Mod_GetSpriteFrame(e, psprite, cl.time + e->syncbase);
 
@@ -670,6 +688,7 @@ void R_DrawBeams(void)
       sprite_height = r_spritedesc.pspriteframe->height;
       r_spritelook.mode = (b->flags & HL_BEAM_SOLID) ? SPRITE_MIX : SPRITE_ADD;
       memcpy(r_spritelook.color, b->color, 3);
+      R_SpriteCovers((const msprite_t *)b->sprite->cache.data);
       if (b->shape == HL_BEAM_LINE)
          R_DrawBeamLine(b);
       else

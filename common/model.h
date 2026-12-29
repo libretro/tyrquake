@@ -291,6 +291,10 @@ typedef struct {
     int maxheight;
     int numframes;
     float beamlength;		/* remove? */
+    /* Half-Life's that are of one colour, and say of each texel how much of
+     * what is there it covers, 254 at most, 255 is nothing */
+    qboolean covers;
+    byte cover[3];
     mspriteframedesc_t frames[1];	/* variable sized */
 } msprite_t;
 
