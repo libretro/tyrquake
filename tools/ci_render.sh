@@ -454,6 +454,23 @@ if [ -n "${CORE_DEKO3D:-}${CORE_METAL:-}${CORE_D3D9:-}${CORE_D3D11:-}${CORE_D3D1
     as_vulkan "sky"         'map start\n' 160 60,100,159
     as_vulkan "translucent" 'r_liquidblend 1\nr_lavaalpha 0.6\nplaydemo demo3\n' 300 150,285
 fi
+# Fixed function has the sky on a dome, and it is the shaders'
+CFG='map start\n+lookup\n'
+run "opengl, fixed function" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed \
+    --opt tyrquake_resolution=320x240 --frames 160 --near 4 --dump 60,159 --out "${OUT}/dome_f"
+run "vulkan rasteriser, the sky" "" ${VK} \
+    --opt tyrquake_resolution=320x240 --frames 160 --near 4 --dump 60,159 --out "${OUT}/dome_v"
+for n in 00060 00159; do
+    if python3 tools/frames_near.py "${OUT}/dome_v_${n}.ppm" "${OUT}/dome_f_${n}.ppm" 0.2 > "${OUT}/log" 2>&1; then
+        echo "ok    fixed function's sky is Vulkan's, frame ${n}"
+    else
+        echo "FAIL  fixed function's sky is Vulkan's, frame ${n}"
+        tail -5 "${OUT}/log"
+        fail=1
+    fi
+done
+rm -f "${OUT}"/dome_*
+CFG='playdemo demo1\n'
 run "opengl, core profile"              "" --glcore --opt tyrquake_renderer=opengl \
     --expect opengl
 run "opengl, compatibility profile"     "" --gl --opt tyrquake_renderer=opengl \
@@ -634,8 +651,8 @@ fi
 hl_run() {          # <core> <content> <name> <commands> <arguments...>
     core="$1"; content="$2"; name="$3"; cmds="$4"; shift 4
     [ -n "${KEEP_SAVE:-}" ] || rm -rf "${OUT}/save"
-    mkdir -p "${OUT}/save/valve"
-    printf '%b' "${cmds}" > "${OUT}/save/valve/autoexec.cfg"
+    mkdir -p "${OUT}/save/${GAME_DIR:-valve}"
+    printf '%b' "${cmds}" > "${OUT}/save/${GAME_DIR:-valve}/autoexec.cfg"
     "${HL}" "${core}" "${OUT}/play/${content}" --quiet --save "${OUT}/save" \
         --opt tyrquake_resolution=320x240 --out "${OUT}/play/${name}" "$@" \
         > "${OUT}/log" 2>&1
@@ -855,6 +872,25 @@ hl_hud() {          # <renderer> <size> <content> <word for hud_check> <argument
             ${word} > "${OUT}/log" 2>&1
     hl_ok $? "its numbers, ${size} ${what}${word:+, without pictures}"
 }
+# Blue Shift's are blue, which goes by the name of its directory
+mkdir -p "${OUT}/play/blue"
+cp -R "${OUT}/play/installed/valve" "${OUT}/play/blue/valve"
+cp -R "${OUT}/play/installed/valve" "${OUT}/play/blue/bshift"
+hl_blue() {         # <renderer> <arguments...>
+    what="$1"; shift
+    GAME_DIR=bshift
+    hl_run "${CORE}" blue/bshift/pak0.pak hud0 "${SCENE}${W100}" --frames 121 --near 2 --dump 120 "$@" \
+        && hl_run "${CORE}" blue/bshift/pak0.pak hud1 "${SCENE}${W100}test_show\n" --frames 121 --near 2 \
+            --dump 120 "$@" \
+        && python3 tools/hud_check.py "${OUT}/play/hud0_00120.ppm" "${OUT}/play/hud1_00120.ppm" \
+            blue > "${OUT}/log" 2>&1
+    hl_ok $? "Blue Shift's numbers, ${what}"
+    GAME_DIR=""
+}
+hl_blue "vulkan rasteriser" ${VK}
+on_d3d9 hl_blue "d3d9"
+on_d3d11 hl_blue "d3d11"
+on_d3d12 hl_blue "d3d12"
 # Among several the pad's R3 shows the score, and the letters can be read;
 # with what R3 was in older settings too.
 hl_score() {        # <renderer> <arguments...>

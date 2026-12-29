@@ -5,8 +5,8 @@
  * core option when the context comes up:
  *
  *   fixed  OpenGL 1.x fixed function: two texture units combined by the
- *          texture environment.  No liquid warp, one sky layer, no
- *          fullbright texels and no gamma: what the pipeline can do.
+ *          texture environment.  No liquid warp and no gamma: what the
+ *          pipeline can do.
  *   arb2   ARB_vertex_program / ARB_fragment_program assembly.
  *   glsl   GLSL, as version 1.10 on a compatibility context or 3.30 on
  *          a core profile one.
@@ -228,6 +228,7 @@ static qboolean  gl_core, gl_have_vbo, gl_have_combine, gl_have_multitex;
 static gl_tex_t  gl_tex[HW_MAX_TEXTURES];
 static gl_vb_t   gl_vbs[GL_MAX_VBS];
 static GLuint    gl_stream_vb, gl_stream_ib, gl_vao;
+static hw_vertex_t *gl_dome;     /* fixed function's sky, and its triangles */
 static GLuint    gl_arb_vp[2], gl_arb_fp[HW_FS_COUNT];
 static gl_glsl_t gl_glsl[HW_PIPE_COUNT];
 static int       gl_w, gl_h;
@@ -868,8 +869,6 @@ static void gl_set_consts(const hw_consts_t *in, int pipe)
         gl.LoadMatrixf(c.mvp);
         gl.MatrixMode(GL_TEXTURE);
         gl.LoadIdentity();
-        if (hw_pipe_desc[pipe].fs == HW_FS_SKY)
-            gl.Translatef(c.eye_time[3] * 0.0625f, c.eye_time[3] * 0.0625f, 0.0f);
         gl.MatrixMode(GL_MODELVIEW);
         gl.Color4f(c.color[0], c.color[1], c.color[2],
                    hw_pipe_desc[pipe].fs == HW_FS_TURB ? c.params[0] : c.color[3]);
@@ -907,11 +906,13 @@ static void gl_set_pipe(int pipe)
     else
     {
         /* Unit 1 is the lightmap, on lit world surfaces only. */
+        const GLboolean seen = pipe != HW_PIPE_SKY;     /* (gl_draw_dome) */
         int lightmap = (pipe == HW_PIPE_WORLD);
         int vcolor   = (pipe == HW_PIPE_ALIAS || pipe == HW_PIPE_SPRITE
                      || pipe == HW_PIPE_SHADOW || pipe == HW_PIPE_2D
                      || pipe == HW_PIPE_OVER || pipe == HW_PIPE_ADD
                      || pipe == HW_PIPE_2D_ADD);
+        gl.ColorMask(seen, seen, seen, seen);
         if (gl_have_multitex)
         {
             gl.ActiveTexture(GL_TEXTURE0 + 1);
@@ -956,6 +957,104 @@ static void gl_set_pipe(int pipe)
     }
 }
 
+/* Fixed function's sky.  What the shaders ask at each pixel, where on its two
+ * layers one looks, is asked at the corners of a dome about the eye: that is
+ * drawn before all else, and the surfaces the sky is seen through only leave
+ * their depth. */
+#define GL_DOME_ROWS    24      /* from the horizon up, and as many down */
+#define GL_DOME_COLUMNS 96
+#define GL_DOME_VERTS   ((2 * GL_DOME_ROWS + 1) * (GL_DOME_COLUMNS + 1))
+#define GL_DOME_INDICES (2 * GL_DOME_ROWS * GL_DOME_COLUMNS * 6)
+
+static qboolean gl_dome_create(void)
+{
+    hw_vertex_t *v;
+    unsigned *index;
+    int i, j;
+
+    gl_dome = (hw_vertex_t *)calloc(1, GL_DOME_VERTS * sizeof(hw_vertex_t)
+                                       + GL_DOME_INDICES * sizeof(unsigned));
+    if (!gl_dome)
+        return false;
+    v     = gl_dome;
+    index = (unsigned *)(gl_dome + GL_DOME_VERTS);
+    for (j = -GL_DOME_ROWS; j <= GL_DOME_ROWS; j++)
+    {
+        /* (how far from the layer's middle, and how high that is seen) */
+        const float along = cosf(abs(j) * (float)(M_PI / 2) / GL_DOME_ROWS);
+        const float high  = sinf(j * (float)(M_PI / 2) / GL_DOME_ROWS) / 3.0f;
+        const float scale = 64.0f / sqrtf(along * along + high * high);
+
+        for (i = 0; i <= GL_DOME_COLUMNS; i++, v++)
+        {
+            const float x = cosf(i * (float)(M_PI * 2) / GL_DOME_COLUMNS) * along;
+            const float y = sinf(i * (float)(M_PI * 2) / GL_DOME_COLUMNS) * along;
+
+            v->pos[0] = x * scale;
+            v->pos[1] = y * scale;
+            v->pos[2] = high * scale;
+            v->st[0]  = x * (378.0f / 128.0f);
+            v->st[1]  = y * (378.0f / 128.0f);
+            if (j < GL_DOME_ROWS && i < GL_DOME_COLUMNS)
+            {
+                const unsigned at = (unsigned)(v - gl_dome);
+
+                *index++ = at;
+                *index++ = at + 1;
+                *index++ = at + GL_DOME_COLUMNS + 1;
+                *index++ = at + 1;
+                *index++ = at + GL_DOME_COLUMNS + 2;
+                *index++ = at + GL_DOME_COLUMNS + 1;
+            }
+        }
+    }
+    return true;
+}
+
+static void gl_draw_dome(const hw_draw_t *d)
+{
+    const hw_consts_t *in = &gl_consts[d->consts];
+    const float *eye = in->eye_time;
+    float m[16];
+    int i;
+
+    memcpy(m, in->mvp, sizeof(m));
+    for (i = 0; i < 4; i++)
+        m[12 + i] += m[i] * eye[0] + m[4 + i] * eye[1] + m[8 + i] * eye[2];
+    for (i = 0; i < 4; i++)
+        m[i * 4 + 2] = 2.0f * m[i * 4 + 2] - m[i * 4 + 3];
+
+    if (gl_have_vbo)
+    {
+        gl.BindBuffer(GL_ARRAY_BUFFER, 0);
+        gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0);
+    }
+    gl_set_arrays(gl_dome);
+    gl.ColorMask(1, 1, 1, 1);
+    gl.Disable(GL_DEPTH_TEST);
+    gl.Disable(GL_CULL_FACE);
+    gl.Disable(GL_ALPHA_TEST);
+    gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    gl.MatrixMode(GL_PROJECTION);
+    gl.LoadMatrixf(m);
+    for (i = 0; i < 2; i++)
+    {
+        const float moved = eye[3] * (i ? 0.125f : 0.0625f);
+
+        gl.MatrixMode(GL_TEXTURE);
+        gl.LoadIdentity();
+        gl.Translatef(moved - floorf(moved), moved - floorf(moved), 0.0f);
+        gl.BindTexture(GL_TEXTURE_2D, gl_tex[i ? d->tex1 : d->tex0].id);
+        if (i)
+            gl.Enable(GL_BLEND);
+        gl.DrawElements(GL_TRIANGLES, GL_DOME_INDICES, GL_UNSIGNED_INT,
+                        gl_dome + GL_DOME_VERTS);
+    }
+    gl.Enable(GL_ALPHA_TEST);
+    if (gl_have_vbo)
+        gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_stream_ib);
+}
+
 static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_verts, unsigned num_indices,
                            unsigned num_consts, const int *scissor)
@@ -965,6 +1064,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
     int input = HW_IN_VERTEX, cur_buf = -2;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
+    const unsigned first = gl_mode == GLM_FIXED ? 0 : num_draws;
+    qboolean dome = false;
     const unsigned *index_base = gl_indices;
 
     (void)num_consts;
@@ -1019,15 +1120,17 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
         }
     }
 
-    for (i = 0; i < num_draws; i++)
+    for (i = first; i < 2 * num_draws; i++)
     {
-        const hw_draw_t *d = &draws[i];
+        const hw_draw_t *d = &draws[i % num_draws];
         int sc = (d->flags & HW_DRAW_SCISSOR) ? 1 : 0;
 
         if (d->tex0 < 0 || d->tex1 < 0 || !gl_tex[d->tex0].used || !gl_tex[d->tex1].used)
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || (!gl_vbs[d->vb].buf && !gl_vbs[d->vb].mem)))
             continue;
+        if (gl_mode == GLM_FIXED && (d->pipe == HW_PIPE_SKY) != (i < num_draws))
+            continue;           /* (the sky first) */
         if (d->pipe != cur_pipe)
         {
             gl_set_pipe(d->pipe);
@@ -1051,6 +1154,13 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
             else
                 gl.Scissor(0, 0, gl_w, gl_h);
             cur_sc = sc;
+        }
+        if (gl_mode == GLM_FIXED && d->pipe == HW_PIPE_SKY && !dome)
+        {
+            dome = true;
+            gl_draw_dome(d);
+            gl_set_pipe(d->pipe);
+            cur_t0 = -1;
         }
         if (input == HW_IN_POSES)
         {
@@ -1276,6 +1386,8 @@ static void gl_resources_destroy(void)
     memset(gl_glsl, 0, sizeof(gl_glsl));
     gl_arb_vp[0] = gl_arb_vp[1] = 0;
     memset(gl_arb_fp, 0, sizeof(gl_arb_fp));
+    free(gl_dome);
+    gl_dome = NULL;
     free(gl_verts);
     free(gl_indices);
     free(gl_consts);
@@ -1369,7 +1481,8 @@ static void hwgl_context_reset(void)
     if (gl_core && gl.GenVertexArrays)
         gl.GenVertexArrays(1, &gl_vao);
     if (   (gl_mode == GLM_GLSL && !gl_glsl_create())
-        || (gl_mode == GLM_ARB2 && !gl_arb_create()))
+        || (gl_mode == GLM_ARB2 && !gl_arb_create())
+        || (gl_mode == GLM_FIXED && !gl_dome_create()))
     {
         gl_resources_destroy();
         if (log_cb)

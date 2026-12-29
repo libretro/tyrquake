@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
  * as the level loads.  Where the files are missing the console's letters do.
  */
 
+#include <file/file_path.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -341,7 +342,7 @@ void
 HL_HudNewMap(void)
 {
     static const char *const ours[2] = { "320", "640" };
-    const char *dir = COM_HalfLifeDir(0), *game = dir ? strrchr(dir, '/') : NULL;
+    const char *dir = COM_HalfLifeDir(0), *game = dir ? path_basename(dir) : "";
     byte *file;
     int i, len;
 
@@ -382,7 +383,6 @@ HL_HudNewMap(void)
     Hud_LoadFont();
 
     /* Each of the three has a colour of its own */
-    game = game ? game + 1 : dir ? dir : "";
     hud_color[0] = 255, hud_color[1] = 160, hud_color[2] = 0;
     if (!strcasecmp(game, "gearbox"))
 	hud_color[0] = 0;

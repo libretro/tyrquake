@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""hud_check.py <without.ppm> <with.ppm> [plain]: the same frame of the
+"""hud_check.py <without.ppm> <with.ppm> [plain|blue]: the same frame of the
 tests' game without and with what "test_show" tells (halflife_game.c), whose
-pictures are plain blocks (halflife_level.py).  Each must be where it goes, in
+pictures are plain blocks (halflife_level.py).  blue: as Blue Shift has them.  Each must be where it goes, in
 its colour, and nothing elsewhere.  plain: without the pictures there are
 letters instead."""
 import sys
@@ -30,7 +30,7 @@ def lit(x, y, w, h):
     return [(u, v) for v in range(y, y + h) for u in range(x, x + w)]
 
 
-if len(sys.argv) > 3:
+if sys.argv[3:] == ["plain"]:
     low = [p for p in changed if p[1] > H - 20 * k]
     print("%d pixels changed at the bottom" % len(low))
     sys.exit(not 100 < len(low) < 4000)
@@ -49,6 +49,8 @@ def figure(what, x, y, digit):
 
 
 YELLOW, RED, GREEN, BLUE = (1, 1, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)
+if sys.argv[3:] == ["blue"]:
+    YELLOW = BLUE
 block("cross", 6, base - 1, 12, 12, YELLOW)
 figure("health", 21, base, 7)
 figure("health", 27, base, 3)
