@@ -1419,6 +1419,9 @@ SV_ClientState(state_t *st, client_t *client, int num)
       net_activeconnections += active ? 1 : -1;
       client->netconnection  = active ? Loop_Server() : NULL;
       client->active         = active;
+      client->message.data    = client->msgbuf;
+      client->message.maxsize = sizeof(client->msgbuf);
+      client->message.allowoverflow = true;
    }
    if (!client->active)
       return;

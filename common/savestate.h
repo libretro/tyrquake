@@ -38,6 +38,8 @@ void State_Block(state_t *st, void *p, int n);
 void State_Double(state_t *st, double *p);
 void State_Shorts(state_t *st, short *p, int n);
 void State_Bytes(state_t *st, void *p, int n);
+/* Loading: where so many bytes are in it, for who looks before he takes them */
+const byte *State_Skip(state_t *st, int n);
 /* a string in an array of that size; terminated when it is loaded */
 void State_String(state_t *st, char *s, int size);
 void State_Sizebuf(state_t *st, sizebuf_t *buf);
@@ -46,7 +48,7 @@ void State_Sound(state_t *st, struct sfx_s **sfx);
 /* a number that must be in [lo, hi]: one that is not fails the load */
 void State_Range(state_t *st, int *p, int lo, int hi);
 
-#define STATE_VERSION 8	/* (1 to 7 are read too: see where it is asked) */
+#define STATE_VERSION 9	/* (1 to 8 are read too: see where it is asked) */
 size_t   State_Size(void);
 qboolean State_Save(void *data, size_t size);
 qboolean State_Load(const void *data, size_t size);
@@ -77,6 +79,12 @@ void M_State(state_t *st);		/* menu.c */
 void Cmd_State(state_t *st);		/* cmd.c */
 void Host_State(state_t *st);		/* host.c */
 void Loop_State(state_t *st);		/* net_loop.c */
+void NET_State(state_t *st, qboolean idle, qboolean joined);	/* net_main.c */
+void CL_SignonKeep(void);		/* cl_parse.c */
+void CL_SignonState(state_t *st, qboolean up);
+void CL_SignonDone(void);
+void CL_KeepaliveState(state_t *st);
+void M_SearchState(state_t *st);	/* menu.c */
 void S_State(state_t *st, qboolean older);		/* snd_main.c */
 void BGM_State(state_t *st, int version);	/* bgmusic.c */
 void Sys_State(state_t *st);		/* libretro.c */

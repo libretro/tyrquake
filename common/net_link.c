@@ -51,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "net.h"
 #include "net_link.h"
 #include "quakedef.h"
+#include "savestate.h"
 
 #include "libretro.h"
 
@@ -443,4 +444,51 @@ int Link_GetAddrFromName(const char *name, netadr_t *addr)
 int Link_GetDefaultMTU(void)
 {
     return LINK_MTU;
+}
+
+/* Where the port and its sockets are.  What is on its way over the cable is
+ * the frontend's to keep: it saves and loads the consoles of a session
+ * together, and the cable with them.  Between two frames nothing that came
+ * is still waiting here. */
+void Link_State(state_t *st)
+{
+    unsigned tick[2];
+    int i, port, count = (int)link_count, next = link_next_port;
+
+    tick[0] = (unsigned)(link_tick & 0xffffffffu);
+    tick[1] = (unsigned)(link_tick >> 32);
+    State_Words(st, tick, 2);
+    State_Range(st, &link_me, -1, LINK_BROADCAST_INDEX - 1);
+    State_Range(st, &count, 0, LINK_BROADCAST_INDEX);
+    State_Range(st, &next, 0, 0xffff);
+    State_Range(st, &link_accept, -1, LINK_MAX_SOCKS - 1);
+    for (i = 0; i < LINK_MAX_SOCKS; i++) {
+        port = link_socks[i].port | (link_socks[i].lost ? 0x10000 : 0);
+        State_Range(st, &port, 0, 0x1ffff);
+        link_socks[i].port = (unsigned short)port;
+        link_socks[i].lost = port > 0xffff;
+    }
+    if (!st->loading)
+        return;
+    link_tick        = ((uint64_t)tick[1] << 32) | tick[0];
+    link_count       = (unsigned)count;
+    link_next_port   = (unsigned short)next;
+    link_inbox_count = 0;
+    link_inbox_used  = 0;
+    if (link_accept >= 0 && !link_socks[link_accept].port)
+        link_accept = -1;
+    /* (where the cable is another one now, the next frame finds out:
+     * Link_Membership.  With none there is nobody to find it out from.) */
+    if (!Link_Available() && link_me >= 0) {
+        for (i = 0; i < LINK_MAX_SOCKS; i++)
+            if (link_socks[i].port && i != link_accept)
+                link_socks[i].lost = true;
+        link_me    = -1;
+        link_count = 0;
+    }
+}
+
+qboolean Link_SocketOpen(int socket)
+{
+    return socket >= 0 && socket < LINK_MAX_SOCKS && link_socks[socket].port;
 }

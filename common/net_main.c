@@ -43,7 +43,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "console.h"
 #include "net.h"
 #include "quakedef.h"
+#include "client.h"
 #include "hl_server.h"
+#include "net_dgrm.h"
+#include "net_loop.h"
+#include "savestate.h"
 #include "server.h"
 #include "sys.h"
 #include "zone.h"
@@ -945,6 +949,148 @@ SchedulePollProcedure(PollProcedure *proc, double timeOffset)
 
     proc->next = pp;
     prev->next = proc;
+}
+
+/* ------------------------------------------------------------------ */
+/* Save states                                                         */
+/* ------------------------------------------------------------------ */
+
+static void
+NET_Unschedule(PollProcedure *proc)
+{
+    PollProcedure **pp;
+
+    for (pp = &pollProcedureList; *pp; pp = &(*pp)->next)
+	if (*pp == proc) {
+	    *pp = proc->next;
+	    return;
+	}
+}
+
+static void
+NET_ProcedureState(state_t *st, PollProcedure *proc)
+{
+    PollProcedure *pp;
+    int waits = 0;
+    double at = proc->nextTime;
+
+    for (pp = pollProcedureList; pp; pp = pp->next)
+	if (pp == proc)
+	    waits = 1;
+    State_Range(st, &waits, 0, 1);
+    State_Double(st, &at);
+    if (!st->loading)
+	return;
+    NET_Unschedule(proc);
+    if (waits) {
+	SchedulePollProcedure(proc, at - host_time);
+	proc->nextTime = at;
+    }
+}
+
+/* Lets go of the connections to other consoles, without a word to them */
+void
+NET_CutLink(void)
+{
+    qsocket_t *sock, *next;
+    int i;
+
+    for (sock = net_activeSockets; sock; sock = next) {
+	next = sock->next;
+	if (IS_LOOP_DRIVER(sock->driver))
+	    continue;
+	for (i = 0; i < svs.maxclients; i++)
+	    if (svs.clients[i].netconnection == sock)
+		svs.clients[i].netconnection = NULL;
+	if (cls.netcon == sock)
+	    cls.netcon = NULL;
+	NET_Close(sock);
+    }
+}
+
+/* All of the network's side that is not the loop's (net_loop.c): who is
+ * connected over the cable, and which games are looked for and found.  It
+ * comes after the server's clients, which are told their connections here. */
+void
+NET_State(state_t *st, qboolean idle, qboolean joined)
+{
+    qsocket_t *socks[MAX_SCOREBOARD + 1], *sock;
+    int i, k, n = 0, ref, was = listening;
+
+    State_Double(st, &net_time);
+    if (!st->loading) {
+	for (sock = net_activeSockets; sock; sock = sock->next)
+	    if (!IS_LOOP_DRIVER(sock->driver) && n < MAX_SCOREBOARD + 1)
+		socks[n++] = sock;
+    } else
+	NET_CutLink();
+    State_Range(st, &n, 0, MAX_SCOREBOARD + 1);
+    if (st->loading) {
+	/* (the last of them first: each goes to the head of the list) */
+	for (i = n - 1; i >= 0; i--) {
+	    if (!(sock = net_freeSockets)) {
+		st->failed = true;
+		return;
+	    }
+	    net_freeSockets    = sock->next;
+	    sock->next         = net_activeSockets;
+	    net_activeSockets  = sock;
+	    sock->disconnected = false;
+	    sock->driverdata   = NULL;
+	    /* (closed like any other, should what follows fail) */
+	    sock->driver       = &net_drivers[1];
+	    sock->landriver    = &net_landrivers[0];
+	    sock->socket       = -1;
+	    socks[i]           = sock;
+	}
+    }
+
+    if (idle)
+	State_Range(st, &svs.maxclients, 1, svs.maxclientslimit);
+    State_Range(st, &listening, 0, 1);
+    if (st->loading && listening != was)
+	for (i = 0; i < net_numdrivers; i++) {
+	    net_driver = &net_drivers[i];
+	    if (net_driver->initialized)
+		net_driver->Listen(listening);
+	}
+    Datagram_State(st, socks, n);
+
+    State_Range(st, &net_activeconnections, -MAX_SCOREBOARD, 2 * MAX_SCOREBOARD);
+    if (sv.active)
+	for (i = 0; i < svs.maxclients; i++) {
+	    client_t *client = &svs.clients[i];
+	    ref = -1;
+	    if (!client->active)
+		continue;
+	    if (!st->loading)
+		for (k = 0; k < n; k++)
+		    if (client->netconnection == socks[k])
+			ref = k;
+	    State_Range(st, &ref, -1, n - 1);
+	    if (st->loading)
+		client->netconnection = ref < 0 ? Loop_Server() : socks[ref];
+	}
+    if (joined) {
+	ref = -1;
+	for (k = 0; k < n && !st->loading; k++)
+	    if (cls.netcon == socks[k])
+		ref = k;
+	State_Range(st, &ref, 0, n - 1);
+	if (st->loading)
+	    cls.netcon = n > 0 && !st->failed ? socks[ref] : NULL;
+    }
+
+    State_Word(st, &slistInProgress);
+    State_Word(st, &slistSilent);
+    State_Word(st, &slistLocal);
+    State_Double(st, &slistStartTime);
+    State_Range(st, &slistLastShown, 0, HOSTCACHESIZE);
+    NET_ProcedureState(st, &slistSendProcedure);
+    NET_ProcedureState(st, &slistPollProcedure);
+    State_Range(st, &hostCacheCount, 0, HOSTCACHESIZE);
+    for (i = 0; i < hostCacheCount; i++)
+	Datagram_HostState(st, &hostcache[i]);
 }
 
 /* (forget.h) */

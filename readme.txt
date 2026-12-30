@@ -229,6 +229,8 @@ Multiplayer
   mission-pack episode lists).
 - The same over RetroArch's link cable: New Game or Join a Game, then Link
   Cable. Who joins may do so first, and waits until a game begins.
+  Run-ahead, rewind and save states work there too, for all the consoles
+  of a session together (not yet with Half-Life's games).
 - Local (loopback) games on all platforms.
 
 

@@ -733,6 +733,7 @@ void Host_Frame(float time)
    else if (cls.state >= ca_connected)
       CL_ReadFromServer();
 
+   M_Frame();
    SCR_UpdateScreen();
    if (!H2_Active())
       CL_RunParticles();

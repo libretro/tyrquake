@@ -220,6 +220,120 @@ CL_ParseStartSoundPacket(void)
 static double cl_lastmsg;	/* when it was last sent */
 
 /*
+ * What a server on another console said until the level was there: its
+ * models and sounds, the baselines, what stands still.  A save state of a
+ * game that was joined has it, to come into the same level again where it is
+ * no longer the one that is up (CL_SignonState).
+ */
+#define SIGNON_LOG_SIZE (4 * NET_MAXMESSAGE)
+static byte *signon_log;
+static int signon_used;
+static qboolean signon_short;	/* there was more than there is room for */
+static int signon_last;		/* where the last message begins */
+static qboolean signon_again;	/* they are being read once more */
+
+/* The message in net_message, as it came: its length, and it */
+void
+CL_SignonKeep(void)
+{
+    const int room = (net_message.cursize + 3) & ~3;
+
+    if (sv.active || cls.demoplayback || cls.signon >= SIGNONS)
+	return;
+    if (!signon_log && !(signon_log = (byte *)malloc(SIGNON_LOG_SIZE))) {
+	signon_short = true;
+	return;
+    }
+    if (signon_used + 4 + room > SIGNON_LOG_SIZE) {
+	signon_used  = 0;
+	signon_short = true;
+    }
+    signon_last = signon_used;
+    memset(signon_log + signon_used, 0, 4 + room);
+    signon_log[signon_used]     = (byte)net_message.cursize;
+    signon_log[signon_used + 1] = (byte)(net_message.cursize >> 8);
+    memcpy(signon_log + signon_used + 4, net_message.data, net_message.cursize);
+    signon_used += 4 + room;
+}
+
+/* A level begins, with the message that is being read */
+static void
+CL_SignonBegin(void)
+{
+    if (sv.active || cls.demoplayback || signon_again || !signon_log)
+	return;
+    signon_short = false;
+    signon_used -= signon_last;
+    memmove(signon_log, signon_log + signon_last, signon_used);
+    signon_last = 0;
+}
+
+/* Comes into the level those messages tell of, if it is not the one that is
+ * up.  Nothing is asked of the server for it. */
+void
+CL_SignonState(state_t *st, qboolean up)
+{
+    int used = signon_used, at, size;
+    const byte *now;
+
+    State_Range(st, &used, 0, SIGNON_LOG_SIZE);
+    if (st->failed || (used & 3)) {
+	st->failed = true;
+	return;
+    }
+    if (!st->loading) {
+	if (signon_short)
+	    st->failed = true;
+	else if (used)
+	    State_Bytes(st, signon_log, used);
+	return;
+    }
+    now = State_Skip(st, used);
+    if (!now)
+	return;
+    if (up && !signon_short && signon_used >= used && !memcmp(signon_log, now, used)) {
+	signon_used = signon_last = used;	/* (what came since has not) */
+	return;
+    }
+    if (!signon_log && !(signon_log = (byte *)malloc(SIGNON_LOG_SIZE))) {
+	st->failed = true;
+	return;
+    }
+    memcpy(signon_log, now, used);
+    signon_used = signon_last = used;
+    signon_short = false;
+    cls.state    = ca_connected;
+    cls.signon   = 0;
+    signon_again = true;	/* (off again in CL_SignonDone) */
+    for (at = 0; at < used && cls.state >= ca_connected; at += 4 + ((size + 3) & ~3)) {
+	size = signon_log[at] | (signon_log[at + 1] << 8);
+	if (size > NET_MAXMESSAGE || at + 4 + size > used)
+	    break;
+	SZ_Clear(&net_message);
+	memcpy(net_message.data, signon_log + at + 4, size);
+	net_message.cursize = size;
+	CL_ParseServerMessage();
+    }
+    CL_SignonDone();
+    SZ_Clear(&net_message);
+    if (at != used || !cl.worldmodel)
+	st->failed = true;
+}
+
+/* (when a server was last told that he is still there) */
+void
+CL_KeepaliveState(state_t *st)
+{
+    State_Double(st, &cl_lastmsg);
+}
+
+void
+CL_SignonDone(void)
+{
+    signon_again = false;
+}
+
+/*
 ==================
 CL_KeepaliveMessage
 
@@ -256,7 +370,7 @@ CL_KeepaliveMessage(void)
 
     if (sv.active)
 	return;			/* no need if server is local */
-    if (cls.demoplayback)
+    if (cls.demoplayback || signon_again)
 	return;
 
 /* read messages from server, should just be nops */
@@ -368,6 +482,7 @@ CL_ParseServerInfo(void)
     Con_DPrintf("Serverinfo packet received.\n");
 
     cls.demolevel = cls.demomsg;
+    CL_SignonBegin();
 
     /* wipe the client_state_t struct */
     CL_ClearState();
@@ -1453,4 +1568,10 @@ void CL_ParseForget(void)
    FORGET(cl_names_size);
    free(cl_names);
    cl_names = NULL;
+   free(signon_log);
+   signon_log   = NULL;
+   signon_used  = 0;
+   signon_last  = 0;
+   signon_short = false;
+   signon_again = false;
 }

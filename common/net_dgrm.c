@@ -39,6 +39,7 @@ extern int m_state;
 #include "net_link.h"
 #include "quakedef.h"
 #include "hl_server.h"
+#include "savestate.h"
 #include "server.h"
 #include "screen.h"
 #include "sys.h"
@@ -1421,3 +1422,110 @@ Datagram_Connect(const char *host)
     }
     return ret;
 }
+/* Is this a connection over the link cable?  Only the frontend's own can be
+ * taken back to where they were: nobody rolls back the rest of a network. */
+qboolean
+Datagram_IsLink(const qsocket_t *sock)
+{
+    return sock && sock->landriver && sock->landriver->Init == Link_Init;
+}
+
+qboolean
+Datagram_HostOnLink(const hostcache_t *host)
+{
+    return host->ldriver && host->ldriver->Init == Link_Init;
+}
+
+static void
+Datagram_AddrState(state_t *st, netadr_t *addr)
+{
+    State_Bytes(st, &addr->ip, sizeof(addr->ip));
+    State_Bytes(st, &addr->port, sizeof(addr->port));
+}
+
+static void
+Datagram_SocketState(state_t *st, qsocket_t *sock)
+{
+    State_Double(st, &sock->connecttime);
+    State_Double(st, &sock->lastMessageTime);
+    State_Double(st, &sock->lastSendTime);
+    State_Word(st, &sock->canSend);
+    State_Word(st, &sock->sendNext);
+    State_Range(st, &sock->socket, 0, 0xffff);
+    State_Range(st, &sock->mtu, 1, NET_MAXMESSAGE);
+    State_Word(st, &sock->ackSequence);
+    State_Word(st, &sock->sendSequence);
+    State_Word(st, &sock->unreliableSendSequence);
+    State_Word(st, &sock->receiveSequence);
+    State_Word(st, &sock->unreliableReceiveSequence);
+    Datagram_AddrState(st, &sock->addr);
+    State_String(st, sock->address, sizeof(sock->address));
+    State_Range(st, &sock->sendMessageLength, 0, NET_MAXMESSAGE);
+    State_Bytes(st, sock->sendMessage, sock->sendMessageLength);
+    State_Range(st, &sock->receiveMessageLength, 0, NET_MAXMESSAGE);
+    State_Bytes(st, sock->receiveMessage, sock->receiveMessageLength);
+    if (st->loading && (st->failed || !Link_SocketOpen(sock->socket))) {
+	st->failed   = true;
+	sock->socket = -1;
+    }
+}
+
+/* The connections over the link cable, as many as n, and the one being made
+ * (its number among them, -1 for none).  NET_State has them in socks. */
+void
+Datagram_State(state_t *st, qsocket_t **socks, int n)
+{
+    net_landriver_t *driver = NULL;
+    int i, connecting = -1;
+
+    Link_State(st);
+    for (i = 0; i < net_numlandrivers; i++)
+	if (net_landrivers[i].initialized
+	    && net_landrivers[i].Init == Link_Init)
+	    driver = &net_landrivers[i];
+    if (!driver && n) {
+	st->failed = true;
+	return;
+    }
+    for (i = 0; i < n; i++) {
+	Datagram_SocketState(st, socks[i]);
+	if (st->loading) {
+	    socks[i]->driver    = dgrm_driver;
+	    socks[i]->landriver = driver;
+	}
+	if (dg_connect.sock == socks[i])
+	    connecting = i;
+    }
+    State_Range(st, &connecting, -1, n - 1);
+    if (st->loading)
+	dg_connect.sock = connecting < 0 ? NULL : socks[connecting];
+    if (connecting < 0)
+	return;
+    Datagram_AddrState(st, &dg_connect.to);
+    State_Word(st, &dg_connect.any);
+    State_Double(st, &dg_connect.resend);
+    State_Double(st, &dg_connect.deadline);
+}
+
+/* A game found on the cable, as the list of them has it */
+void
+Datagram_HostState(state_t *st, hostcache_t *host)
+{
+    int i, driver = 0;
+
+    State_String(st, host->name, sizeof(host->name));
+    State_String(st, host->map, sizeof(host->map));
+    State_String(st, host->cname, sizeof(host->cname));
+    State_Word(st, &host->users);
+    State_Word(st, &host->maxusers);
+    Datagram_AddrState(st, &host->addr);
+    for (i = 0; i < net_numlandrivers; i++)
+	if (host->ldriver == &net_landrivers[i])
+	    driver = i + 1;
+    State_Range(st, &driver, 0, net_numlandrivers);
+    if (!st->loading)
+	return;
+    host->driver  = driver ? dgrm_driver : &net_drivers[0];
+    host->ldriver = driver ? &net_landrivers[driver - 1] : NULL;
+}
+

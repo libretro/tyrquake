@@ -338,4 +338,6 @@ extern qboolean slistLocal;
 
 void NET_Slist_f(void);
 
+void NET_CutLink(void);
+
 #endif /* NET_H */

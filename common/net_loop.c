@@ -68,6 +68,7 @@ Loop_SearchForHosts(qboolean xmit)
     hostcache[0].users = net_activeconnections;
     hostcache[0].maxusers = svs.maxclients;
     hostcache[0].driver = net_driver;
+    hostcache[0].ldriver = NULL;
     strlcpy(hostcache[0].cname, "local", sizeof(hostcache[0].cname));
 }
 

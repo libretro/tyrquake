@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 void M_Init(void);
 void M_Keydown(int key);
 void M_Draw(void);
+void M_Frame(void);
 
 void M_ToggleMenu_f(void);
 void M_Menu_Options_f(void);

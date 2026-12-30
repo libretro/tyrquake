@@ -40,6 +40,7 @@ int  Link_GetSocketAddr(int socket, netadr_t *addr);
 int  Link_GetNameFromAddr(const netadr_t *addr, char *name);
 int  Link_GetAddrFromName(const char *name, netadr_t *addr);
 int  Link_GetDefaultMTU(void);
+qboolean Link_SocketOpen(int socket);
 
 /* The frontend's side.  rate is the core's frames per second, the same
  * for as long as the game is loaded.  Setup is for retro_load_game and
@@ -54,5 +55,9 @@ void Link_FrameEnd(void);
 qboolean Link_Available(void);
 /* The other consoles on the cable, -1 with nothing plugged in */
 int Link_Peers(void);
+
+/* For a save state (savestate.h) */
+struct state_s;
+void Link_State(struct state_s *st);
 
 #endif /* NET_LINK_H */

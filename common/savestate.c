@@ -11,7 +11,11 @@
  *
  * What belongs to the frontend's side stays out: the sound output's own
  * state, the picture, bindings, and the settings a player makes for
- * himself.  A game on somebody else's server cannot be saved.
+ * himself.  A game on somebody else's server cannot be saved, but for one
+ * over the frontend's link cable: there the frontend saves and loads all the
+ * consoles together, and what is on the cable with them.  Who has joined
+ * has what the server told him of the level in his state, and comes into it
+ * again by that.
  */
 #include <compat/strl.h>
 
@@ -26,6 +30,7 @@
 #include "keys.h"
 #include "model.h"
 #include "net.h"
+#include "net_dgrm.h"
 #include "net_loop.h"
 #include "progs.h"
 #include "protocol.h"
@@ -48,7 +53,8 @@
 
 #define STATE_MAGIC   0x54535154	/* "TQST" */
 
-enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2 };
+enum { STATE_IDLE = 0, STATE_LEVEL, STATE_DEMO, STATE_HALFLIFE, STATE_HEXEN2,
+       STATE_JOINED };
 
 typedef struct {
     int magic;
@@ -123,6 +129,12 @@ State_Room(state_t *st, size_t bytes)
     at = st->data + st->at;
     st->at += bytes;
     return at;
+}
+
+const byte *
+State_Skip(state_t *st, int n)
+{
+    return State_Room(st, ((size_t)n + 3) & ~(size_t)3);
 }
 
 void
@@ -430,6 +442,20 @@ State_Game(state_t *st, const state_header_t *h)
 	if (h->kind == STATE_LEVEL)
 	    Loop_State(st);
     }
+    if (h->version >= 9) {
+	NET_State(st, h->kind == STATE_IDLE, h->kind == STATE_JOINED);
+	M_SearchState(st);
+	CL_KeepaliveState(st);
+	/* (what colors the screen fades by it, with no game as well) */
+	if (h->kind == STATE_IDLE)
+	    State_Double(st, &cl.time);
+    } else if (h->kind == STATE_LEVEL) {
+	int i;
+	NET_CutLink();
+	for (i = 0; i < svs.maxclients; i++)
+	    if (svs.clients[i].active)
+		svs.clients[i].netconnection = Loop_Server();
+    }
     if (h->kind == STATE_HEXEN2)
 	H2_State(st);
     Cmd_State(st);
@@ -506,9 +532,14 @@ State_Kind(int *kind)
 	    return false;
 	for (i = 0; i < svs.maxclients; i++)
 	    if (svs.clients[i].active
-		&& !Loop_IsLocal(svs.clients[i].netconnection))
+		&& !Loop_IsLocal(svs.clients[i].netconnection)
+		&& !Datagram_IsLink(svs.clients[i].netconnection))
 		return false;
 	return sv.state == ss_active;
+    }
+    if (cls.state >= ca_connected) {
+	*kind = STATE_JOINED;
+	return !HL_Joining() && Datagram_IsLink(cls.netcon);
     }
     *kind = STATE_IDLE;
     return cls.state == ca_disconnected;
@@ -584,6 +615,8 @@ State_Write(byte *data, size_t size, int kind, qboolean packed)
     State_Cvars(&st);
     if (kind == STATE_HALFLIFE && !HL_EnterState(&st))
 	return false;
+    if (kind == STATE_JOINED && h.joined)
+	CL_SignonState(&st, true);
     State_Game(&st, &h);
     if (st.failed)
 	return false;
@@ -618,6 +651,8 @@ State_Save(void *data, size_t size)
 static void
 State_Leave(void)
 {
+    CL_SignonDone();
+    NET_CutLink();
     if (H2_StopGame())
 	return;
     if (sv.active)
@@ -697,6 +732,24 @@ State_EnterLevel(const state_header_t *h, const char *name, state_t *cvars)
     return true;
 }
 
+/* The level is the one a server on another console has */
+static qboolean
+State_EnterJoined(const state_header_t *h, state_t *st)
+{
+    qboolean up = !sv.active && !cls.demoplayback && !HL_Active()
+	&& !HL_Joining() && cls.state >= ca_connected && cl.worldmodel;
+
+    if (sv.active || cls.demoplayback || HL_Active() || HL_Joining()
+	|| (h->joined && !up))
+	State_Leave();
+    State_Cvars(st);
+    if (h->joined)
+	CL_SignonState(st, up);
+    else if (cl.worldmodel)
+	CL_ClearState();
+    return !st->failed;
+}
+
 static qboolean
 State_EnterDemo(const state_header_t *h, const char *name, state_t *cvars)
 {
@@ -763,6 +816,8 @@ State_Read(state_t *st, const state_header_t *h, const char *name)
     }
     else if (h->kind == STATE_HEXEN2)
 	ok = State_EnterHexen2(h, name, st);
+    else if (h->kind == STATE_JOINED)
+	ok = State_EnterJoined(h, st);
     else {
 	State_Leave();
 	State_Cvars(st);
@@ -834,10 +889,10 @@ State_Load(const void *data, size_t size)
     st->size   = (size_t)h->used;
     st->packed = h->packed != 0;
     State_String(st, load.name, sizeof(load.name));
-    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_HEXEN2
+    if (st->failed || h->kind < STATE_IDLE || h->kind > STATE_JOINED
 	|| h->signon < 0 || h->signon > SIGNONS)
 	return false;
-    if (h->kind != STATE_IDLE && !load.name[0])
+    if (h->kind != STATE_IDLE && h->kind != STATE_JOINED && !load.name[0])
 	return false;
     if ((h->kind == STATE_HEXEN2) != (hexen2_game && h->kind != STATE_IDLE))
 	return false;	/* another game's */

@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "input.h"
 #include "model.h"
 #include "net.h"
+#include "net_loop.h"
 #include "protocol.h"
 #include "quakedef.h"
 #include "h2_server.h"
@@ -318,6 +319,11 @@ void CL_EstablishConnection(const char *host)
    cls.demonum = -1;		/* not in the demo loop now */
    cls.state = ca_connected;
    cls.signon = 0;		/* need all the signon messages before playing */
+
+   /* (what is up may be a demo's level, or the last game's: none of it is
+    * this one's, whose own is on its way over the frames to come) */
+   if (!Loop_IsLocal(cls.netcon) && cl.worldmodel)
+      CL_ClearState();
 }
 
 /*
@@ -814,6 +820,8 @@ int CL_ReadFromServer(void)
          break;
 
       cl.last_received_message = 0;
+      if (ret == 1)
+         CL_SignonKeep();
       CL_ParseServerMessage();
    } while (ret && cls.state >= ca_connected);
 

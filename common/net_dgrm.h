@@ -39,5 +39,11 @@ qboolean Datagram_CanSendMessage(qsocket_t *sock);
 qboolean Datagram_CanSendUnreliableMessage(qsocket_t *sock);
 void Datagram_Close(qsocket_t *sock);
 void Datagram_Shutdown(void);
+qboolean Datagram_IsLink(const qsocket_t *sock);
+qboolean Datagram_HostOnLink(const hostcache_t *host);
+/* For a save state (savestate.h) */
+struct state_s;
+void Datagram_State(struct state_s *st, qsocket_t **socks, int n);
+void Datagram_HostState(struct state_s *st, hostcache_t *host);
 
 #endif /* NET_DGRM_H */

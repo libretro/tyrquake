@@ -416,6 +416,8 @@ the reasons.
 - **Nothing in a state is trusted, and none of it is a pointer or the size
   of a structure.** An index or a count goes through `State_Range`. Words
   are little-endian, so that a state goes from one machine to another.
+- **Nothing is found out by drawing.** With run-ahead the frames that count
+  are not drawn: what a menu waits for is asked in `M_Frame`.
 - **The size is constant** (`CORE_STATE_KB`): a frontend asks for it once.
 - **Random numbers come from `Q_rand()`**, whose state is saved.
 - **A frame nobody sees or hears changes the game and nothing else**
@@ -505,6 +507,14 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   made over the frames that follow (`Datagram_ConnectPoll`), never in a loop.
   What comes over the cable is there for one frame, so whoever waits for
   something looks every frame.
+- **A session's consoles are saved and loaded together,** and what is on the
+  cable with them, by the frontend. So a state has only what this end knows:
+  the port's tick and sockets (`Link_State`), its connections
+  (`NET_State`), and on a console that has joined, all that the server said
+  until the level was there (`CL_SignonState`), by which it comes into that
+  level again from anywhere. Over UDP there is no state: the other end
+  cannot be taken back. One console without a state turns run-ahead off for
+  all; a Half-Life game with others in it has none yet.
 - **Addresses are indexes on the bus.** They hold only while the bus's
   membership does; when it changes, every connection over the cable ends.
 - **The cable is on every platform.** `net_dgrm.c` and `net_link.c` know
@@ -514,7 +524,8 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
 - **Check with `tools/linktest.c`** (run by `tools/ci_render.sh`): two
   to four instances of the core on libretro-common's link bus, host and
   join, the cable pulled and put back, datagrams damaged, lost and late
-  (`--damage`, `--loss`, `--lag`),
+  (`--damage`, `--loss`, `--lag`), the session run ahead, gone back and
+  put into another run (`--ahead`, `--again`, `--save`, `--load`),
   failing on any breach the bus
   counts. `libretro-common/link/link_bus.c`
   is there for that tool alone and is not built into the core.

@@ -3539,6 +3539,7 @@ M_GameOptions_Key(int key)
 
 static qboolean searchComplete = false;
 static double searchCompleteTime;
+static qboolean slist_sorted;
 
 static void
 M_Menu_Search_f(void)
@@ -3563,10 +3564,18 @@ M_Search_Draw(void)
     M_DrawTextBox(x - 8, 32, 12, 1);
     M_Print(x, 40, "Searching...");
 
-    if (slistInProgress) {
-	NET_Poll();
+    if (searchComplete && !hostCacheCount)
+	M_PrintWhite((320 / 2) - ((14 * 8) / 2), 64, "No games found");
+}
+
+
+/* Every frame, seen or not: what a search has come to is not for the drawing
+ * of it to find out */
+void
+M_Frame(void)
+{
+    if (key_dest != key_menu || m_state != m_search || slistInProgress)
 	return;
-    }
 
     if (!searchComplete) {
 	searchComplete = true;
@@ -3578,11 +3587,16 @@ M_Search_Draw(void)
 	return;
     }
 
-    M_PrintWhite((320 / 2) - ((14 * 8) / 2), 64, "No games found");
-    if ((realtime - searchCompleteTime) < 3.0)
-	return;
+    if ((realtime - searchCompleteTime) >= 3.0)
+	M_Menu_LanConfig_f();
+}
 
-    M_Menu_LanConfig_f();
+void
+M_SearchState(state_t *st)
+{
+    State_Word(st, &searchComplete);
+    State_Double(st, &searchCompleteTime);
+    State_Word(st, &slist_sorted);
 }
 
 
@@ -3595,7 +3609,6 @@ M_Search_Key(int key)
 /* SLIST MENU */
 
 static int slist_cursor;
-static qboolean slist_sorted;
 
 static void
 M_Menu_ServerList_f(void)
@@ -3610,6 +3623,19 @@ M_Menu_ServerList_f(void)
 }
 
 
+/* By name, those on the link cable before those on a network: a session's
+ * consoles can find each other both ways, and the cable is the one that
+ * waits for nobody and that the frontend can save with them */
+static qboolean
+M_HostBefore(const hostcache_t *a, const hostcache_t *b)
+{
+    const qboolean cable = Datagram_HostOnLink(a);
+
+    if (cable != Datagram_HostOnLink(b))
+	return cable;
+    return strcmp(a->name, b->name) < 0;
+}
+
 static void
 M_ServerList_Draw(void)
 {
@@ -3623,7 +3649,7 @@ M_ServerList_Draw(void)
 
 	    for (i = 0; i < hostCacheCount; i++)
 		for (j = i + 1; j < hostCacheCount; j++)
-		    if (strcmp(hostcache[j].name, hostcache[i].name) < 0) {
+		    if (M_HostBefore(&hostcache[j], &hostcache[i])) {
 			memcpy(&temp, &hostcache[j], sizeof(hostcache_t));
 			memcpy(&hostcache[j], &hostcache[i],
 				 sizeof(hostcache_t));
@@ -3688,6 +3714,7 @@ M_ServerList_Key(int k)
 	break;
 
     case K_JOY_START:
+    case K_JOY_A:
     case K_ENTER:
 	S_LocalSound("misc/menu2.wav");
 	m_return_state = m_state;
