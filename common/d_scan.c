@@ -227,7 +227,7 @@ D_DrawTurbulent8Span(void)
                                       + *r_turb_pdest];
          }
          r_turb_pdest++;
-         izi      += r_turb_izistep;
+         izi      += (unsigned)r_turb_izistep;
          r_turb_s += r_turb_sstep;
          r_turb_t += r_turb_tstep;
       } while (--r_turb_spancount > 0);
@@ -261,7 +261,7 @@ D_DrawTurbulent8Span(void)
           * occluders. */
          short    *pzbuf   = d_pzbuffer + (d_zwidth * r_turb_screen_y) + r_turb_screen_x;
          int       izi     = r_turb_izi;
-         const int izistep = r_turb_izistep;
+         const unsigned izistep = (unsigned)r_turb_izistep;
          r_turb_screen_x += r_turb_spancount;
          do
          {
@@ -299,7 +299,7 @@ D_DrawTurbulent8Span(void)
       const int *drow    = bayer4[cy];
       short     *pzbuf   = d_pzbuffer + (d_zwidth * r_turb_screen_y) + cx;
       int        izi     = r_turb_izi;
-      const int  izistep = r_turb_izistep;
+      const unsigned izistep = (unsigned)r_turb_izistep;
       do
       {
          int tturb;
@@ -357,14 +357,14 @@ Turbulent8(espan_t *pspan)
             (screenwidth * pspan->v) + pspan->u);
       r_turb_screen_x = pspan->u;
       r_turb_screen_y = pspan->v;
-      r_turb_s     = (int)(sdivz * z) + sadjust;
+      r_turb_s     = D_TexelAt(sdivz * z, sadjust);
 
       if (r_turb_s > bbextents)
          r_turb_s = bbextents;
       else if (r_turb_s < 0)
          r_turb_s = 0;
 
-      r_turb_t = (int)(tdivz * z) + tadjust;
+      r_turb_t = D_TexelAt(tdivz * z, tadjust);
       if (r_turb_t > bbextentt)
          r_turb_t = bbextentt;
       else if (r_turb_t < 0)
@@ -434,7 +434,7 @@ Turbulent8(espan_t *pspan)
             zi += zi16stepu;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
 
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 16)
@@ -442,7 +442,7 @@ Turbulent8(espan_t *pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -462,7 +462,7 @@ Turbulent8(espan_t *pspan)
             tdivz += d_tdivzstepu * spancountminus1;
             zi += d_zistepu * spancountminus1;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 16)
@@ -470,7 +470,7 @@ Turbulent8(espan_t *pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -565,11 +565,11 @@ void D_DrawSpans16Qb(espan_t *pspan) /* qb: up it from 8 to 16.  This + unroll =
       zi = d_ziorigin + dv*d_zistepv + du*d_zistepu;
       z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
 
-      s = (int)(sdivz * z) + sadjust;
+      s = D_TexelAt(sdivz * z, sadjust);
       if (s < 0) s = 0;
       else if (s > bbextents) s = bbextents;
 
-      t = (int)(tdivz * z) + tadjust;
+      t = D_TexelAt(tdivz * z, tadjust);
       if (t < 0) t = 0;
       else if (t > bbextentt) t = bbextentt;
 
@@ -580,11 +580,11 @@ void D_DrawSpans16Qb(espan_t *pspan) /* qb: up it from 8 to 16.  This + unroll =
          zi += zistepu;
          z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
 
-         snext = (int)(sdivz * z) + sadjust;
+         snext = D_TexelAt(sdivz * z, sadjust);
          if (snext < 16) snext = 16;
          else if (snext > bbextents) snext = bbextents;
 
-         tnext = (int)(tdivz * z) + tadjust;
+         tnext = D_TexelAt(tdivz * z, tadjust);
          if (tnext < 16) tnext = 16;
          else if (tnext > bbextentt) tnext = bbextentt;
 
@@ -620,11 +620,11 @@ void D_DrawSpans16Qb(espan_t *pspan) /* qb: up it from 8 to 16.  This + unroll =
          zi += d_zistepu * spancountminus1;
          z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
 
-         snext = (int)(sdivz * z) + sadjust;
+         snext = D_TexelAt(sdivz * z, sadjust);
          if (snext < 16) snext = 16;
          else if (snext > bbextents) snext = bbextents;
 
-         tnext = (int)(tdivz * z) + tadjust;
+         tnext = D_TexelAt(tdivz * z, tadjust);
          if (tnext < 16) tnext = 16;
          else if (tnext > bbextentt) tnext = bbextentt;
 
@@ -711,7 +711,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
       float zi = d_ziorigin + dv*d_zistepv + du*d_zistepu;
       float z = (float)0x10000 / zi; /* prescale to 16.16 fixed-point */
 
-      fixed16_t s = (int)(sdivz * z) + sadjust;
+      fixed16_t s = D_TexelAt(sdivz * z, sadjust);
 
       uint8_t *pdest = (uint8_t*)((byte *)d_viewbuffer +
             (screenwidth * pspan->v) + pspan->u);
@@ -721,7 +721,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
       else if (s < 0)
          s = 0;
 
-      t = (int)(tdivz * z) + tadjust;
+      t = D_TexelAt(tdivz * z, tadjust);
       if (t > bbextentt)
          t = bbextentt;
       else if (t < 0)
@@ -746,7 +746,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
             zi += zistepu;
             z = (float)0x10000 / zi; /* prescale to 16.16 fixed-point */
 
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext <= 16)
@@ -754,7 +754,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
             /* from causing overstepping & running off the */
             /* edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -774,7 +774,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
             tdivz += d_tdivzstepu * spancountminus1;
             zi += d_zistepu * spancountminus1;
             z = (float)0x10000 / zi; /* prescale to 16.16 fixed-point */
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 16)
@@ -782,7 +782,7 @@ void D_DrawSpans16QbDither (espan_t *pspan) /* qbism up it from 8 to 16. This + 
             /* from causing overstepping & running off the */
             /* edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -887,13 +887,13 @@ D_DrawSpans8(espan_t *pspan)
       float zi = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       float z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
 
-      fixed16_t s = (int)(sdivz * z) + sadjust;
+      fixed16_t s = D_TexelAt(sdivz * z, sadjust);
       if (s > bbextents)
          s = bbextents;
       else if (s < 0)
          s = 0;
 
-      t = (int)(tdivz * z) + tadjust;
+      t = D_TexelAt(tdivz * z, tadjust);
       if (t > bbextentt)
          t = bbextentt;
       else if (t < 0)
@@ -918,7 +918,7 @@ D_DrawSpans8(espan_t *pspan)
             zi += zi8stepu;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
 
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 8)
@@ -926,7 +926,7 @@ D_DrawSpans8(espan_t *pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 8)
@@ -946,7 +946,7 @@ D_DrawSpans8(espan_t *pspan)
             tdivz += d_tdivzstepu * spancountminus1;
             zi += d_zistepu * spancountminus1;
             z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 8)
@@ -954,7 +954,7 @@ D_DrawSpans8(espan_t *pspan)
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 8)
@@ -1014,14 +1014,14 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
       float tdivz = d_tdivzorigin + dv*d_tdivzstepv + du*d_tdivzstepu;
       float zi = d_ziorigin + dv*d_zistepv + du*d_zistepu;
       float z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
-      fixed16_t s = (int)(sdivz * z) + sadjust;
+      fixed16_t s = D_TexelAt(sdivz * z, sadjust);
 
       if (s > bbextents)
          s = bbextents;
       else if (s < 0)
          s = 0;
 
-      t = (int)(tdivz * z) + tadjust;
+      t = D_TexelAt(tdivz * z, tadjust);
       if (t > bbextentt)
          t = bbextentt;
       else if (t < 0)
@@ -1047,7 +1047,7 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
             zi += zistepu;
             z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
 
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext <= 16)
@@ -1055,7 +1055,7 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -1075,7 +1075,7 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
             tdivz += d_tdivzstepu * spancountminus1;
             zi += d_zistepu * spancountminus1;
             z = (float)0x10000 / zi;   /* prescale to 16.16 fixed-point */
-            snext = (int)(sdivz * z) + sadjust;
+            snext = D_TexelAt(sdivz * z, sadjust);
             if (snext > bbextents)
                snext = bbextents;
             else if (snext < 16)
@@ -1083,7 +1083,7 @@ void D_DrawSpans16 (espan_t *pspan) /* qbism up it from 8 to 16.  This + unroll 
             /*  from causing overstepping & running off the */
             /*  edge of the texture */
 
-            tnext = (int)(tdivz * z) + tadjust;
+            tnext = D_TexelAt(tdivz * z, tadjust);
             if (tnext > bbextentt)
                tnext = bbextentt;
             else if (tnext < 16)
@@ -1137,8 +1137,8 @@ D_DrawFenceSpans(espan_t *pspan)
       float tdivz = d_tdivzorigin + dv * d_tdivzstepv + du * d_tdivzstepu;
       float zi    = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       float z     = (float)0x10000 / zi;
-      fixed16_t s = (int)(sdivz * z) + sadjust;
-      fixed16_t t = (int)(tdivz * z) + tadjust;
+      fixed16_t s = D_TexelAt(sdivz * z, sadjust);
+      fixed16_t t = D_TexelAt(tdivz * z, tadjust);
       double dzi  = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       unsigned izi = (unsigned)(int)(dzi * 0x8000 * 0x10000);
 
@@ -1157,8 +1157,8 @@ D_DrawFenceSpans(espan_t *pspan)
          tdivz += d_tdivzstepu * ahead;
          zi    += d_zistepu * ahead;
          z      = (float)0x10000 / zi;
-         snext  = (int)(sdivz * z) + sadjust;
-         tnext  = (int)(tdivz * z) + tadjust;
+         snext  = D_TexelAt(sdivz * z, sadjust);
+         tnext  = D_TexelAt(tdivz * z, tadjust);
          snext  = snext > bbextents ? bbextents : snext < 16 ? 16 : snext;
          tnext  = tnext > bbextentt ? bbextentt : tnext < 16 ? 16 : tnext;
          if (ahead)
@@ -1212,7 +1212,7 @@ D_DrawZSpans(espan_t *pspan)
 {
    /* FIXME: check for clamping/range problems */
    /* we count on FP exceptions being turned off to avoid range problems */
-   int izistep = (int)(d_zistepu * 0x8000 * 0x10000);
+   const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
 
    do
    {
@@ -1225,14 +1225,14 @@ D_DrawZSpans(espan_t *pspan)
 
       double zi = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       /* we count on FP exceptions being turned off to avoid range problems */
-      int   izi = (int)(zi * 0x8000 * 0x10000);
+      unsigned izi = (unsigned)(int)(zi * 0x8000 * 0x10000);
 
       /* Head: align pdest to a 4-byte boundary so the
        * packed 32-bit stores below are aligned (they're
        * unaligned-tolerant on x86 but cheaper aligned). */
       if ((uintptr_t)pdest & 0x02)
       {
-         *pdest++ = (short)(izi >> 16);
+         *pdest++ = (short)((int)izi >> 16);
          izi += izistep;
          count--;
       }
@@ -1249,14 +1249,14 @@ D_DrawZSpans(espan_t *pspan)
       {
          /* (unsigned: a span that starts at the end of the range wraps,
           * as the vector adds below do) */
-         const unsigned zu = (unsigned)izi, zs = (unsigned)izistep;
+         const unsigned zu = izi, zs = izistep;
          __m128i v0 = _mm_setr_epi32((int)zu, (int)(zu + zs),
                                      (int)(zu + 2u*zs), (int)(zu + 3u*zs));
          __m128i v1 = _mm_setr_epi32((int)(zu + 4u*zs), (int)(zu + 5u*zs),
                                      (int)(zu + 6u*zs), (int)(zu + 7u*zs));
          __m128i step8 = _mm_set1_epi32((int)(zs * 8u));
          int batches = count >> 3;
-         izi   = (int)(zu + zs * 8u * (unsigned)batches);
+         izi   = zu + zs * 8u * (unsigned)batches;
          count &= 7;
          do {
             __m128i hi0 = _mm_srai_epi32(v0, 16);
@@ -1275,15 +1275,15 @@ D_DrawZSpans(espan_t *pspan)
        * int16x8 store. */
       if (count >= 8)
       {
-         int32_t v0_init[4] = { izi + 0*izistep, izi + 1*izistep,
+         uint32_t v0_init[4] = { izi + 0*izistep, izi + 1*izistep,
                                 izi + 2*izistep, izi + 3*izistep };
-         int32_t v1_init[4] = { izi + 4*izistep, izi + 5*izistep,
+         uint32_t v1_init[4] = { izi + 4*izistep, izi + 5*izistep,
                                 izi + 6*izistep, izi + 7*izistep };
-         int32x4_t v0 = vld1q_s32(v0_init);
-         int32x4_t v1 = vld1q_s32(v1_init);
-         int32x4_t step8 = vdupq_n_s32(izistep * 8);
+         int32x4_t v0 = vreinterpretq_s32_u32(vld1q_u32(v0_init));
+         int32x4_t v1 = vreinterpretq_s32_u32(vld1q_u32(v1_init));
+         int32x4_t step8 = vdupq_n_s32((int32_t)(izistep * 8u));
          int batches = count >> 3;
-         izi  += izistep * 8 * batches;
+         izi  += izistep * 8u * (unsigned)batches;
          count &= 7;
          do {
             int16x4_t hi0 = vshrn_n_s32(v0, 16);
@@ -1319,7 +1319,7 @@ D_DrawZSpans(espan_t *pspan)
             } while (--doublecount > 0);
          }
          if (count & 1)
-            *pdest = (short)(izi >> 16);
+            *pdest = (short)((int)izi >> 16);
       }
 
    } while ((pspan = pspan->pnext));

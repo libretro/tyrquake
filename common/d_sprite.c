@@ -250,8 +250,8 @@ D_DrawGlassSpans(espan_t *pspan, const struct hl_look_s *look)
       float tdivz = d_tdivzorigin + dv * d_tdivzstepv + du * d_tdivzstepu;
       float zi    = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       float z     = (float)0x10000 / zi;
-      fixed16_t s = (int)(sdivz * z) + sadjust;
-      fixed16_t t = (int)(tdivz * z) + tadjust;
+      fixed16_t s = D_TexelAt(sdivz * z, sadjust);
+      fixed16_t t = D_TexelAt(tdivz * z, tadjust);
       double dzi  = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       unsigned izi = (unsigned)(int)(dzi * 0x8000 * 0x10000);
 
@@ -270,8 +270,8 @@ D_DrawGlassSpans(espan_t *pspan, const struct hl_look_s *look)
          tdivz += d_tdivzstepu * ahead;
          zi    += d_zistepu * ahead;
          z      = (float)0x10000 / zi;
-         snext  = (int)(sdivz * z) + sadjust;
-         tnext  = (int)(tdivz * z) + tadjust;
+         snext  = D_TexelAt(sdivz * z, sadjust);
+         tnext  = D_TexelAt(tdivz * z, tadjust);
          snext  = snext > bbextents ? bbextents : snext < 16 ? 16 : snext;
          tnext  = tnext > bbextentt ? bbextentt : tnext < 16 ? 16 : tnext;
          if (ahead)
@@ -321,7 +321,7 @@ void
 D_SpriteDrawSpans(sspan_t * pspan)
 {
    int count, spancount;
-   int izi;
+   unsigned izi;			/* (it may step past the end) */
    byte *pdest;
    fixed16_t s, t, snext, tnext;
    float sdivz, tdivz, zi, z, du, dv, spancountminus1;
@@ -338,7 +338,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
    float zi8stepu = d_zistepu * 8;
 
    /* we count on FP exceptions being turned off to avoid range problems */
-   int izistep = (int)(d_zistepu * 0x8000 * 0x10000);
+   const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
 
    do {
       pdest = (byte *)d_viewbuffer + (screenwidth * pspan->v) + pspan->u;
@@ -358,7 +358,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
       zi = d_ziorigin + dv * d_zistepv + du * d_zistepu;
       z = (float)0x10000 / zi;	/* prescale to 16.16 fixed-point */
       /* we count on FP exceptions being turned off to avoid range problems */
-      izi = (int)(zi * 0x8000 * 0x10000);
+      izi = (unsigned)(int)(zi * 0x8000 * 0x10000);
 
       s = D_SpriteAt(sdivz * z, sadjust);
       if (s > bbextents)
@@ -443,9 +443,9 @@ D_SpriteDrawSpans(sspan_t * pspan)
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
                btemp = cover_step[btemp];
                if (btemp && gpu_walls.on)
-                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND, izi >> 16,
+                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND, (int)izi >> 16,
                         cover_overs[btemp]);
-               else if (btemp && *pz <= (izi >> 16))
+               else if (btemp && *pz <= ((int)izi >> 16))
                   *pdest = D_CoverOver(btemp, *pdest);
                izi += izistep;
                u++;
@@ -462,7 +462,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
             do {
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
                if (btemp != 255)
-                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND | btemp, izi >> 16, sprite_over);
+                  GpuPixels_Put(u, pspan->v, GPU_PIXEL_BLEND | btemp, (int)izi >> 16, sprite_over);
                izi += izistep;
                u++;
                pdest++;
@@ -475,7 +475,7 @@ D_SpriteDrawSpans(sspan_t * pspan)
          {
             do {
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
-               if (btemp != 255 && *pz <= (izi >> 16))
+               if (btemp != 255 && *pz <= ((int)izi >> 16))
                   *pdest = D_SpriteOver(btemp, *pdest);
                izi += izistep;
                pdest++;
@@ -489,8 +489,8 @@ D_SpriteDrawSpans(sspan_t * pspan)
             do {
                btemp = *(pbase + (s >> 16) + (t >> 16) * cachewidth);
                if (btemp != 255) {
-                  if (*pz <= (izi >> 16)) {
-                     *pz = izi >> 16;
+                  if (*pz <= ((int)izi >> 16)) {
+                     *pz = (short)((int)izi >> 16);
                      *pdest = btemp;
                   }
                }

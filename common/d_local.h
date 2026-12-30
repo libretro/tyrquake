@@ -72,6 +72,11 @@ extern float d_sdivzorigin, d_tdivzorigin, d_ziorigin;
 extern fixed16_t sadjust, tadjust;
 extern fixed16_t bbextents, bbextentt;
 
+/* A place on a texture.  (Where a surface goes by the eye it is off the end of
+ * the range, and is held to the texture after this.) */
+#define D_TexelAt(at, adjust) \
+    ((fixed16_t)((unsigned)(int)(at) + (unsigned)(adjust)))
+
 void D_DrawSpans8(espan_t *pspans);
 void D_DrawShadowTriangle(const float v0[2], const float v1[2], const float v2[2], float zi0, float zi1, float zi2);
 void D_DrawSpans16(espan_t *pspans);
