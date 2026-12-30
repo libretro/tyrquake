@@ -37,6 +37,15 @@
  * option; the consoles are kept level in emulated time.  --unplug and
  * --replug move console 0's end of the cable.
  *
+ * --ahead N runs every frame as a frontend's run-ahead does: heard, then N
+ * more, of which the last is seen, and back to where the first ended.
+ * --again N goes back, every 40th frame, to where the consoles were N frames
+ * before, runs those again, and fails if anybody shows anything else.
+ * --save FRAME:FILE and --load FRAME:FILE: the whole session, to another
+ * run; the first writes each console's state as FILE.0 and FILE.1 too.
+ * --moves has the players do something else every 20 frames.
+ * --hashes FILE: what each console showed, and played, and in which frame.
+ *
  * Build:
  *   cc -O1 -o linktest tools/linktest.c libretro-common/link/link_bus.c \
  *      -Ilibretro-common/include -ldl
@@ -71,12 +80,19 @@ struct core
    void (*set_audio_sample_batch)(retro_audio_sample_batch_t);
    void (*set_input_poll)(retro_input_poll_t);
    void (*set_input_state)(retro_input_state_t);
+   size_t (*serialize_size)(void);
+   bool (*serialize)(void *, size_t);
+   bool (*unserialize)(const void *, size_t);
+   unsigned picture, sound;   /* sums of what the frame showed and played */
    char dir[1024];
    unsigned short *frame;
    unsigned fw, fh;
 };
 
 static struct core cores[CONSOLES];
+static int av_enable = 3;  /* the frame is seen (1), and heard (2) */
+static bool moves;
+static int held_frame;     /* whose buttons are held */
 static link_bus_t *bus;
 static int quiet = 1;
 static unsigned running;   /* the console that is run now */
@@ -229,11 +245,35 @@ static void lk_advance_multi(unsigned c, struct retro_link_wait *const *w, unsig
 static unsigned damage, damage_seed;
 /* and one that is lost, or late by so many of the sender's frames */
 static unsigned loss, loss_seed = 1, lag;
+/* what each console sent in frames that stand, and of it the unreliable game
+ * datagrams, counted over the tail */
+static unsigned long game[CONSOLES], sent[CONSOLES];
+static bool taken_back;
+static int frames = 600;
+
+static void count_sent(unsigned c, unsigned to, uint64_t t, const unsigned char *b, size_t l)
+{
+   if (taken_back)
+      return;
+   sent[c]++;
+   if (l < 8)
+      return;
+   if (trace)
+      printf("frame %d: %u -> %d, %u bytes, stamp %llu: %02x%02x %02x%02x %02x%02x%02x%02x\n",
+            frame_no, c, (int)to, (unsigned)l, (unsigned long long)t,
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]);
+   /* header: two ports, then Quake's length and flags, big-endian; 0x0010
+    * in the flags is an unreliable datagram */
+   if (frame_no >= frames - 60 && b[4] == 0x00 && b[5] == 0x10)
+      game[c]++;
+}
+
 static bool send_damaged(unsigned c, retro_link_port_t *h, uint64_t t, unsigned to,
       const void *b, size_t l)
 {
    static unsigned char copy[65536];
    int k;
+   count_sent(c, to, t, (const unsigned char *)b, l);
    if (loss && ((loss_seed = loss_seed * 1103515245u + 12345u) >> 16) % 100 < loss)
       return true;
    t += lag;       /* (a tick is a frame) */
@@ -277,6 +317,9 @@ static bool env_common(unsigned c, unsigned cmd, void *data)
 {
    switch (cmd)
    {
+      case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
+         *(int *)data = av_enable;
+         return true;
       case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
          ((struct retro_log_callback *)data)->log = log_printf;
          return true;
@@ -322,6 +365,15 @@ static bool env_common(unsigned c, unsigned cmd, void *data)
    return false;
 }
 
+static unsigned sum(const void *data, size_t shorts)
+{
+   const unsigned short *p = (const unsigned short *)data;
+   unsigned h = 2166136261u;
+   while (shorts--)
+      h = (h ^ *p++) * 16777619u;
+   return h;
+}
+
 static void video_common(unsigned c, const void *data, unsigned w, unsigned h, size_t pitch)
 {
    unsigned y;
@@ -337,6 +389,7 @@ static void video_common(unsigned c, const void *data, unsigned w, unsigned h, s
    }
    for (y = 0; y < h; y++)
       memcpy(k->frame + (size_t)y * w, (const char *)data + y * pitch, (size_t)w * 2);
+   k->picture = sum(k->frame, (size_t)w * h);
 }
 
 static int16_t input_common(unsigned c, unsigned port, unsigned device, unsigned index, unsigned id)
@@ -347,13 +400,24 @@ static int16_t input_common(unsigned c, unsigned port, unsigned device, unsigned
       return 0;
    for (i = 0; i < num_pads; i++)
       if (pads[i].console == (int)c && pads[i].id == (int)id
-            && frame_no >= pads[i].frame && frame_no < pads[i].frame + 2)
+            && held_frame >= pads[i].frame && held_frame < pads[i].frame + 2)
          return 1;
+   /* (forward, a turn, a shot, a jump: each console its own) */
+   if (moves && held_frame >= 120)
+   {
+      static const int does[4] = { RETRO_DEVICE_ID_JOYPAD_UP, RETRO_DEVICE_ID_JOYPAD_LEFT,
+         RETRO_DEVICE_ID_JOYPAD_R2, RETRO_DEVICE_ID_JOYPAD_RIGHT };
+      return does[(held_frame / 20 + c) & 3] == (int)id;
+   }
    return 0;
 }
 
 static void audio_sample(int16_t l, int16_t r) { (void)l; (void)r; }
-static size_t audio_batch(const int16_t *d, size_t n) { (void)d; return n; }
+static size_t audio_batch(const int16_t *d, size_t n)
+{
+   cores[running].sound = sum(d, n * 2);
+   return n;
+}
 static void input_poll(void) { }
 
 #define CORE_ENTRIES(C) \
@@ -421,6 +485,9 @@ static int core_open(struct core *k, const char *path, int copy)
    *(void **)&k->set_audio_sample_batch = sym(k, "retro_set_audio_sample_batch");
    *(void **)&k->set_input_poll         = sym(k, "retro_set_input_poll");
    *(void **)&k->set_input_state        = sym(k, "retro_set_input_state");
+   *(void **)&k->serialize_size         = sym(k, "retro_serialize_size");
+   *(void **)&k->serialize              = sym(k, "retro_serialize");
+   *(void **)&k->unserialize            = sym(k, "retro_unserialize");
    return 1;
 }
 
@@ -448,14 +515,190 @@ static void dump(const struct core *k, const char *prefix, unsigned c)
    fclose(f);
 }
 
+/* The session: every console, and what is on the cable */
+struct session
+{
+   void *core[CONSOLES], *cable;
+   size_t size[CONSOLES], cable_size, cable_room;
+   unsigned long long now[CONSOLES];
+   unsigned long frames_run[CONSOLES];
+};
+
+static bool session_save(struct session *s)
+{
+   unsigned c;
+   memcpy(s->now, now, sizeof(now));
+   memcpy(s->frames_run, frames_run, sizeof(frames_run));
+   s->cable_size = link_bus_save_size(bus);
+   if (s->cable_size > s->cable_room)
+      s->cable = realloc(s->cable, s->cable_room = s->cable_size * 2);
+   if (!s->cable || !link_bus_save(bus, s->cable, s->cable_size))
+   {
+      fprintf(stderr, "frame %d: the cable is not saved\n", frame_no);
+      return false;
+   }
+   for (c = 0; c < nc; c++)
+   {
+      s->size[c] = cores[c].serialize_size();
+      if (!s->core[c])
+         s->core[c] = malloc(s->size[c]);
+      if (!s->core[c] || !cores[c].serialize(s->core[c], s->size[c]))
+      {
+         fprintf(stderr, "frame %d: console %u has no state\n", frame_no, c);
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool session_load(const struct session *s)
+{
+   unsigned c;
+   if (!link_bus_load(bus, s->cable, s->cable_size))
+   {
+      fprintf(stderr, "frame %d: the cable is not loaded\n", frame_no);
+      return false;
+   }
+   memcpy(now, s->now, sizeof(now));
+   memcpy(frames_run, s->frames_run, sizeof(frames_run));
+   for (c = 0; c < nc; c++)
+   {
+      running = c;
+      if (!cores[c].unserialize(s->core[c], s->size[c]))
+      {
+         fprintf(stderr, "frame %d: console %u does not load its state\n", frame_no, c);
+         return false;
+      }
+   }
+   return true;
+}
+
+static bool session_file(struct session *s, const char *name, bool out)
+{
+   FILE *f = fopen(name, out ? "wb" : "rb");
+   unsigned c;
+   bool ok = f != NULL;
+#define PART(p, n) (ok = ok && (out ? fwrite(p, 1, n, f) : fread(p, 1, n, f)) == (n))
+   PART(s->now, sizeof(now));
+   PART(s->frames_run, sizeof(frames_run));
+   PART(&s->cable_size, sizeof(s->cable_size));
+   if (ok && !out)
+      s->cable = malloc(s->cable_size);
+   PART(s->cable, s->cable_size);
+   for (c = 0; c < nc; c++)
+   {
+      PART(&s->size[c], sizeof(s->size[c]));
+      if (ok && !out)
+         s->core[c] = malloc(s->size[c]);
+      PART(s->core[c], s->size[c]);
+   }
+#undef PART
+   if (f)
+      fclose(f);
+   if (!ok)
+      fprintf(stderr, "%s: no session\n", name);
+   return ok;
+}
+
+/* ...and each console's own, as FILE.0 and on */
+static bool session_parts(const struct session *s, const char *name)
+{
+   char part[1024];
+   unsigned c;
+   for (c = 0; c < nc; c++)
+   {
+      FILE *f;
+      bool ok;
+      snprintf(part, sizeof(part), "%s.%u", name, c);
+      f  = fopen(part, "wb");
+      ok = f && fwrite(s->core[c], 1, s->size[c], f) == s->size[c];
+      if (f)
+         fclose(f);
+      if (!ok)
+         return false;
+   }
+   return true;
+}
+
+/* One frame for whoever counts them; false where nobody can move */
+static int ahead, again, again_done;
+static const char *dump_prefix;
+static bool step_all(void)
+{
+   static struct session s;
+   unsigned heard[CONSOLES];
+   int i;
+   held_frame = frame_no;
+   if (!ahead)
+      return step();
+   av_enable = 2;
+   if (!step() || !session_save(&s))
+      return false;
+   for (i = 0; i < (int)nc; i++)
+      heard[i] = cores[i].sound;
+   taken_back = true;
+   for (i = 1; i <= ahead; i++)
+   {
+      av_enable = i == ahead;
+      if (!step())
+         return false;
+   }
+   for (i = 0; i < (int)nc; i++)
+      cores[i].sound = heard[i];
+   av_enable  = 3;
+   taken_back = false;
+   return session_load(&s);
+}
+
+/* Goes back over the last frames, and compares */
+static bool run_again(void)
+{
+   static struct session s;
+   static unsigned was[256][CONSOLES];
+   int i, turn;
+   unsigned c;
+   if (!session_save(&s))
+      return false;
+   taken_back = true;
+   for (turn = 0; turn < 2; turn++)
+   {
+      for (i = 0; i < again && i < 256; i++)
+      {
+         held_frame = frame_no + 1 + i;
+         for (c = 0; c < nc; c++)
+            cores[c].picture = 0;
+         if (!step())
+            return false;
+         for (c = 0; c < nc; c++)
+         {
+            if (!turn)
+               was[i][c] = cores[c].picture;
+            else if (was[i][c] != cores[c].picture)
+            {
+               fprintf(stderr, "console %u, %d frames on from the state of frame %d: another picture\n",
+                     c, i + 1, frame_no);
+               if (dump_prefix)
+                  dump(&cores[c], dump_prefix, c);
+               return false;
+            }
+         }
+      }
+      if (!session_load(&s))
+         return false;
+   }
+   taken_back = false;
+   again_done++;
+   return true;
+}
+
 int main(int argc, char **argv)
 {
+   int save_at = -1, load_at = -1;
+   const char *save_to = NULL, *load_from = NULL;
+   FILE *hashes = NULL;
    const char *paks[CONSOLES];
-   const char *dump_prefix = NULL;
-   int frames = 600, expect_game = 0, expect_quiet = 0, unplug = -1, replug = -1, i, rc = 0, rates_differ;
+   int expect_game = 0, expect_quiet = 0, unplug = -1, replug = -1, i, rc = 0, rates_differ;
    unsigned c;
-   /* unreliable game datagrams from each console, counted over the tail */
-   unsigned long game[CONSOLES], sent[CONSOLES];
    struct link_bus_counts counts;
    struct retro_system_av_info av;
 
@@ -477,6 +720,27 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--unplug") && i + 1 < argc) unplug = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--replug") && i + 1 < argc) replug = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--verbose")) quiet = 0;
+      else if (!strcmp(argv[i], "--moves")) moves = true;
+      else if (!strcmp(argv[i], "--ahead") && i + 1 < argc) ahead = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--again") && i + 1 < argc) again = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--hashes") && i + 1 < argc) hashes = fopen(argv[++i], "w");
+      else if ((!strcmp(argv[i], "--save") || !strcmp(argv[i], "--load")) && i + 1 < argc)
+      {
+         const char *file = strchr(argv[i + 1], ':');
+         if (!file)
+            return 2;
+         if (argv[i][2] == 's')
+         {
+            save_at = atoi(argv[i + 1]);
+            save_to = file + 1;
+         }
+         else
+         {
+            load_at   = atoi(argv[i + 1]);
+            load_from = file + 1;
+         }
+         i++;
+      }
       else if (!strcmp(argv[i], "--trace")) trace = 1;
       else if (!strcmp(argv[i], "--dump") && i + 1 < argc) dump_prefix = argv[++i];
       else if (!strcmp(argv[i], "--rate") && i + 1 < argc)
@@ -512,7 +776,6 @@ int main(int argc, char **argv)
    bus = link_bus_new(nc);
    if (!bus)
       return 2;
-   link_bus_set_journal(bus, true);
 
    for (c = 0; c < nc; c++)
    {
@@ -558,15 +821,11 @@ int main(int argc, char **argv)
          return 2;
       makecontext(&console_ctx[c], (void (*)(void))console_main, 1, (int)c);
    }
-   memset(game, 0, sizeof(game));
-   memset(sent, 0, sizeof(sent));
    for (frame_no = 0; frame_no < frames; frame_no++)
    {
-      size_t n, j;
-      const struct link_bus_sent *e;
       /* Console 0 sets the pace; console 1 is kept level with it in
        * emulated time, whatever their frame rates */
-      if (!step())
+      if (!step_all())
       {
          struct link_bus_blocker why;
          memset(&why, 0, sizeof(why));
@@ -577,26 +836,29 @@ int main(int argc, char **argv)
          break;
       }
       link_bus_step_end(bus);
-
-      e = link_bus_journal_view(bus, &n);
-      for (j = 0; e && j < n; j++)
+      if (hashes)
       {
-         if (e[j].from_console >= nc)
-            continue;
-         sent[e[j].from_console]++;
-         if (trace)
-            printf("frame %d: %u -> %u, %u bytes, stamp %llu: %02x%02x %02x%02x %02x%02x%02x%02x\n",
-                  frame_no, e[j].from_console, e[j].to_console, (unsigned)e[j].len,
-                  (unsigned long long)e[j].stamp,
-                  e[j].head[0], e[j].head[1], e[j].head[2], e[j].head[3],
-                  e[j].head[4], e[j].head[5], e[j].head[6], e[j].head[7]);
-         /* header: two ports, then Quake's length and flags, big-endian;
-          * 0x0010 in the flags is an unreliable datagram */
-         if (frame_no >= frames - 60 && e[j].len >= 8
-               && e[j].head[4] == 0x00 && e[j].head[5] == 0x10)
-            game[e[j].from_console]++;
+         for (c = 0; c < nc; c++)
+            fprintf(hashes, "%d sees %08x at %d\n%d hears %08x at %d\n",
+                  c, cores[c].picture, frame_no + ahead, c, cores[c].sound, frame_no);
       }
-      link_bus_journal_reset(bus);
+      if (again && frame_no >= 40 && frame_no % 40 == 0 && !run_again())
+      {
+         rc = 7;
+         break;
+      }
+      if (frame_no == save_at || frame_no == load_at)
+      {
+         static struct session s;
+         if (!(frame_no == save_at ? session_save(&s)
+                  && session_file(&s, save_to, true) && session_parts(&s, save_to)
+                  : session_file(&s, load_from, false) && session_load(&s)))
+         {
+            rc = 7;
+            break;
+         }
+      }
+
       if (frame_no == unplug && !link_bus_uncable(bus, 0, 0))
       {
          fprintf(stderr, "frame %d: the cable would not come out\n", frame_no);
@@ -609,6 +871,10 @@ int main(int argc, char **argv)
       }
    }
 
+   if (hashes)
+      fclose(hashes);
+   if (again)
+      printf("went back %d times and saw the same\n", again_done);
    link_bus_get_counts(bus, &counts);
    printf("frames %d, advances that waited for a peer %u;", frames, parked);
    for (c = 0; c < nc; c++)

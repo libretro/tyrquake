@@ -2355,12 +2355,90 @@ if ${CC:-cc} -O1 -o "${OUT}/linktest" tools/linktest.c \
     link_case "link cable, three consoles" --frames 500
     link_case "link cable, three consoles, the host's end pulled" --unplug 350 \
         --replug 420 --frames 600 --expect-quiet
+    # A frontend's session of consoles: their states and the cable's, taken
+    # and put back together.  Frames run ahead are what comes, but where a
+    # player does something else than before (every 20th frame here), and
+    # what is heard is what is heard without; gone back to, a state brings
+    # everything again as it was.
+    link_ahead() {      # <label> <frames ahead> <arguments...>
+        said="$1"; n="$2"; shift 2
+        rm -f "${OUT}/link_plain" "${OUT}/link_ahead"
+        link_case "${said}, plain" --moves --hashes "${OUT}/link_plain" "$@"
+        link_case "${said}, run ${n} ahead" --moves --ahead "$n" \
+            --hashes "${OUT}/link_ahead" "$@"
+        if python3 - "${OUT}/link_plain" "${OUT}/link_ahead" "$n" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+def read(name):
+    return {(l[0], l[1], int(l[4])): l[2] for l in map(str.split, open(name))}
+plain, ahead, n = read(sys.argv[1]), read(sys.argv[2]), int(sys.argv[3])
+seen = [k for k in ahead if k in plain
+        and not (k[1] == "sees" and k[2] >= 120 and k[2] % 20 < n)]
+bad = sorted(k for k in seen if plain[k] != ahead[k])
+print("%d of %d are others:" % (len(bad), len(seen)), bad[:8])
+sys.exit(bool(bad) or len(seen) < 1000)
+EOF
+        then
+            echo "ok    ${said}, seen and heard as without"
+        else
+            echo "FAIL  ${said}, seen and heard as without"
+            cat "${OUT}/log"
+            fail=1
+        fi
+        link_case "${said}, gone back and played again" --moves --again 30 "$@"
+    }
+    link_ahead "link cable, three consoles" 2 --frames 500
+    link_case "link cable, three consoles run ahead, the host's end pulled" \
+        --unplug 350 --replug 420 --frames 600 --expect-quiet --ahead 2
     LINK_MORE=""
+    link_ahead "link cable, 60 against 120 frames a second" 1 --rate 1:120 --frames 400
+    W150="w10;w10;w10;w10;w10;w10;w10;w10;w10;w10\nw10;w10;w10;w10;w10\n"
+    printf '%b' "${W10}name host\ncoop 1\nmaxplayers 2\nmap e1m1\n${W150}changelevel e1m2\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    link_ahead "link cable, a cooperative game to another level" 3 --frames 400
+    # A session's slot: into another run, on another level than its own
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    link_case "link cable, a slot saved" --frames 320 --save "250:${OUT}/link_slot" \
+        --hashes "${OUT}/link_plain"
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\nmap e1m2\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    link_case "link cable, a slot loaded in another run and level" --frames 170 \
+        --load "100:${OUT}/link_slot" --hashes "${OUT}/link_ahead"
+    if awk '$2 != "sees" { next }
+            NR == FNR { was[$1, $5] = $3; next }
+            $5 > 100 { n++; if (was[$1, $5 + 150] != $3) bad++ }
+            END { print n + 0, "pictures,", bad + 0, "others"; exit bad > 0 || n < 100 }' \
+           "${OUT}/link_plain" "${OUT}/link_ahead" > "${OUT}/log"; then
+        echo "ok    link cable, the slot's game goes on as it did"
+    else
+        echo "FAIL  link cable, the slot's game goes on as it did"; cat "${OUT}/log"; fail=1
+    fi
+    for from in 0 1; do
+        rm -f "${OUT}/dmg_"*
+        CFG='map e1m3\n'
+        { python3 tools/damaged_states.py "${OUT}/link_slot.${from}" 100 "${OUT}/dmg_" \
+          && state_run dmg --frames 650 --load-each "30:${OUT}/dmg_:100:6"; } > "${OUT}/log" 2>&1
+        state_ok $? "damaged, console ${from} of a session"
+    done
+    rm -f "${OUT}/dmg_"* "${OUT}/link_slot"*
+    # Looked for from the menu, found, and joined, with the pad alone
+    printf '%b' "${W10}hostname lantest\ndeathmatch 1\nmaxplayers 2\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    printf 'name join\nmenu_multiplayer\n' > "${OUT}/link/join/id1/autoexec.cfg"
+    for how in "--ahead 0" "--ahead 2" "--again 30"; do
+        link_case "link cable, a game found in the menu, ${how}" --frames 440 ${how} \
+            --pad 1:30:8 --pad 1:50:5 --pad 1:80:8 --pad 1:95:4 --pad 1:110:8 --pad 1:260:8
+    done
+    printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\nmap e1m1\n" \
+        > "${OUT}/link/host/id1/autoexec.cfg"
+    printf '%b' "${W10}name join\nw10;w10;w10;w10;w10;w10\nconnect link\n" \
+        > "${OUT}/link/join/id1/autoexec.cfg"
     # The same over a core built for a platform without sockets
     # (make HAVE_NETWORKING=0), where the cable is the only way out.
     if [ -n "${CORE_NOSOCK:-}" ]; then
         LINK_CORE="${CORE_NOSOCK}"
         link_case "link cable, core built without sockets"
+        link_ahead "link cable, core built without sockets" 1 --frames 400
     fi
     # Half-Life among several: two join a third over the cable and go with
     # it to another level.  Each is a player of his own there, his moves are
