@@ -134,6 +134,11 @@ static const int dither_bayer4[4][4] = {
     {  -72,   56, -104,   24 },
     {  120,   -8,   88,  -40 }
 };
+/* What a light may be that the dither is yet to be added to: with it, it is in
+ * the first of the 64 rows still, or in the last */
+#define LIGHT_LEAST 120
+#define LIGHT_MOST  (VID_GRADES * 256 - 1 - 120)
+
 static const int dither_zero4[4][4] = {
     { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 0 }
 };
@@ -564,27 +569,31 @@ D_PolysetScanLeftEdge
 */
 void D_PolysetScanLeftEdge(int height)
 {
+   const qboolean normals = r_phongshading.value != 0.0f;
+   const int wide = r_affinetridesc.skinwidth;
+   spanpackage_t *row = d_pedgespanpackage;
+
    do
    {
-      d_pedgespanpackage->pdest = d_pdest;
-      d_pedgespanpackage->pz    = d_pz;
-      d_pedgespanpackage->count = d_aspancount;
-      d_pedgespanpackage->ptex  = d_ptex;
+      row->pdest = d_pdest;
+      row->pz    = d_pz;
+      row->count = d_aspancount;
+      row->ptex  = d_ptex;
 
-      d_pedgespanpackage->sfrac = d_sfrac;
-      d_pedgespanpackage->tfrac = d_tfrac;
+      row->sfrac = d_sfrac;
+      row->tfrac = d_tfrac;
 
       /* FIXME: need to clamp l, s, t, at both ends? */
-      d_pedgespanpackage->light = d_light;
-      d_pedgespanpackage->zi    = d_zi;
+      row->light = d_light;
+      row->zi    = d_zi;
 
-      if (r_phongshading.value) {
-         d_pedgespanpackage->nx = d_nx;
-         d_pedgespanpackage->ny = d_ny;
-         d_pedgespanpackage->nz = d_nz;
+      if (normals) {
+         row->nx = d_nx;
+         row->ny = d_ny;
+         row->nz = d_nz;
       }
 
-      d_pedgespanpackage++;
+      row++;
 
       errorterm += erroradjustup;
       if (errorterm >= 0) {
@@ -598,12 +607,12 @@ void D_PolysetScanLeftEdge(int height)
          d_sfrac &= 0xFFFF;
          d_tfrac += d_tfracextrastep;
          if (d_tfrac & 0x10000) {
-            d_ptex += r_affinetridesc.skinwidth;
+            d_ptex += wide;
             d_tfrac &= 0xFFFF;
          }
          d_light += d_lightextrastep;
          d_zi = (int)((unsigned)d_zi + (unsigned)d_ziextrastep);	/* wraps */
-         if (r_phongshading.value) {
+         if (normals) {
             d_nx += d_nxextrastep;
             d_ny += d_nyextrastep;
             d_nz += d_nzextrastep;
@@ -619,18 +628,19 @@ void D_PolysetScanLeftEdge(int height)
          d_sfrac &= 0xFFFF;
          d_tfrac += d_tfracbasestep;
          if (d_tfrac & 0x10000) {
-            d_ptex += r_affinetridesc.skinwidth;
+            d_ptex += wide;
             d_tfrac &= 0xFFFF;
          }
          d_light += d_lightbasestep;
          d_zi = (int)((unsigned)d_zi + (unsigned)d_zibasestep);	/* wraps */
-         if (r_phongshading.value) {
+         if (normals) {
             d_nx += d_nxbasestep;
             d_ny += d_nybasestep;
             d_nz += d_nzbasestep;
          }
       }
    } while (--height);
+   d_pedgespanpackage = row;
 }
 
 /*
@@ -782,6 +792,15 @@ void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage)
    const float Hx = r_phalfvec[0];
    const float Hy = r_phalfvec[1];
    const float Hz = r_phalfvec[2];
+   /* (a pixel that is written might be any of these, for all the compiler
+    * knows, and it would read them again for each) */
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole;
+   const int sstep = a_sstepxfrac;
+   const int tstep = a_tstepxfrac;
+   const unsigned zstep = (unsigned)r_zistepx;
+   const int wide  = r_affinetridesc.skinwidth;
+
    if (do_specular && specular_lut_exponent != PHONG_SPECULAR_EXPONENT)
       D_BuildSpecularLUT(PHONG_SPECULAR_EXPONENT);
 
@@ -825,7 +844,7 @@ void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage)
                   float dot = (lnx*Lx + lny*Ly + lnz*Lz) * inv;
                   if (dot < 0.0f) {
                      light += (int)(shade * dot);
-                     if (light < 0) light = 0;
+                     if (light < LIGHT_LEAST) light = LIGHT_LEAST;
                   }
                   /* Specular: dot(N_normalized, H) reuses the same
                    * 1/|N| inverse computed for the Lambert step.
@@ -839,28 +858,28 @@ void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage)
                         int idx = (int)(ndoth * 255.0f);
                         if (idx > 255) idx = 255;
                         light -= specular_lut[idx];
-                        if (light < 0) light = 0;
+                        if (light < LIGHT_LEAST) light = LIGHT_LEAST;
                      }
                   }
                }
                light += drow[span_x & 3];
-               *lpdest = ((byte *)acolormap)[*lptex + (light & 0xFF00)];
+               *lpdest = lights[*lptex + (light & 0xFF00)];
                *lpz = lzi >> 16;
             }
             lpdest++;
             span_x++;
-            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
+            lzi = (int)((unsigned)lzi + zstep);
             lpz++;
             lnx += r_nxstepx;
             lny += r_nystepx;
             lnz += r_nzstepx;
-            lptex += a_ststepxwhole;
-            lsfrac += a_sstepxfrac;
+            lptex += whole;
+            lsfrac += sstep;
             lptex += lsfrac >> 16;
             lsfrac &= 0xFFFF;
-            ltfrac += a_tstepxfrac;
+            ltfrac += tstep;
             if (ltfrac & 0x10000) {
-               lptex += r_affinetridesc.skinwidth;
+               lptex += wide;
                ltfrac &= 0xFFFF;
             }
          } while (--lcount);
@@ -911,6 +930,15 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
    const float Hx = r_phalfvec[0];
    const float Hy = r_phalfvec[1];
    const float Hz = r_phalfvec[2];
+   /* (a pixel that is written might be any of these, for all the compiler
+    * knows, and it would read them again for each) */
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole;
+   const int sstep = a_sstepxfrac;
+   const int tstep = a_tstepxfrac;
+   const unsigned zstep = (unsigned)r_zistepx;
+   const int wide  = r_affinetridesc.skinwidth;
+
    if (do_specular && specular_lut_exponent != PHONG_SPECULAR_EXPONENT)
       D_BuildSpecularLUT(PHONG_SPECULAR_EXPONENT);
 
@@ -958,7 +986,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
                      float dot = (lnx*Lx + lny*Ly + lnz*Lz) * inv;
                      if (dot < 0.0f) {
                         light += (int)(shadelt * dot);
-                        if (light < 0) light = 0;
+                        if (light < LIGHT_LEAST) light = LIGHT_LEAST;
                      }
                      /* Specular contribution: same dot-product
                       * formulation as the grayscale Phong path,
@@ -969,7 +997,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
                            int idx = (int)(ndoth * 255.0f);
                            if (idx > 255) idx = 255;
                            light -= specular_lut[idx];
-                           if (light < 0) light = 0;
+                           if (light < LIGHT_LEAST) light = LIGHT_LEAST;
                         }
                      }
                   }
@@ -983,7 +1011,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
                   if (shade < 0) shade = 0;
 
                   /* Texel through bright colormap row -> 24-bit RGB. */
-                  ah = ((byte *)acolormap)[*lptex];
+                  ah = lights[*lptex];
                   pix24 = (unsigned char *)&d_8to24table[ah];
 
                   /* Modulate texel by light color and Phong shade.
@@ -1006,18 +1034,18 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
+            lzi = (int)((unsigned)lzi + zstep);
             lpz++;
             lnx += r_nxstepx;
             lny += r_nystepx;
             lnz += r_nzstepx;
-            lptex += a_ststepxwhole;
-            lsfrac += a_sstepxfrac;
+            lptex += whole;
+            lsfrac += sstep;
             lptex += lsfrac >> 16;
             lsfrac &= 0xFFFF;
-            ltfrac += a_tstepxfrac;
+            ltfrac += tstep;
             if (ltfrac & 0x10000) {
-               lptex += r_affinetridesc.skinwidth;
+               lptex += wide;
                ltfrac &= 0xFFFF;
             }
          } while (--lcount);
@@ -1027,6 +1055,62 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
    } while (pspanpackage->count != -999999);
 }
 
+
+/* With no dither, which is how it is mostly drawn, neither a pixel's place
+ * in the pattern nor the division that finds the row's is wanted */
+static INLINE void D_PolysetDrawSpansPlain(spanpackage_t *span, const qboolean holes)
+{
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole, wide = r_affinetridesc.skinwidth;
+   const int sstep = a_sstepxfrac, tstep = a_tstepxfrac, lstep = r_lstepx;
+   const unsigned zstep = (unsigned)r_zistepx;
+   int left = d_aspancount, term = errorterm;
+
+   for (; span->count != -999999; span++)
+   {
+      int n = left - span->count;
+
+      term += erroradjustup;
+      if (term >= 0)
+      {
+         left += d_countextrastep;
+         term -= erroradjustdown;
+      }
+      else
+         left += ubasestep;
+
+      if (n > 0)
+      {
+         byte *dest      = (byte *)span->pdest;
+         const byte *tex = span->ptex;
+         int16_t *pz     = span->pz;
+         int sfrac = span->sfrac, tfrac = span->tfrac, light = span->light;
+         unsigned zi = (unsigned)span->zi;
+
+         do
+         {
+            const int z = (int)zi >> 16;
+
+            if (z >= *pz && !(holes && *tex == 255))
+            {
+               *dest = lights[*tex + (light & 0xFF00)];
+               *pz   = (int16_t)z;
+            }
+            dest++;
+            pz++;
+            zi    += zstep;
+            light += lstep;
+            sfrac += sstep;
+            tfrac += tstep;
+            tex   += whole + (sfrac >> 16) + (tfrac & 0x10000 ? wide : 0);
+            sfrac &= 0xFFFF;
+            tfrac &= 0xFFFF;
+         } while (--n);
+      }
+   }
+   d_aspancount = left;
+   errorterm    = term;
+}
 
 /*
 ================
@@ -1048,6 +1132,21 @@ void D_PolysetDrawSpans8(spanpackage_t *pspanpackage)
     * is off, dtab points at the all-zero matrix and the per-pixel
     * lookup folds out to a no-op addition. */
    const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
+   /* (a pixel that is written might be any of these, for all the compiler
+    * knows, and it would read them again for each) */
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole;
+   const int sstep = a_sstepxfrac;
+   const int tstep = a_tstepxfrac;
+   const unsigned zstep = (unsigned)r_zistepx;
+   const int lstep = r_lstepx;
+   const int wide  = r_affinetridesc.skinwidth;
+
+   if (r_lightdither.value == 0.0f)
+   {
+      D_PolysetDrawSpansPlain(pspanpackage, false);
+      return;
+   }
 
    do
    {
@@ -1086,21 +1185,21 @@ void D_PolysetDrawSpans8(spanpackage_t *pspanpackage)
          {
             if ((lzi >> 16) >= *lpz) {
                int dlight = llight + drow[span_x & 3];
-               *lpdest = ((byte *)acolormap)[*lptex + (dlight & 0xFF00)];
+               *lpdest = lights[*lptex + (dlight & 0xFF00)];
                *lpz = lzi >> 16;
             }
             lpdest++;
             span_x++;
-            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
+            lzi = (int)((unsigned)lzi + zstep);
             lpz++;
-            llight += r_lstepx;
-            lptex += a_ststepxwhole;
-            lsfrac += a_sstepxfrac;
+            llight += lstep;
+            lptex += whole;
+            lsfrac += sstep;
             lptex += lsfrac >> 16;
             lsfrac &= 0xFFFF;
-            ltfrac += a_tstepxfrac;
+            ltfrac += tstep;
             if (ltfrac & 0x10000) {
-               lptex += r_affinetridesc.skinwidth;
+               lptex += wide;
                ltfrac &= 0xFFFF;
             }
          } while (--lcount);
@@ -1249,6 +1348,21 @@ static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
    int16_t *lpz;
 
    const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
+   /* (a pixel that is written might be any of these, for all the compiler
+    * knows, and it would read them again for each) */
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole;
+   const int sstep = a_sstepxfrac;
+   const int tstep = a_tstepxfrac;
+   const unsigned zstep = (unsigned)r_zistepx;
+   const int lstep = r_lstepx;
+   const int wide  = r_affinetridesc.skinwidth;
+
+   if (r_lightdither.value == 0.0f)
+   {
+      D_PolysetDrawSpansPlain(pspanpackage, true);
+      return;
+   }
 
    do
    {
@@ -1287,21 +1401,21 @@ static void D_PolysetDrawSpansHoles(spanpackage_t *pspanpackage)
          {
             if ((lzi >> 16) >= *lpz && *lptex != 255) {
                int dlight = llight + drow[span_x & 3];
-               *lpdest = ((byte *)acolormap)[*lptex + (dlight & 0xFF00)];
+               *lpdest = lights[*lptex + (dlight & 0xFF00)];
                *lpz = lzi >> 16;
             }
             lpdest++;
             span_x++;
-            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
+            lzi = (int)((unsigned)lzi + zstep);
             lpz++;
-            llight += r_lstepx;
-            lptex += a_ststepxwhole;
-            lsfrac += a_sstepxfrac;
+            llight += lstep;
+            lptex += whole;
+            lsfrac += sstep;
             lptex += lsfrac >> 16;
             lsfrac &= 0xFFFF;
-            ltfrac += a_tstepxfrac;
+            ltfrac += tstep;
             if (ltfrac & 0x10000) {
-               lptex += r_affinetridesc.skinwidth;
+               lptex += wide;
                ltfrac &= 0xFFFF;
             }
          } while (--lcount);
@@ -1324,6 +1438,15 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
    int lzi;
    short *lpz;
    const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
+   /* (a pixel that is written might be any of these, for all the compiler
+    * knows, and it would read them again for each) */
+   const byte *const lights = (const byte *)acolormap;
+   const int whole = a_ststepxwhole;
+   const int sstep = a_sstepxfrac;
+   const int tstep = a_tstepxfrac;
+   const unsigned zstep = (unsigned)r_zistepx;
+   const int lstep = r_lstepx;
+   const int wide  = r_affinetridesc.skinwidth;
 
    do
    {
@@ -1369,7 +1492,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 
 			/* Pull texel through the bright colormap row to get its base
 			 * palette index, then look up the 24-bit RGB. */
-			ah = ((byte *)acolormap)[*lptex];
+			ah = lights[*lptex];
 			pix24 = (unsigned char *)&d_8to24table[ah];
 
 			/* Lambertian shading factor.  llight is the Gouraud-interpolated
@@ -1405,16 +1528,16 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
             }
             lpdest++;
             span_x++;
-            lzi = (int)((unsigned)lzi + (unsigned)r_zistepx);
+            lzi = (int)((unsigned)lzi + zstep);
             lpz++;
-            llight += r_lstepx;
-            lptex += a_ststepxwhole;
-            lsfrac += a_sstepxfrac;
+            llight += lstep;
+            lptex += whole;
+            lsfrac += sstep;
             lptex += lsfrac >> 16;
             lsfrac &= 0xFFFF;
-            ltfrac += a_tstepxfrac;
+            ltfrac += tstep;
             if (ltfrac & 0x10000) {
-               lptex += r_affinetridesc.skinwidth;
+               lptex += wide;
                ltfrac &= 0xFFFF;
             }
          } while (--lcount);
@@ -1529,11 +1652,9 @@ static void D_PolysetHandRows(const spanpackage_t *span, int v)
    }
 }
 
-static void D_PolysetDrawSpans(spanpackage_t *spans, int v)
+static void D_PolysetFill(spanpackage_t *spans)
 {
-   if (polyset_rows)
-      D_PolysetHandRows(spans, v);
-   else if (d_polyset_holes >= ALIAS_MIX)
+   if (d_polyset_holes >= ALIAS_MIX)
       D_PolysetDrawSpansMix(spans);
    else if (d_polyset_holes >= ALIAS_HOLEY)
       D_PolysetDrawSpansOver(spans);
@@ -1549,6 +1670,168 @@ static void D_PolysetDrawSpans(spanpackage_t *spans, int v)
       D_PolysetDrawSpansRGB(spans);
    else
       D_PolysetDrawSpans8(spans);
+}
+
+/* An edge's pixels may be as much as one outside the triangle, and the texels
+ * that they step to off the skin; and the light, whose steps are rounded up,
+ * comes past the last of its table's rows.  They have the skin's first or last
+ * texel then, and the last row, as cs_models.comp has it.  No loop is to look
+ * for that by the pixel: only the triangles by a rim are looked at, and only
+ * the rows of theirs that do go off it are filled in pieces. */
+static qboolean polyset_rim;
+static int polyset_dim, polyset_bright;	/* what the light may be */
+
+static qboolean D_PolysetByRim(void)
+{
+   const int wide  = r_affinetridesc.skinwidth;
+   const int spare = (abs(r_tstepx >> 16) + 2) + (abs(r_sstepx >> 16) + 2) / wide;
+   const int low   = qmin(qmin(r_p0[3], r_p1[3]), r_p2[3]) >> 16;
+   const int high  = qmax(qmax(r_p0[3], r_p1[3]), r_p2[3]) >> 16;
+   const int left  = qmin(qmin(r_p0[0], r_p1[0]), r_p2[0]);
+   const int right = qmax(qmax(r_p0[0], r_p1[0]), r_p2[0]);
+   const int above = qmin(qmin(r_p0[1], r_p1[1]), r_p2[1]);
+   const int below = qmax(qmax(r_p0[1], r_p1[1]), r_p2[1]);
+   const int more  = abs(r_lstepx) + right - left + 2 * (below - above) + 2;
+
+   polyset_bright = r_lightdither.value != 0.0f ? LIGHT_LEAST : 0;
+   polyset_dim    = r_lightdither.value != 0.0f ? LIGHT_MOST : VID_GRADES * 256 - 1;
+   return low - spare < 1 || high + spare > r_affinetridesc.skinheight - 2
+      || qmin(qmin(r_p0[4], r_p1[4]), r_p2[4]) - more < polyset_bright
+      || qmax(qmax(r_p0[4], r_p1[4]), r_p2[4]) + more > polyset_dim;
+}
+
+static qboolean D_PolysetGoesOff(const spanpackage_t *span, const byte *skin, int size)
+{
+   int left = d_aspancount, term = errorterm;
+
+   for (; span->count != -999999; span++)
+   {
+      const int n = left - span->count - 1;
+
+      term += erroradjustup;
+      if (term >= 0)
+      {
+         left += d_countextrastep;
+         term -= erroradjustdown;
+      }
+      else
+         left += ubasestep;
+      if (n >= 0)
+      {
+         const int at = (int)(span->ptex - skin);
+         const int s  = n * (r_sstepx >> 16) + ((span->sfrac + n * a_sstepxfrac) >> 16);
+         const int t  = (n * (r_tstepx >> 16) + ((span->tfrac + n * a_tstepxfrac) >> 16))
+            * r_affinetridesc.skinwidth;
+         const int l  = span->light + n * r_lstepx;
+
+         if (at + qmin(s, 0) + qmin(t, 0) < 0 || at + qmax(s, 0) + qmax(t, 0) > size
+               || qmin(span->light, l) < polyset_bright || qmax(span->light, l) > polyset_dim)
+            return true;
+      }
+   }
+   return false;
+}
+
+enum { POLYSET_PIECES = 64 };
+static spanpackage_t polyset_pieces[POLYSET_PIECES + 1];
+
+/* Each has its own length; of those whose light is held it is the same */
+static void D_PolysetFillPieces(int num, qboolean held, void (*fill)(spanpackage_t *spans))
+{
+   const int step = r_lstepx;
+
+   if (!num)
+      return;
+   polyset_pieces[num].count = -999999;
+   d_aspancount = 0;
+   errorterm    = -1;
+   if (held)
+      r_lstepx = 0;
+   fill(polyset_pieces);
+   r_lstepx = step;
+}
+
+static void D_PolysetFillHeld(const spanpackage_t *span, const byte *skin, int size,
+      void (*fill)(spanpackage_t *spans))
+{
+   const int up = erroradjustup, base = ubasestep;
+   int left = d_aspancount, term = errorterm, num = 0;
+   qboolean allheld = false;
+
+   erroradjustup = ubasestep = 0;
+   for (; span->count != -999999; span++)
+   {
+      spanpackage_t now = *span;
+      int at = (int)(span->ptex - skin), light = span->light;
+      int n = left - span->count, was = 0;
+      qboolean begin = true;
+
+      term += up;
+      if (term >= 0)
+      {
+         left += d_countextrastep;
+         term -= erroradjustdown;
+      }
+      else
+         left += base;
+
+      for (; n > 0; n--)
+      {
+         const qboolean off = at < 0 || at > size;
+
+         now.light = qclamp(light, LIGHT_LEAST, LIGHT_MOST);
+         if (begin || off || (now.light != light) != allheld || (allheld && now.light != was))
+         {
+            if (num == POLYSET_PIECES || (now.light != light) != allheld)
+            {
+               D_PolysetFillPieces(num, allheld, fill);
+               num = 0;
+            }
+            allheld   = now.light != light;
+            now.ptex  = (byte *)skin + (at < 0 ? 0 : at > size ? size : at);
+            now.count = 0;
+            polyset_pieces[num++] = now;
+         }
+         polyset_pieces[num - 1].count--;
+         begin = off;
+         was   = now.light;
+
+         now.pdest  = (byte *)now.pdest + 1;
+         now.pz++;
+         now.zi     = (int)((unsigned)now.zi + (unsigned)r_zistepx);
+         light     += r_lstepx;
+         now.sfrac += a_sstepxfrac;
+         now.tfrac += a_tstepxfrac;
+         at += a_ststepxwhole + (now.sfrac >> 16)
+            + (now.tfrac >> 16) * r_affinetridesc.skinwidth;
+         now.sfrac &= 0xFFFF;
+         now.tfrac &= 0xFFFF;
+         if (r_phongshading.value)
+         {
+            now.nx += r_nxstepx;
+            now.ny += r_nystepx;
+            now.nz += r_nzstepx;
+         }
+      }
+   }
+   D_PolysetFillPieces(num, allheld, fill);
+   d_aspancount  = left;
+   errorterm     = term;
+   erroradjustup = up;
+   ubasestep     = base;
+}
+
+static void D_PolysetDrawSpans(spanpackage_t *spans, int v)
+{
+   const byte *skin = (const byte *)r_affinetridesc.pskin;
+   const int size   = r_affinetridesc.skinwidth * r_affinetridesc.skinheight - 1;
+
+   if (polyset_rows)
+      D_PolysetHandRows(spans, v);
+   else if (polyset_rim && D_PolysetGoesOff(spans, skin, size))
+      D_PolysetFillHeld(spans, skin, size, D_PolysetFill);
+   else
+      D_PolysetFill(spans);
 }
 
 /* A triangle's steps are handed over, where there is room for all of it */
@@ -1588,6 +1871,7 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    const int at = (int)(row->at >> 16) * screenwidth + (int)(row->at & 0xffff);
    void *const lights = acolormap;
    vec3_t color, vec, half, n;
+   void (*fill)(spanpackage_t *spans);
    int i;
 
    VectorCopy(lightcolor, color);
@@ -1632,15 +1916,16 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    erroradjustup = ubasestep = 0;
 
    if (m->flags & GPU_MODEL_HOLES)
-      D_PolysetDrawSpansHoles(span);
+      fill = D_PolysetDrawSpansHoles;
    else if ((m->flags & GPU_MODEL_PHONG) && (m->flags & GPU_MODEL_RGB))
-      D_PolysetDrawSpansPhongRGB(span);
+      fill = D_PolysetDrawSpansPhongRGB;
    else if (m->flags & GPU_MODEL_PHONG)
-      D_PolysetDrawSpansPhong8(span);
+      fill = D_PolysetDrawSpansPhong8;
    else if (m->flags & GPU_MODEL_RGB)
-      D_PolysetDrawSpansRGB(span);
+      fill = D_PolysetDrawSpansRGB;
    else
-      D_PolysetDrawSpans8(span);
+      fill = D_PolysetDrawSpans8;
+   D_PolysetFillHeld(span, look->skin, (int)m->size, fill);
 
    d_polyset_own             = own;
    r_affinetridesc.skinwidth = width;
@@ -1693,6 +1978,7 @@ void D_RasterizeAliasPolySmooth(void)
       D_PolysetCalcGradients(r_affinetridesc.skinwidth);
    if (polyset_rows)
       D_PolysetHandTriangle();
+   polyset_rim = !polyset_rows && D_PolysetByRim();
 
    /**/
    /* rasterize the polygon */

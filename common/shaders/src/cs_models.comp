@@ -108,7 +108,7 @@ void main()
             continue;
 
         if ((flags & RGB) == 0u || c < data[m + 5u] || (flags & OWN) != 0u) {
-            int lit = light;
+            int lit = clamp(light, 120, 16263);   /* LIGHT_LEAST, LIGHT_MOST */
 
             if ((flags & PHONG) != 0u) {
                 precise float len2 = normal.x * normal.x + normal.y * normal.y
@@ -119,13 +119,13 @@ void main()
                     precise float dt = (normal.x * real(m + 8u) + normal.y * real(m + 9u)
                                         + normal.z * real(m + 10u)) * inv;
                     if (dt < 0.0)
-                        lit = max(lit + int(real(m + 7u) * dt), 0);
+                        lit = max(lit + int(real(m + 7u) * dt), 120);
                     if ((flags & SHINE) != 0u) {
                         precise float h = (normal.x * real(m + 11u) + normal.y * real(m + 12u)
                                            + normal.z * real(m + 13u)) * inv;
                         if (h > 0.0) {
                             uint k = data[m + 17u] + uint(min(int(h * 255.0), 255)) * 4u;
-                            lit = max(lit - int(texels[k >> 2]), 0);
+                            lit = max(lit - int(texels[k >> 2]), 120);
                         }
                     }
                 }

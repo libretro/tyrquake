@@ -698,6 +698,10 @@ static void Command(hl_edict_t *e)
 	eng.message_end();
 	return;
     }
+    if (Same(eng.cmd_argv(0), "test_unlit")) {	/* the lights go out */
+	eng.light_style(0, "a");
+	return;
+    }
     /* test_lit <type>: a red light in front of him for a second (27), or one
      * that only models are lit by (28); test_streaks; test_quake: the view
      * shakes for a second; test_aim <pitch> <yaw>: he is helped to aim */

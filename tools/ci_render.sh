@@ -1199,14 +1199,14 @@ exact() {           # <run function, with a _ok> <directory> <files> <what> <arg
     case "$*" in *--vulkan*) on=vulkan; most=0 ;; *) on=direct3d12; most=30 ;; esac
     HL_MOST_PICTURES=${most} "${game}" "$@" --opt tyrquake_compute_rendering=enabled \
             --expect "${on} compute" \
-        && python3 tools/frames_same.py "${OUT}/${at}/${files}_sw" "${OUT}/${at}/${files}_cs" 12 \
+        && python3 tools/frames_same.py "${OUT}/${at}/${files}_sw" "${OUT}/${at}/${files}_cs" ${FEW:-12} \
             > "${OUT}/log" 2>&1
     "${game}_ok" $? "${told}, the software renderer's picture, ${on}"
 }
 hl_both() { hl_run "${CORE}" "$@"; }
 hl_both_ok() { hl_ok "$@"; }
 hl_exact() {        # <name> <commands>
-    SEEN="--frames 131 --near 2 --dump 130"
+    SEEN="${WHEN:---frames 131 --near 2 --dump 130}"
     rm -f "${OUT}"/play/exact_*
     hl_run "${CORE}" open.iso exact_sw "$2" ${SEEN} --opt tyrquake_renderer=software
     exact hl_both play exact "$1" open.iso exact_cs "$2" ${SEEN} ${VK}
@@ -1223,6 +1223,12 @@ hl_exact "a light of models"      "r_coloredlight 1\n${SCENE}${W100}test_lit 28\
 hl_exact "models of light"        "${SCENE}${W100}test_holo\n"
 hl_exact "blood"                  "${SCENE}${W100}test_blood\n"
 hl_exact "under water"            "${SCENE}${W100}noclip\nsetpos 600 1000 -358 0 90 0\n"
+# (a model's light is rounded up as it goes along: none is past the darkest)
+hl_exact "in the dark"            "r_lightdither 1\n${SCENE}${W100}test_unlit\n"
+# (nor is a texel off its skin, for all that the last pixel steps over it)
+FEW=0; WHEN="--frames 235 --near 1 --dump 220,224,228,232"
+hl_exact "models from afar"       "${SCENE}${W100}noclip\n+back\n"
+FEW=; WHEN=
 hl_exact "a belt"                 "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest5\n${W100}test_belt\n"
 hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
