@@ -2514,6 +2514,76 @@ HL_ViewFov(void)
     return now;
 }
 
+static const texture_t *
+HL_LiquidOf(const model_t *m, msurface_t **marks, int count)
+{
+    int i;
+
+    for (i = 0; i < count; i++) {
+	const msurface_t *s = marks ? marks[i] : &m->surfaces[m->firstmodelsurface + i];
+	if (s->flags & SURF_DRAWTURB)
+	    return s->texinfo->texture;
+    }
+    return NULL;
+}
+
+/* The liquid that the eye is in says what colour things have there */
+static void
+HL_LookAtWater(const vec3_t eye)
+{
+    static const byte any[4] = { 24, 32, 20, 110 };
+    const texture_t *t = NULL;
+    const byte *murk;
+    int i;
+
+    hl_eyecontents = HL_PointContents(eye);
+    if (hl_eyecontents > CONTENTS_WATER || hl_eyecontents < CONTENTS_LAVA) {
+	hl_eyecontents = CONTENTS_EMPTY;
+	return;
+    }
+    for (i = hl_net.maxplayers + 1; i < hls.num_edicts && !t; i++) {
+	const hl_edict_t *e = HL_Edict(i);
+	const model_t *m;
+
+	if (e->isfree || EV2(e)->solid != SOLID_NOT || EV2(e)->skin != hl_eyecontents
+	    || EV2(e)->modelindex <= 0 || EV2(e)->modelindex >= HL_MODELS
+	    || eye[0] < EV2(e)->absmin[0] || eye[0] > EV2(e)->absmax[0]
+	    || eye[1] < EV2(e)->absmin[1] || eye[1] > EV2(e)->absmax[1]
+	    || eye[2] < EV2(e)->absmin[2] || eye[2] > EV2(e)->absmax[2])
+	    continue;
+	m = hls.models[EV2(e)->modelindex];
+	if (m && m->type == mod_brush)
+	    t = HL_LiquidOf(m, NULL, m->nummodelsurfaces);
+    }
+    if (!t) {
+	/* the level's own: what is seen from right below its surface */
+	vec3_t at;
+	const mleaf_t *leaf = Mod_PointInLeaf(hls.worldmodel, eye);
+
+	VectorCopy(eye, at);
+	for (i = 0; i < 256; i++) {
+	    const mleaf_t *next;
+	    const texture_t *here = HL_LiquidOf(NULL, leaf->firstmarksurface, leaf->nummarksurfaces);
+
+	    t = here ? here : t;
+	    at[2] += 16;
+	    next = Mod_PointInLeaf(hls.worldmodel, at);
+	    if (next->contents != leaf->contents)
+		break;
+	    leaf = next;
+	}
+    }
+    for (i = 0; i < hls.worldmodel->numtextures && !t; i++)
+	if (hls.worldmodel->textures[i] && hls.worldmodel->textures[i]->name[0] == '*')
+	    t = hls.worldmodel->textures[i];
+    murk = t ? t->murk : any;
+    for (i = 0; i < 3; i++)
+	hl_eyemurk.destcolor[i] = murk[i];
+    /* It gets thicker with how far a thing is, all of it at 1536 less four times
+     * the last: here it is as thick all over as it is a good way off */
+    hl_eyemurk.percent = 300 * 256 / (1536 - 4 * murk[3]);
+}
+
 void
 HL_ReadFromServer(void)
 {
@@ -2588,6 +2658,7 @@ HL_ReadFromServer(void)
     S_FollowSounds(HL_WhereIs);
     Room_Set(EV2(HL_ME)->waterlevel > 2 ? ROOM_WATER : hl_room);
     CL_UpdateTEnts();
+    HL_LookAtWater(eye);
 }
 
 /* (forget.h) */

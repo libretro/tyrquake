@@ -1177,6 +1177,8 @@ for how in software compute vulkan opengl; do
     GUN=
     hl_hint holo   "test_holo" 75 "${how}" "$@"
     hl_hint blood  "test_blood" 70 "${how}" "$@"
+    hl_hint water  "noclip\nsetpos 600 1000 -358 0 90 0" 75 "${how}" "$@"
+    hl_hint water  "noclip\ntest_water\nsetpos 430 -248 32 0 90 0" 75 "${how}, a thing" "$@"
     AT=hltest5
     hl_hint belt   "test_belt" 100,107,160 "${how}" "$@"
     AT=
@@ -1220,6 +1222,7 @@ hl_exact "a light of the level's"  "r_coloredlight 1\n${SCENE}${W100}test_lit 27
 hl_exact "a light of models"      "r_coloredlight 1\n${SCENE}${W100}test_lit 28\n"
 hl_exact "models of light"        "${SCENE}${W100}test_holo\n"
 hl_exact "blood"                  "${SCENE}${W100}test_blood\n"
+hl_exact "under water"            "${SCENE}${W100}noclip\nsetpos 600 1000 -358 0 90 0\n"
 hl_exact "a belt"                 "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest5\n${W100}test_belt\n"
 hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"

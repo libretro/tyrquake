@@ -119,6 +119,8 @@ typedef struct texture_s {
     struct texture_s *anim_next;	/* in the animation sequence */
     struct texture_s *alternate_anims;	/* bmodels in frmae 1 use these */
     unsigned offsets[MIPLEVELS];	/* four mip maps stored */
+    byte murk[4];		/* of a liquid of Half-Life's: the colour that things
+				 * have in it, and how soon */
 } texture_t;
 
 

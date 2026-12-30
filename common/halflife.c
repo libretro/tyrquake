@@ -722,8 +722,10 @@ HL_BuildTexture(const miptex_t *mt, int avail)
     HL_KeepOwn((const byte *)tx + sizeof(*tx), own,
 	       HL_OwnPalette(colour, fence ? HL_HOLE : -1));
     memcpy(tx->name, mt->name, sizeof(tx->name) - 1);
-    if (liquid)
+    if (liquid) {
 	tx->name[0] = '*';
+	memcpy(tx->murk, pal + 9, 4);	/* (it has the last from the next colour) */
+    }
     tx->width = w;
     tx->height = h;
     end = sizeof(*tx);

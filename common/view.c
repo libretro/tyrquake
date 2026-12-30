@@ -500,8 +500,16 @@ V_SetContentsColor
 Underwater, lava, etc each has a color shift
 =============
 */
+int hl_eyecontents = CONTENTS_EMPTY;
+cshift_t hl_eyemurk;
+
 void V_SetContentsColor(int contents)
 {
+   if (contents <= CONTENTS_WATER && HL_Active())
+   {
+      cl.cshifts[CSHIFT_CONTENTS] = hl_eyemurk;
+      return;
+   }
    switch (contents)
    {
       case CONTENTS_EMPTY:

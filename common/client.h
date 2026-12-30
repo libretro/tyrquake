@@ -375,6 +375,10 @@ void V_ResetPalette(void);
 void V_Register(void);
 void V_ParseDamage(void);
 void V_SetContentsColor(int contents);
+/* In Half-Life: what the eye is in, of the level or of water that is a thing
+ * in it, and how that colours the view */
+extern int hl_eyecontents;
+extern cshift_t hl_eyemurk;
 
 
 /**/

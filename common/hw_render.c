@@ -1441,7 +1441,7 @@ static void hw_setup_view(void)
     float oz = DotProduct(r_origin, vpn);
     int i;
 
-    if (   r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER
+    if (   r_waterwarp.value && R_ViewContents() <= CONTENTS_WATER
         && !hw_ripples())
     {
         float swing = 0.03f * (float)sin(cl.time * 1.5);
@@ -3810,7 +3810,7 @@ static void hw_draw_view(const refdef_t *rd)
     (void)rd;
     R_RenderViewHW(hw_draw_world);
     hw_flush_blend();
-    if (r_waterwarp.value && r_viewleaf && r_viewleaf->contents <= CONTENTS_WATER)
+    if (r_waterwarp.value && R_ViewContents() <= CONTENTS_WATER)
         hw_dispatch_warp();
     if (view_fade.percent > 0 && HL_Active())
     {

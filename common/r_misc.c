@@ -232,7 +232,7 @@ R_SetupFrame(void)
     r_viewleaf = Mod_PointInLeaf(cl.worldmodel, r_origin);
 
     r_dowarpold = r_dowarp;
-    r_dowarp = r_waterwarp.value && (r_viewleaf->contents <= CONTENTS_WATER);
+    r_dowarp = r_waterwarp.value && (R_ViewContents() <= CONTENTS_WATER);
 
     /* The renderers of a GPU have the view ripple themselves, and all of it is
      * drawn at its full size */

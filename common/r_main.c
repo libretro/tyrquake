@@ -155,6 +155,13 @@ qboolean r_ownwater_active;
 
 mleaf_t *r_viewleaf, *r_oldviewleaf;
 
+int
+R_ViewContents(void)
+{
+    return HL_Active() ? hl_eyecontents : r_viewleaf ? r_viewleaf->contents : CONTENTS_EMPTY;
+}
+
+
 texture_t *r_notexture_mip;
 
 float r_aliastransition, r_resfudge;
@@ -1631,7 +1638,7 @@ R_RenderView(void)
 	D_WarpScreen();
     }
 
-    V_SetContentsColor(r_viewleaf->contents);
+    V_SetContentsColor(R_ViewContents());
 
     if (r_aliasstats.value)
 	R_PrintAliasStats();
@@ -1679,7 +1686,7 @@ R_RenderViewHW(void (*draw_world)(void))
     R_DrawViewModel();
     R_DrawParticles();
 
-    V_SetContentsColor(r_viewleaf->contents);
+    V_SetContentsColor(R_ViewContents());
 }
 
 /* (forget.h) */

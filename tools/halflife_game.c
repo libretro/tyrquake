@@ -745,6 +745,19 @@ static void Command(hl_edict_t *e)
 	}
 	return;
     }
+    /* the glass is water */
+    if (Same(eng.cmd_argv(0), "test_water")) {
+	int i;
+	for (i = 1; i < 1000; i++) {
+	    hl_edict_t *o = eng.ent_of_index_all(i);
+	    if (!o || o->isfree || !OWN(o) || OWN(o)->kind != GLASS)
+		continue;
+	    E2(o)->solid = 0;
+	    E2(o)->skin = -3;
+	    eng.set_origin(o, E1(o)->origin);
+	}
+	return;
+    }
     if (Same(eng.cmd_argv(0), "test_blood")) {
 	eng.message_begin(0, 23, 0, 0);
 	eng.write_byte(115);

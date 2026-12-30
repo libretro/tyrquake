@@ -48,6 +48,10 @@ elif what == 'holo':        # the boxes shine: brighter than they were
     was, now = (sum(mean(p, 138, 136, 180, 180)) for p in pics)
     print('%.0f, and %.0f' % (was, now))
     ok = now > was * 1.3
+elif what == 'water':       # what is seen from in it has its colour
+    r, g, b = mean(pics[1], 0, 0, W, 200)
+    print('%.0f %.0f %.0f' % (r, g, b))
+    ok = b > 60 and b > 1.5 * max(r, g)
 elif what == 'blood':       # red, in a cloud
     red = [(x, y) for x, y in differ(*pics) if pics[1][(y * W + x) * 3]
            > 2 * max(pics[1][(y * W + x) * 3 + 1:(y * W + x) * 3 + 3])]

@@ -123,11 +123,18 @@ def with_palette(tex, pal, rnd):
     to = list(range(255))
     rnd.shuffle(to)
     to.append(255)                      # the hole keeps its number
+    if name[:1] == b"!":                # two of a liquid's are none of its picture
+        free = [c for c in range(255) if not any(c in m for m in mips)][:2]
+        for c, at in zip(free, (3, 4)):
+            other = to.index(at)
+            to[c], to[other] = at, to[c]
     mine = bytearray(768)
     for c in range(256):
         mine[to[c] * 3:to[c] * 3 + 3] = pal[c * 3:c * 3 + 3]
     if name[:1] == b"{":
         mine[765:768] = b"\0\0\xff"
+    if name[:1] == b"!" and len(free) == 2:     # what it is like to be in it
+        mine[9:13] = bytes((8, 24, 250, 200))
     mips = [m.translate(bytes(to)) for m in mips]
     return miptex(name, w, h, mips, struct.pack("<H", 256) + bytes(mine) + b"\0\0")
 
