@@ -198,7 +198,8 @@ SOURCES_C += \
 	$(CORE_DIR)/common/hl_save.c \
 	$(CORE_DIR)/common/hl_world.c \
 	$(CORE_DIR)/common/hl_guest.c \
-	$(CORE_DIR)/common/hl_x86.c
+	$(CORE_DIR)/common/hl_x86.c \
+	$(CORE_DIR)/common/snd_room.c
 endif
 
 ifeq ($(HAVE_HEXEN2), 1)

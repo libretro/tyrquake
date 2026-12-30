@@ -58,6 +58,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "compat/strl.h"
 
 #include "quakedef.h"
+#include "snd_room.h"
 #include "halflife.h"
 #include "sound.h"
 #include "client.h"
@@ -2680,6 +2681,7 @@ HL_StartMap(const char *map)
 {
     if (!HL_OpenForLoad(map))
 	return false;
+    HL_ClientRoom(0);
     HL_ForgetLevels();
     if (!HL_NetOpen())
 	Host_Error("Half-Life: no memory for %d players", svs.maxclients);
@@ -2710,6 +2712,7 @@ HL_StopGame(void)
     }
     if (HL_GuestBusy())
 	HL_DropGame();		/* (it is being stopped in the middle) */
+    Room_Set(0);
     HL_EndLevel();
     memset(&hls, 0, sizeof(hls));
     HL_ForgetLevels();
@@ -2720,6 +2723,7 @@ HL_StopGame(void)
 void
 HL_AbandonGame(void)
 {
+    Room_Set(0);
     (void)HL_NetStop();
     HL_DropGame();
     memset(&hls, 0, sizeof(hls));
@@ -2795,6 +2799,8 @@ HL_Init(void)
 {
     hl_playable = HL_HasLibrary();
     HL_NetInit();
+    if (hl_playable)
+	Room_Init();
     Cvar_RegisterVariable(&hl_cheats);
     Cmd_AddCommand("hl_where", HL_Where_f);
     Cmd_AddCommand("hl_reload", HL_Reload_f);

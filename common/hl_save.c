@@ -1014,6 +1014,7 @@ HL_LoadGame(const char *name)
     }
 
     (void)HL_NetStop();		/* (he is alone in it) */
+    HL_ClientRoom(0);
     Cvar_SetValue("skill", (float)(skill_now - 1));
     if (hl_game.reset_global)
 	hl_game.reset_global();

@@ -46,7 +46,7 @@ void State_Sound(state_t *st, struct sfx_s **sfx);
 /* a number that must be in [lo, hi]: one that is not fails the load */
 void State_Range(state_t *st, int *p, int lo, int hi);
 
-#define STATE_VERSION 6	/* (1 to 5 are read too: see where it is asked) */
+#define STATE_VERSION 7	/* (1 to 6 are read too: see where it is asked) */
 size_t   State_Size(void);
 qboolean State_Save(void *data, size_t size);
 qboolean State_Load(const void *data, size_t size);

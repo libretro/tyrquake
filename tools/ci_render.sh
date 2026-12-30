@@ -1034,6 +1034,25 @@ hl_heard "a sound after 600 others" 1100 "test_snd 1 3 test.wav 100 80 0 100\n" 
 FIRST="map hltest3\nwait\nwait\ntest_many 1\nmap hltest1\nwait\nwait\nmap hltest3\nwait\nwait\n"
 hl_heard "a sound in levels with 900 models" 500 "test_snd 1 3 test.wav 100 80 0 100\n" 220:4
 FIRST=
+# How a room sounds: what is left when a sound has ended
+hl_rings() {        # <what> <commands> <least> <most> [later], in dB (tools/rings_check.py)
+    what="$1"; cmds="$2"; shift 2
+    hl_run "${CORE}" open.iso heard "volume 0.5\nbgmvolume 0\n${cmds}" --frames 420 \
+        --near 0 --opt tyrquake_renderer=software --wav "${OUT}/heard.wav" ${STATES:-} \
+        && python3 tools/rings_check.py "${OUT}/heard.wav" "$@" > "${OUT}/log" 2>&1
+    hl_ok $? "a room: ${what}"
+}
+TO="map hltest2\n${W60}"
+TICK="test_snd 1 3 tick.wav 100 80 0 100\n"
+hl_rings "none" "${TO}${TICK}" 999 999
+hl_rings "a small one" "${TO}test_room 8\n${TICK}" 10 40 40
+hl_rings "a large one" "${TO}test_room 10\n${TICK}" 4 20 12
+hl_rings "left again" "${TO}test_room 10\nwait\nwait\ntest_room 0\n${TICK}" 999 999
+hl_rings "in a saved game" "${TO}test_room 10\nwait\nsave a\ntest_room 0\n${W60}load a\nwait\n${TICK}" 4 20 12
+hl_rings "none in a level begun anew" "${TO}test_room 10\nwait\nmap hltest2\n${W60}${TICK}" 999 999
+STATES="--run-ahead 2 --state-check 7"
+hl_rings "with states loaded all along" "${TO}test_room 10\n${TICK}" 4 20 12
+STATES=
 # Its music: a track of the disc's, by either name that has as a file, once or
 # over and over, and that of a level itself
 hl_music() {        # <what> <content> <frames> <commands> <tones>

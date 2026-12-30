@@ -690,6 +690,13 @@ static void Command(hl_edict_t *e)
 	lost = 100;
 	return;
     }
+    /* test_room <kind>: how it sounds where he is */
+    if (Same(eng.cmd_argv(0), "test_room")) {
+	eng.message_begin(1, 37, 0, e);
+	eng.write_short(Number(eng.cmd_argv(1)));
+	eng.message_end();
+	return;
+    }
     if (Same(eng.cmd_argv(0), "test_smoke")) {
 	Pieces(e, 5);
 	return;

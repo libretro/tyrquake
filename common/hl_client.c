@@ -51,6 +51,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "host.h"
 #include "keys.h"
 #include "screen.h"
+#include "snd_room.h"
 #include "sound.h"
 #include "sys.h"
 #include "view.h"
@@ -116,6 +117,7 @@ static hl_person_t hl_people[HL_MAXPLAYERS + 1];
 
 extern qboolean sb_showscores;
 static int hl_duck, hl_attack2, hl_reload;
+static int hl_room;
 static char hl_msgnames[256][32];
 static char *hl_sentences;
 
@@ -1442,9 +1444,18 @@ HL_ClientMessage(int type, const byte *data, int size)
     case 35:
 	HL_ViewAnim(HL_ReadByte(&r));
 	break;
+    case 37:
+	HL_ClientRoom(HL_ReadShort(&r));
+	break;
     default:
 	break;
     }
+}
+
+void
+HL_ClientRoom(int type)
+{
+    hl_room = type > 0 && type < ROOMS ? type : 0;
 }
 
 /*
@@ -1585,6 +1596,9 @@ HL_HeardState(state_t *st, int version)
     }
     S_State(st, version < 4);
     BGM_State(st, version);
+    /* (games from before it end here) */
+    if (!st->loading || st->at < st->size)
+	State_Range(st, &hl_room, 0, ROOMS - 1);
 }
 
 /* What is seen that the level does not know of, for a saved game: words, a
@@ -1636,6 +1650,10 @@ HL_ClientMoreState(state_t *st, int version)
 	HL_PiecesNewMap();
     else
 	HL_PiecesState(st);
+    if (version < 7)
+	hl_room = 0;
+    else
+	State_Range(st, &hl_room, 0, ROOMS - 1);
 
     if (version < 4) {		/* (all of them spoke alike) */
 	for (i = 0; i < HL_VOICES; i++)
@@ -2365,6 +2383,7 @@ HL_ReadFromServer(void)
     HL_ShowPieces();
     HL_Speak();
     S_FollowSounds(HL_WhereIs);
+    Room_Set(EV2(HL_ME)->waterlevel > 2 ? ROOM_WATER : hl_room);
     CL_UpdateTEnts();
 }
 
@@ -2390,6 +2409,7 @@ void HL_ClientForget(void)
    FORGET(hl_attack2);
    FORGET(hl_duck);
    FORGET(hl_reload);
+   FORGET(hl_room);
    FORGET(hl_msgnames);
    FORGET(hl_speakers);
    FORGET(hl_fov);

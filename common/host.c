@@ -904,6 +904,7 @@ Host_Forget(void)
     HL_ClientForget();
     HL_DecalForget();
     HL_PiecesForget();
+    Room_Forget();
     HL_GameForget();
     HL_NetGameForget();
     HL_HudForget();

@@ -70,6 +70,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define SNDK_MIXER
 #include "snd_kernel.h"
 #include "savestate.h"
+#include "snd_room.h"
 
 typedef struct {
     sfx_t *sfx;			/* NULL: free */
@@ -1683,6 +1684,9 @@ S_Render(short *out16, int frames, qboolean silent)
 	S_Voice(&channels[snd_heard[i]], snd_heard[i], bl, br, frames, vol, &bound);
     snd_heard_valid = false;
     snd_clock      += (unsigned)frames;
+#ifdef HAVE_HALFLIFE
+    bound += Room_Mix(bl, br, frames, bound);
+#endif
 
     S_Finish(out16, frames, bound * (1.0f / SNDK_BUS_FULL), BGM_Active(), level);
     return snd_mix;

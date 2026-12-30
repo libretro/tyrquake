@@ -59,6 +59,7 @@ void R_MiscForget(void);
 void R_PartForget(void);
 void R_SkyForget(void);
 void S_Forget(void);
+void Room_Forget(void);
 void SCR_Forget(void);
 void SV_Forget(void);
 void SV_UserForget(void);
