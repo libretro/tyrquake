@@ -2295,8 +2295,8 @@ fi
 # frame rates must play each other all the same.
 link_case() {
     label="$1"; shift
-    if "${OUT}/linktest" "${LINK_CORE}" "${OUT}/link/host/id1/pak0.pak" \
-           "${OUT}/link/join/id1/pak0.pak" ${LINK_MORE:-} --frames 400 --expect-game "$@" \
+    if "${OUT}/linktest" "${LINK_CORE}" "${LINK_HOST:-${OUT}/link/host/id1/pak0.pak}" \
+           "${LINK_JOIN:-${OUT}/link/join/id1/pak0.pak}" ${LINK_MORE:-} --frames 400 --expect-game "$@" \
            > "${OUT}/log" 2>&1; then
         echo "ok    ${label}"
     else
@@ -2395,6 +2395,17 @@ EOF
     printf '%b' "${W10}name host\ncoop 1\nmaxplayers 2\nmap e1m1\n${W150}changelevel e1m2\n" \
         > "${OUT}/link/host/id1/autoexec.cfg"
     link_ahead "link cable, a cooperative game to another level" 3 --frames 400
+    link_slot_same() {      # <label>: 150 frames after it was saved
+        if awk '$2 != "sees" { next }
+                NR == FNR { was[$1, $5] = $3; next }
+                $5 > 100 { n++; if (was[$1, $5 + 150] != $3) bad++ }
+                END { print n + 0, "pictures,", bad + 0, "others"; exit bad > 0 || n < 100 }' \
+               "${OUT}/link_plain" "${OUT}/link_ahead" > "${OUT}/log"; then
+            echo "ok    $1, the slot's game goes on as it did"
+        else
+            echo "FAIL  $1, the slot's game goes on as it did"; cat "${OUT}/log"; fail=1
+        fi
+    }
     # A session's slot: into another run, on another level than its own
     printf '%b' "${W10}name host\ndeathmatch 1\nmaxplayers 2\nmap e1m1\n" \
         > "${OUT}/link/host/id1/autoexec.cfg"
@@ -2404,15 +2415,7 @@ EOF
         > "${OUT}/link/host/id1/autoexec.cfg"
     link_case "link cable, a slot loaded in another run and level" --frames 170 \
         --load "100:${OUT}/link_slot" --hashes "${OUT}/link_ahead"
-    if awk '$2 != "sees" { next }
-            NR == FNR { was[$1, $5] = $3; next }
-            $5 > 100 { n++; if (was[$1, $5 + 150] != $3) bad++ }
-            END { print n + 0, "pictures,", bad + 0, "others"; exit bad > 0 || n < 100 }' \
-           "${OUT}/link_plain" "${OUT}/link_ahead" > "${OUT}/log"; then
-        echo "ok    link cable, the slot's game goes on as it did"
-    else
-        echo "FAIL  link cable, the slot's game goes on as it did"; cat "${OUT}/log"; fail=1
-    fi
+    link_slot_same "link cable"
     for from in 0 1; do
         rm -f "${OUT}/dmg_"*
         CFG='map e1m3\n'
@@ -2456,6 +2459,37 @@ EOF
         shift 2
         "${OUT}/linktest" "${lan_core}" ${lan_files} --verbose "$@" > "${OUT}/log" 2>&1
     }
+    # And a session of those run ahead, gone back and put into another run.
+    # (Each has seen the levels before: what the tests' game has no sound
+    # for is said the first time, and that is not said again.)
+    LINK_CORE="${CORE}"
+    LINK_HOST="${OUT}/lan/0/valve/pak0.pak"; LINK_JOIN="${OUT}/lan/1/valve/pak0.pak"
+    LAN_SEEN="map hltest3\nw10\nmap hltest2\nw10\ndisconnect\n"
+    lan2() { lan "$1" "developer 0\n$2"; }
+    lan2 0 "${LAN_SEEN}maxplayers 2\nlisten 1\nmap hltest2\nw50\nw50\nw50\nchangelevel hltest3\n"
+    lan2 1 "${LAN_SEEN}w10\nconnect link\n"
+    link_ahead "half-life on the link cable, to another level" 1 --frames 400
+    lan2 0 "${LAN_SEEN}maxplayers 3\nlisten 1\nmap hltest2\n"
+    lan2 2 "${LAN_SEEN}w10\nw10\nw10\nconnect link\n"
+    LINK_MORE="${OUT}/lan/2/valve/pak0.pak"
+    link_ahead "half-life on the link cable, three consoles" 3 --frames 400
+    LINK_MORE=""
+    link_case "half-life on the link cable, a slot saved" --frames 320 \
+        --save "250:${OUT}/link_slot" --hashes "${OUT}/link_plain"
+    lan2 0 "map hltest1\n"
+    lan2 1 "\n"
+    link_case "half-life on the link cable, a slot loaded in another run" --frames 170 \
+        --load "100:${OUT}/link_slot" --hashes "${OUT}/link_ahead"
+    link_slot_same "half-life on the link cable"
+    for from in 0 1; do
+        rm -f "${OUT}/dmg_"*
+        { python3 tools/damaged_states.py "${OUT}/link_slot.${from}" 100 "${OUT}/dmg_" \
+          && "${HL}" "${CORE}" "${LINK_HOST}" --quiet --save "${OUT}/lan/0/valve" \
+              --frames 650 --load-each "30:${OUT}/dmg_:100:6"; } > "${OUT}/log" 2>&1
+        state_ok $? "half-life, damaged, console ${from} of a session"
+    done
+    rm -f "${OUT}/dmg_"* "${OUT}/link_slot"*
+    LINK_HOST=""; LINK_JOIN=""
     LAN_JOIN="w50\nconnect link\nw50\n+forward\nw50\n-forward\nhl_where\ntest_tell\nw50\nw50\nw50\n+forward\nw10\n-forward\nw10\nhl_where\n"
     if [ -n "${CORE_NOSOCK:-}" ]; then
         lan 0 "name a\nmaxplayers 3\nlisten 1\nmap hltest2\nw50\nw50\nw50\nw50\nchangelevel hltest3\n"
