@@ -53,11 +53,19 @@ qboolean HL_SaveGame(const char *name);
 qboolean HL_LoadGame(const char *name);	/* false: not one of Half-Life's */
 /* Save states: the level, which is started if it is another, then the rest.
  * What the levels left behind hold is long and seldom changes: apart. */
-qboolean HL_EnterState(state_t *st);
-void HL_GameState(state_t *st);
+qboolean HL_EnterState(state_t *st, int version);
+void HL_GameState(state_t *st, int version);
 void HL_LevelsState(state_t *st);
 void HL_ClientMoreState(state_t *st, int version);
 void HL_ParkState(state_t *st);
+/* Those of a game among several (hl_net.c): whether it has one; what is known
+ * while one joins; and whose connection is which */
+struct qsocket_s;
+qboolean HL_NetCanSave(void);
+qboolean HL_NetJoined(void);
+void HL_NetMineState(state_t *st);
+void HL_NetLineState(state_t *st, struct qsocket_s **socks, int n);
+void HL_NetCut(const struct qsocket_s *sock);
 void HL_GuestForget(void);
 void HL_AbandonGame(void);	/* its library is not to be asked any more */
 
@@ -86,11 +94,16 @@ void HL_AbandonGame(void);	/* its library is not to be asked any more */
 #define HL_ConsoleCommand() (false)
 #define HL_SaveGame(name) (false)
 #define HL_LoadGame(name) (false)
-#define HL_EnterState(st) (false)
-#define HL_GameState(st) ((void)0)
+#define HL_EnterState(st, version) (false)
+#define HL_GameState(st, version) ((void)0)
 #define HL_LevelsState(st) ((void)0)
 #define HL_ClientMoreState(st, version) ((void)0)
 #define HL_ParkState(st) ((void)0)
+#define HL_NetCanSave() (true)
+#define HL_NetJoined() (false)
+#define HL_NetMineState(st) ((void)0)
+#define HL_NetLineState(st, socks, n) ((void)0)
+#define HL_NetCut(sock) ((void)0)
 #define HL_GuestForget() ((void)0)
 #define HL_AbandonGame() ((void)0)
 

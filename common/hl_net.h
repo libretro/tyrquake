@@ -78,6 +78,11 @@ void HL_NetStuff(int num, const char *text);
 
 void HL_NetForget(void);	/* the library is gone */
 
+/* For a save state: who plays, and what is known of the others */
+struct state_s;
+void HL_NetWhoState(struct state_s *st, hl_net_t *who);
+void HL_NetGameState(struct state_s *st);
+
 /* Who has joined (see also hl_server.h) */
 void HL_NetReport(void);
 void HL_NetCommand(void);	/* what was typed is for the game */

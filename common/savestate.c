@@ -435,7 +435,7 @@ State_Game(state_t *st, const state_header_t *h)
 	SV_State(st);
     }
     if (h->kind == STATE_HALFLIFE)
-	HL_GameState(st);
+	HL_GameState(st, h->version);
     if (h->kind != STATE_IDLE) {
 	CL_State(st);
 	CL_TEntState(st);
@@ -443,12 +443,15 @@ State_Game(state_t *st, const state_header_t *h)
 	    Loop_State(st);
     }
     if (h->version >= 9) {
-	NET_State(st, h->kind == STATE_IDLE, h->kind == STATE_JOINED);
+	NET_State(st, h->kind == STATE_IDLE, h->kind == STATE_JOINED
+		  || (h->kind == STATE_HALFLIFE && HL_NetJoined()));
 	M_SearchState(st);
 	CL_KeepaliveState(st);
 	/* (what colors the screen fades by it, with no game as well) */
 	if (h->kind == STATE_IDLE)
 	    State_Double(st, &cl.time);
+	if (h->version >= 10 && h->kind == STATE_JOINED && HL_Playable())
+	    HL_NetMineState(st);
     } else if (h->kind == STATE_LEVEL) {
 	int i;
 	NET_CutLink();
@@ -523,7 +526,7 @@ State_Kind(int *kind)
     }
     if (HL_Active()) {
 	*kind = STATE_HALFLIFE;
-	return HL_Alone();
+	return HL_NetCanSave();
     }
     if (sv.active) {
 	int i;
@@ -539,7 +542,7 @@ State_Kind(int *kind)
     }
     if (cls.state >= ca_connected) {
 	*kind = STATE_JOINED;
-	return !HL_Joining() && Datagram_IsLink(cls.netcon);
+	return Datagram_IsLink(cls.netcon);
     }
     *kind = STATE_IDLE;
     return cls.state == ca_disconnected;
@@ -613,7 +616,7 @@ State_Write(byte *data, size_t size, int kind, qboolean packed)
     State_Words(&st, &h, HEADER_WORDS);
     State_String(&st, name, sizeof(name));
     State_Cvars(&st);
-    if (kind == STATE_HALFLIFE && !HL_EnterState(&st))
+    if (kind == STATE_HALFLIFE && !HL_EnterState(&st, h.version))
 	return false;
     if (kind == STATE_JOINED && h.joined)
 	CL_SignonState(&st, true);
@@ -739,8 +742,7 @@ State_EnterJoined(const state_header_t *h, state_t *st)
     qboolean up = !sv.active && !cls.demoplayback && !HL_Active()
 	&& !HL_Joining() && cls.state >= ca_connected && cl.worldmodel;
 
-    if (sv.active || cls.demoplayback || HL_Active() || HL_Joining()
-	|| (h->joined && !up))
+    if (sv.active || cls.demoplayback || HL_Active() || (h->joined && !up))
 	State_Leave();
     State_Cvars(st);
     if (h->joined)
@@ -812,7 +814,7 @@ State_Read(state_t *st, const state_header_t *h, const char *name)
 	State_Cvars(st);
 	if (sv.active || cls.demoplayback)
 	    State_Leave();
-	ok = HL_EnterState(st);
+	ok = HL_EnterState(st, h->version);
     }
     else if (h->kind == STATE_HEXEN2)
 	ok = State_EnterHexen2(h, name, st);

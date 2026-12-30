@@ -514,7 +514,9 @@ driver, beside UDP. Its header comment gives the wire format of protocol id
   until the level was there (`CL_SignonState`), by which it comes into that
   level again from anywhere. Over UDP there is no state: the other end
   cannot be taken back. One console without a state turns run-ahead off for
-  all; a Half-Life game with others in it has none yet.
+  all. In Half-Life (`HL_NetGameState`) who has the game keeps what each
+  has been sent and where all were, who has joined what he has been sent and
+  the moves he made himself; the library's memory is in both, whole.
 - **Addresses are indexes on the bus.** They hold only while the bus's
   membership does; when it changes, every connection over the cable ends.
 - **The cable is on every platform.** `net_dgrm.c` and `net_link.c` know

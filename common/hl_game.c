@@ -68,6 +68,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_font.h"
 #include "hl_hud.h"
 #include "hl_net.h"
+#include "net.h"
 #include "hl_x86.h"
 #include "host.h"
 #include "keys.h"
@@ -2665,22 +2666,24 @@ HL_OpenForLoad(const char *map)
 
 static cvar_t hl_cheats = { "sv_cheats", "0" };
 
+#define HL_LIMITS 4
+static float hl_limits[HL_LIMITS];	/* as they were last given on */
+
 /* What the menu has for a game among many, by the library's names for it */
 static void
 HL_GameLimits(qboolean begins)
 {
-    static float frags, minutes, cheats, teams;	/* as they were last given on */
 
     if (hl_net.maxplayers == 1)
 	return;
-    if (begins || frags != fraglimit.value)
-	HL_CvarSetFloat("mp_fraglimit", frags = fraglimit.value);
-    if (begins || minutes != timelimit.value)
-	HL_CvarSetFloat("mp_timelimit", minutes = timelimit.value);
-    if (begins || teams != teamplay.value)
-	HL_CvarSetFloat("mp_teamplay", (teams = teamplay.value) != 0);
-    if (begins || cheats != hl_cheats.value)
-	HL_CvarSetFloat("sv_cheats", cheats = hl_cheats.value);
+    if (begins || hl_limits[0] != fraglimit.value)
+	HL_CvarSetFloat("mp_fraglimit", hl_limits[0] = fraglimit.value);
+    if (begins || hl_limits[1] != timelimit.value)
+	HL_CvarSetFloat("mp_timelimit", hl_limits[1] = timelimit.value);
+    if (begins || hl_limits[2] != teamplay.value)
+	HL_CvarSetFloat("mp_teamplay", (hl_limits[2] = teamplay.value) != 0);
+    if (begins || hl_limits[3] != hl_cheats.value)
+	HL_CvarSetFloat("sv_cheats", hl_limits[3] = hl_cheats.value);
 }
 
 qboolean
@@ -2829,9 +2832,10 @@ typedef struct { char map[64]; int library, entities; } hl_statehead_t;
 
 /* Whether the level a state was made in is what is played, or can be */
 qboolean
-HL_EnterState(state_t *st)
+HL_EnterState(state_t *st, int version)
 {
     hl_statehead_t h;
+    hl_net_t who;
 
     memset(&h, 0, sizeof(h));
     if (!st->loading) {
@@ -2842,11 +2846,21 @@ HL_EnterState(state_t *st)
     State_String(st, h.map, sizeof(h.map));
     State_Word(st, &h.library);
     State_Word(st, &h.entities);
+    memset(&who, 0, offsetof(hl_net_t, infos));
+    who.maxplayers = who.me = 1;
+    if (!st->loading)
+	memcpy(&who, &hl_net, offsetof(hl_net_t, infos));
+    if (version >= 10)		/* (there were none for several) */
+	HL_NetWhoState(st, &who);
     if (!st->loading)
 	return true;
     if (st->failed || h.entities != HL_EDICTS)
 	return false;
-    if (!hls.active || strcmp(hls.name, h.map)) {
+    if (!hls.active || strcmp(hls.name, h.map) || who.maxplayers != hl_net.maxplayers
+	|| who.me != hl_net.me || who.joined != hl_net.joined) {
+	NET_CutLink();
+	(void)HL_NetStop();
+	memcpy(&hl_net, &who, offsetof(hl_net_t, infos));
 	if (!HL_OpenForLoad(h.map) || HL_GuestSum() != h.library)
 	    return false;
 	HL_ForgetLevels();
@@ -2979,7 +2993,7 @@ HL_NamesState(state_t *st)
 }
 
 void
-HL_GameState(state_t *st)
+HL_GameState(state_t *st, int version)
 {
     HL_NamesState(st);
     if (!st->failed)
@@ -2987,6 +3001,11 @@ HL_GameState(state_t *st)
     HL_WorldState(st);
     HL_PhysicsState(st);
     HL_ClientState(st);
+    if (version < 10)
+	return;
+    State_Range(st, &hl_looked_from, 1, HL_MAXPLAYERS);
+    State_Words(st, hl_limits, HL_LIMITS);
+    HL_NetGameState(st);
 }
 
 /*
@@ -3089,6 +3108,7 @@ void HL_GameForget(void)
    FORGET(hl_commands);
    FORGET(hl_playable);
    FORGET(hl_carry);
+   FORGET(hl_limits);
    hl_looked_from = 1;
    hl_numsurfs    = -1;
 }

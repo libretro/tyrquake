@@ -70,7 +70,8 @@ or RetroArch's link cable. All need this core, the same game and the same
 level; Half-Life's own servers and programs speak another language.
 "mapcycle.txt" says which level follows, T is for talking, Tab shows the
 score. In team play the teams are who looks alike (Setup, "You look like"):
-soldiers and scientists, or what "mp_teamlist" names. There are no saved games or save states in it.
+soldiers and scientists, or what "mp_teamlist" names. There are no saved
+games in it; save states and run-ahead work over the link cable.
 
 Known limits: Opposing Force's disc has a library that looks for the original
 disc in a drive and ends the game without it.
@@ -230,7 +231,7 @@ Multiplayer
 - The same over RetroArch's link cable: New Game or Join a Game, then Link
   Cable. Who joins may do so first, and waits until a game begins.
   Run-ahead, rewind and save states work there too, for all the consoles
-  of a session together (not yet with Half-Life's games).
+  of a session together.
 - Local (loopback) games on all platforms.
 
 

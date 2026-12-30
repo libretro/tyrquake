@@ -1002,6 +1002,7 @@ NET_CutLink(void)
 	for (i = 0; i < svs.maxclients; i++)
 	    if (svs.clients[i].netconnection == sock)
 		svs.clients[i].netconnection = NULL;
+	HL_NetCut(sock);
 	if (cls.netcon == sock)
 	    cls.netcon = NULL;
 	NET_Close(sock);
@@ -1071,6 +1072,8 @@ NET_State(state_t *st, qboolean idle, qboolean joined)
 	    if (st->loading)
 		client->netconnection = ref < 0 ? Loop_Server() : socks[ref];
 	}
+    if (HL_Active())
+	HL_NetLineState(st, socks, n);
     if (joined) {
 	ref = -1;
 	for (k = 0; k < n && !st->loading; k++)

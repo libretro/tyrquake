@@ -49,8 +49,11 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "cvar.h"
 #include "hl_hud.h"
 #include "hl_net.h"
+#include "hl_x86.h"
 #include "keys.h"
 #include "net.h"
+#include "net_dgrm.h"
+#include "savestate.h"
 #include "screen.h"
 #include "sound.h"
 #include "standin.h"
@@ -435,6 +438,27 @@ HL_NetPhysInfo(int num)
 	: (char *)net_infos + ((num - 1) * 2 + 1) * HL_INFOSIZE;
 }
 
+/* What is kept here for each player and entity, made once */
+static qboolean
+Net_Room(void)
+{
+    int i;
+
+    if (!net_bases)
+	net_bases = (int *)calloc(HL_EDICTS, NE_COUNT * sizeof(int));
+    if (!net_players) {
+	net_players = (net_player_t *)calloc(HL_MAXPLAYERS, sizeof(*net_players));
+	for (i = 0; i < HL_MAXPLAYERS && net_players; i++) {
+	    net_player_t *p = &net_players[i];
+	    p->sure.data = p->surebuf;
+	    p->sure.maxsize = sizeof(p->surebuf);
+	    p->once.data = p->oncebuf;
+	    p->once.maxsize = sizeof(p->oncebuf);
+	}
+    }
+    return net_players && net_bases;
+}
+
 /* Before a level is started here: for how many.  False: no memory for them. */
 qboolean
 HL_NetOpen(void)
@@ -449,23 +473,17 @@ HL_NetOpen(void)
     hl_net.maxplayers = 1;
     if (count == 1)
 	return true;
-    if (!net_players)
-	net_players = (net_player_t *)calloc(HL_MAXPLAYERS, sizeof(*net_players));
-    if (!net_bases)
-	net_bases = (int *)calloc(HL_EDICTS, NE_COUNT * sizeof(int));
     if (!net_infos_at)
 	net_infos_at = HL_GuestAlloc(HL_MAXPLAYERS * 2 * HL_INFOSIZE);
-    if (!net_players || !net_bases || !net_infos_at)
+    if (!Net_Room() || !net_infos_at)
 	return false;
     net_infos = (byte *)HL_At(net_infos_at, HL_MAXPLAYERS * 2 * HL_INFOSIZE);
     memset(net_infos, 0, HL_MAXPLAYERS * 2 * HL_INFOSIZE);
     for (i = 0; i < HL_MAXPLAYERS; i++) {
 	net_player_t *p = &net_players[i];
-	memset(p, 0, offsetof(net_player_t, surebuf));
-	p->sure.data = p->surebuf;
-	p->sure.maxsize = sizeof(p->surebuf);
-	p->once.data = p->oncebuf;
-	p->once.maxsize = sizeof(p->oncebuf);
+	memset(p, 0, offsetof(net_player_t, sure));
+	SZ_Clear(&p->sure);
+	SZ_Clear(&p->once);
     }
     hl_net.maxplayers = count;
     return true;
@@ -1740,16 +1758,20 @@ HL_NetReport(void)
 	Con_Printf("FORESEEN %d moves, %d of them not so\n", net_mine.asked, net_mine.missed);
 }
 
+static void
+Net_MineRoom(void)
+{
+    net_mine.sure.data = net_mine.surebuf;
+    net_mine.sure.maxsize = sizeof(net_mine.surebuf);
+}
+
 /* In the place of a frame of the game */
 void
 HL_NetClientFrame(void)
 {
     int got;
 
-    if (!net_mine.sure.data) {
-	net_mine.sure.data = net_mine.surebuf;
-	net_mine.sure.maxsize = sizeof(net_mine.surebuf);
-    }
+    Net_MineRoom();
     hls.frametime = (float)host_frametime;
     if (hls.active)
 	hls.time += host_frametime;
@@ -1782,6 +1804,165 @@ BOTH
 
 ===============================================================================
 */
+/*
+ * Save states.  Over the link cable the frontend saves and loads all who
+ * play together (savestate.c); each has here what he knows of the others.
+ */
+qboolean
+HL_NetCanSave(void)
+{
+    net_player_t *p;
+
+    if (HL_Alone())
+	return true;
+    if (hl_net.joined)
+	return Datagram_IsLink(cls.netcon);
+    if (!Net_Hosting())
+	return false;
+    EACH_PLAYER(p)
+	if (p->sock && !Datagram_IsLink(p->sock))
+	    return false;
+    return true;
+}
+
+qboolean
+HL_NetJoined(void)
+{
+    return hl_net.joined;
+}
+
+/* Who plays, and where: it is asked for before the level is */
+void
+HL_NetWhoState(state_t *st, hl_net_t *who)
+{
+    State_Range(st, &who->maxplayers, 1, HL_MAXPLAYERS);
+    State_Range(st, &who->me, 1, who->maxplayers);
+    State_Range(st, &who->joined, 0, 1);
+}
+
+/* A game that is joined; the level may still be to come */
+void
+HL_NetMineState(state_t *st)
+{
+    Net_MineRoom();
+    State_Block(st, &net_mine, (int)(offsetof(net_mine_t, sure) / 4));
+    State_Sizebuf(st, &net_mine.sure);
+    State_Word(st, &net_silent);
+    if (!st->loading)
+	return;
+    net_mine.told[HL_INFOSIZE - 1] = 0;
+    if (!(fabs(net_mine.times[0]) < 1e9 && fabs(net_mine.times[1]) < 1e9
+	  && fabs(net_mine.shown) < 1e9 && fabsf(net_mine.carry) < 1000
+	  && fabsf(net_silent) < 1e9f))
+	st->failed = true;
+}
+
+static void
+Net_PlayerState(state_t *st, net_player_t *p)
+{
+    int turned = p->turned, count, i;
+
+    State_Range(st, &p->stage, AT_FREE, AT_PLAY);
+    State_Range(st, &p->base, 0, HL_EDICTS);
+    State_Word(st, &p->done);
+    State_Double(st, &p->clock);
+    State_Word(st, &p->frame);
+    State_Word(st, &p->silent);
+    State_Range(st, &turned, 0, 255);
+    p->turned = (byte)turned;
+    State_Words(st, p->turn, 3);
+    State_String(st, p->physinfo, sizeof(p->physinfo));
+    State_Sizebuf(st, &p->sure);
+    State_Sizebuf(st, &p->once);
+    /* (the places that count: those from the last one back) */
+    State_Word(st, &p->numpast);
+    count = (int)qmin(p->numpast, (unsigned)NET_PAST);
+    for (i = 1; i <= count && !st->failed; i++) {
+	net_past_t *at = &p->past[(p->numpast - (unsigned)i) % NET_PAST];
+	State_Double(st, &at->time);
+	State_Words(st, at->origin, 3);
+	State_Word(st, &at->fresh);
+    }
+}
+
+void
+HL_NetGameState(state_t *st)
+{
+    int i, level = net_level;
+
+    if (hl_net.maxplayers == 1 && !hl_net.joined)
+	return;
+    State_Range(st, &level, 0, 255);
+    net_level = (byte)level;
+    State_Word(st, &net_levelsum);
+    if (st->loading && !Net_Room())
+	st->failed = true;
+    if (hl_net.joined && !net_seen
+	&& !(net_seen = (net_seen_t *)calloc(HL_EDICTS, sizeof(*net_seen))))
+	st->failed = true;
+    if (st->failed)
+	return;
+    State_Block(st, net_bases, HL_EDICTS * NE_COUNT);
+    for (i = 1; i <= hl_net.maxplayers; i++) {
+	char info[HL_INFOSIZE];
+	strlcpy(info, hl_net.infos[i], sizeof(info));
+	State_String(st, info, sizeof(info));
+	if (st->loading) {
+	    strlcpy(hl_net.infos[i], info, sizeof(info));
+	    HL_ClientPlayerInfo(i);
+	}
+    }
+    if (hl_net.joined) {
+	State_Block(st, net_strings, HL_MODELS);
+	State_Block(st, net_seen, HL_EDICTS * (int)(sizeof(*net_seen) / 4));
+	HL_NetMineState(st);
+	return;
+    }
+    State_Words(st, &net_infos_at, 1);
+    if (st->loading) {
+	if (net_infos_at < 0x10000
+	    || net_infos_at > x86_size - HL_MAXPLAYERS * 2 * HL_INFOSIZE) {
+	    HL_NetForget();
+	    st->failed = true;
+	    return;
+	}
+	net_infos = (byte *)HL_At(net_infos_at, HL_MAXPLAYERS * 2 * HL_INFOSIZE);
+    }
+    for (i = 0; i < hl_net.maxplayers; i++)
+	Net_PlayerState(st, &net_players[i]);
+}
+
+/* Their connections, by their numbers among those there are (NET_State) */
+void
+HL_NetLineState(state_t *st, qsocket_t **socks, int n)
+{
+    net_player_t *p;
+    int i, line;
+
+    if (!Net_Hosting())
+	return;
+    EACH_PLAYER(p) {
+	line = -1;
+	for (i = 0; i < n && !st->loading; i++)
+	    if (p->sock == socks[i])
+		line = i;
+	State_Range(st, &line, -1, n - 1);
+	if (st->loading)
+	    p->sock = line < 0 ? NULL : socks[line];
+    }
+}
+
+/* The connection is let go of, without a word to him */
+void
+HL_NetCut(const qsocket_t *sock)
+{
+    int i;
+
+    for (i = 0; i < HL_MAXPLAYERS && net_players; i++)
+	if (net_players[i].sock == sock)
+	    net_players[i].sock = NULL;
+}
+
 /* What is in the library's memory went with it */
 void
 HL_NetForget(void)
