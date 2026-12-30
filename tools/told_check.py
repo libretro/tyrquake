@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""told_check.py WHAT <without.ppm> <with.ppm> [<another.ppm>]: pictures of the
+test game at 320x240, without what it was told and with it."""
+import sys
+
+W, H = 320, 240
+
+def frame(name):
+    head = open(name, 'rb').read().split(b'\n', 3)
+    assert head[1] == b'320 240', name
+    return head[3]
+
+def mean(p, x0, y0, x1, y1):
+    n = float((x1 - x0) * (y1 - y0))
+    return [sum(p[(y * W + x) * 3 + c] for y in range(y0, y1) for x in range(x0, x1)) / n
+            for c in range(3)]
+
+def differ(a, b, x0=0, y0=0, x1=W, y1=H):
+    return [(x, y) for y in range(y0, y1) for x in range(x0, x1)
+            if max(abs(a[(y * W + x) * 3 + c] - b[(y * W + x) * 3 + c]) for c in range(3)) > 9]
+
+what, pics = sys.argv[1], [frame(n) for n in sys.argv[2:]]
+if what == 'light':         # a red one, on the walls
+    was, now = (mean(p, 240, 60, 320, 200) for p in pics)
+    more = [n - w for w, n in zip(was, now)]
+    print('more by %.1f %.1f %.1f' % tuple(more))
+    ok = more[0] > 12 and more[0] > 3 * max(more[1:])
+elif what == 'models':      # the boxes are lit and the walls are not
+    boxes, all_ = len(differ(*pics, 130, 90, 190, 190)), len(differ(*pics))
+    print('%d of the boxes, %d of all else' % (boxes, all_ - boxes))
+    ok = boxes > 1000 and all_ - boxes < 50
+elif what == 'aim':         # the square in the middle has gone up and to the left
+    moved = differ(pics[0], pics[1], 100, 80, 200, 200)
+    a, b = [p for p in moved if p[0] >= 147], [p for p in moved if p[0] < 147]
+    x, y = (sum(p[i] for p in b) / max(len(b), 1.0) - sum(p[i] for p in a) / max(len(a), 1.0)
+            for i in (0, 1))
+    print('%d and %d, moved by %.1f, %.1f' % (len(a), len(b), x, y))
+    ok = len(a) > 20 and len(b) > 20 and -34 < x < -22 and -34 < y < -22
+elif what == 'quake':       # it is another view, and the next frame's is nearly the same
+    far, step = (len(differ(pics[a], pics[b])) for a, b in ((0, 1), (1, 2)))
+    print('%d of the view moved, %d with the next frame' % (far, step))
+    ok = far > 4000 and step < far * 0.6
+else:                       # the gun is there, all of its face
+    face = len(differ(*pics, 100, 204, 316, 238)) / float(216 * 34)
+    print('%.2f of it' % face)
+    ok = face > 0.97
+sys.exit(not ok)

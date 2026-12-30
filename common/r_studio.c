@@ -102,6 +102,9 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     acolormap = own ? (void *)own : (void *)vid.colormap;
     d_polyset_own = own != NULL;
     ziscale = (float)0x8000 * (float)0x10000 * (e == &cl.viewent ? 3.0f : 1.0f);
+    /* (no nearer: ziscale by one over it has to fit) */
+    if (e == &cl.viewent)
+	r_aliasnear = 3.75f;
 
     for (i = 0; i < mesh->numverts; i++) {
 	const studiovert_t *v = &mesh->verts[i];
@@ -119,7 +122,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	fv->flags = 0;
 	fv->n[0] = fv->n[1] = 0;
 	fv->n[2] = 1;
-	if (av->fv[2] < ALIAS_Z_CLIP_PLANE) {
+	if (av->fv[2] < r_aliasnear) {
 	    fv->flags = ALIAS_Z_CLIP;
 	    continue;
 	}
@@ -167,6 +170,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     }
     d_polyset_holes = 0;
     d_polyset_own = false;
+    r_aliasnear = ALIAS_Z_CLIP_PLANE;
 }
 
 static void
@@ -184,25 +188,39 @@ R_DrawStudioModel(entity_t *e)
 {
     const studio_t *st = Studio_Data(e->model);
     studiolight_t light;
-    int ambient, shade, i;
+    int ambient, shade, i, k;
+    vec3_t rgb;
 
     if (!st || !e->look)
 	return;
 
     ambient = shade = R_LightPoint(e->origin);
     for (i = 0; i < 3; i++)
-	r_studiotint[i] = coloredlights && ambient > 0 ? lightcolor[i] / ambient : 1.0f;
-    if (e == &cl.viewent && ambient < 24)
+	rgb[i] = coloredlights ? lightcolor[i] : (float)ambient;
+    if (e == &cl.viewent && ambient < 24) {
+	for (i = 0; i < 3; i++)
+	    rgb[i] = ambient > 0 ? rgb[i] * 24 / ambient : 24;
 	ambient = shade = 24;
+    }
     for (i = 0; i < MAX_DLIGHTS; i++)
 	if (cl_dlights[i].die > 0) {
 	    vec3_t dist;
 	    float add;
 	    VectorSubtract(e->origin, cl_dlights[i].origin, dist);
 	    add = cl_dlights[i].radius - Length(dist);
-	    if (add > 0)
+	    if (add > 0) {
+		/* (a half of dl_colors is all of a colour: see r_surf.c) */
+		const float *c = cl_dlights[i].own;
+		const qboolean own = coloredlights && cl_dlights[i].color == c;
+		if (own)
+		    add *= 2 * qmax(c[0], qmax(c[1], c[2]));
+		for (k = 0; k < 3; k++)
+		    rgb[k] += own ? add * c[k] / (qmax(c[0], qmax(c[1], c[2])) + 0.001f) : add;
 		ambient += (int)add;
+	    }
 	}
+    for (i = 0; i < 3; i++)
+	r_studiotint[i] = coloredlights && ambient > 0 ? rgb[i] / ambient : 1.0f;
     if (ambient > 128)
 	ambient = 128;
     if (ambient + shade > 192)

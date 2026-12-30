@@ -1088,7 +1088,8 @@ CL_State(state_t *st)
    for (i = 0; i < MAX_DLIGHTS; i++)
    {
       dlight_t *dl = &cl_dlights[i];
-      color = dl->color ? (int)((dl->color - dl_colors[0]) / 4) : 0;
+      /* (one of its own: see HL_LightState) */
+      color = dl->color && dl->color != dl->own ? (int)((dl->color - dl_colors[0]) / 4) : 0;
       State_Word(st, &dl->key);
       State_Words(st, dl->origin, 3);
       State_Word(st, &dl->radius);
@@ -1096,7 +1097,10 @@ CL_State(state_t *st)
       State_Word(st, &dl->decay);
       State_Word(st, &dl->minlight);
       State_Range(st, &color, 0, 3);
-      dl->color = dl_colors[color];
+      if (st->loading || dl->color != dl->own)
+         dl->color = dl_colors[color];
+      if (st->loading)
+         dl->models = false;
    }
 
    /* (what follows is there when the level's serverinfo has been) */

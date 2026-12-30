@@ -256,9 +256,9 @@ void HL_ChangeAngle(hl_edict_t *e, int axis, float ideal, float speed);
 /* hl_save.c */
 qboolean HL_OpenForLoad(const char *map);
 void HL_LevelsState(state_t *st);
-/* How the place sounds that he is in (snd_room.h), from now on; it goes with
- * him from level to level */
-void HL_ClientRoom(int type);
+/* Another game than before: what goes with him from level to level, as how the
+ * place sounds that he is in (snd_room.h), does not */
+void HL_ClientAnew(void);
 void HL_ClientMoreState(state_t *st, int version);
 void HL_HeardState(state_t *st, int version);
 void HL_SeenState(state_t *st);

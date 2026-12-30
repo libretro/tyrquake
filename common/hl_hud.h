@@ -62,6 +62,7 @@ extern hl_weapon_t hl_weapons[HL_WEAPONS];
 extern int hl_ammo[HL_AMMOS];
 
 /* hl_client.c */
+void HL_CrossPlace(float *x, float *y);
 typedef struct { const byte *p, *end; } hl_read_t;
 int HL_ReadByte(hl_read_t *r);
 int HL_ReadShort(hl_read_t *r);

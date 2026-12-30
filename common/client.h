@@ -50,7 +50,9 @@ typedef struct {
     float die;			/* remaining lifetime in seconds; expires at <= 0 */
     float decay;		/* drop this each second */
     float minlight;		/* don't add when contributing less */
-    const float *color;
+    const float *color;		/* of dl_colors, or: */
+    float own[3];
+    qboolean models;		/* it lights them and not the level */
 } dlight_t;
 
 typedef struct {

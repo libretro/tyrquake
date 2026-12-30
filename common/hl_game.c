@@ -2038,7 +2038,14 @@ static int HL_EngineAllocString(const char *s) { return HL_AllocString(s ? s : "
 static void HL_Automove(const hl_edict_t *e, float t) { (void)e; (void)t; }
 static const char *HL_CmdArgv(int i) { return Cmd_Argv(i); }
 static float HL_Time(void) { return (float)hls.time; }
-static void HL_CrosshairAngle(const hl_edict_t *e, float p, float y) { (void)e; (void)p; (void)y; }
+static void
+HL_CrosshairAngle(const hl_edict_t *e, float p, float y)
+{
+    HL_MessageBegin(1, 47, NULL, (hl_edict_t *)e);
+    HL_WriteByte((int)qclamp((p > 180 ? p - 360 : p) * 5, -127.0f, 127.0f));
+    HL_WriteByte((int)qclamp((y > 180 ? y - 360 : y) * 5, -127.0f, 127.0f));
+    HL_MessageEnd();
+}
 static void HL_FadeVolume(const hl_edict_t *e, int p, int o, int h, int i)
 { (void)e; (void)p; (void)o; (void)h; (void)i; }
 static void HL_ClientMaxspeed(const hl_edict_t *e, float s) { EV3(((hl_edict_t *)e))->maxspeed = s; }
@@ -2681,7 +2688,7 @@ HL_StartMap(const char *map)
 {
     if (!HL_OpenForLoad(map))
 	return false;
-    HL_ClientRoom(0);
+    HL_ClientAnew();
     HL_ForgetLevels();
     if (!HL_NetOpen())
 	Host_Error("Half-Life: no memory for %d players", svs.maxclients);

@@ -327,6 +327,7 @@ static int Spawn(hl_edict_t *e)
 	lost = 0;
 	beam = eng.precache_model("sprites/beam.spr");
 	smoke = eng.precache_model("sprites/smoke.spr");
+	eng.precache_model("models/gun.mdl");
 	/* (many levels have more models between them than any has) */
 	if (eng.cvar_get_float("test_many") > 0) {
 	    static char many[300][16];
@@ -695,6 +696,67 @@ static void Command(hl_edict_t *e)
 	eng.message_begin(1, 37, 0, e);
 	eng.write_short(Number(eng.cmd_argv(1)));
 	eng.message_end();
+	return;
+    }
+    /* test_lit <type>: a red light in front of him for a second (27), or one
+     * that only models are lit by (28); test_streaks; test_quake: the view
+     * shakes for a second; test_aim <pitch> <yaw>: he is helped to aim */
+    if (Same(eng.cmd_argv(0), "test_lit")) {
+	const int type = Number(eng.cmd_argv(1));
+	eng.message_begin(0, 23, 0, 0);
+	eng.write_byte(type);
+	if (type == 28)
+	    eng.write_short(1);
+	eng.write_coord(E1(e)->origin[0]);
+	eng.write_coord(E1(e)->origin[1] + 90);
+	eng.write_coord(E1(e)->origin[2]);
+	if (type == 28)
+	    eng.write_coord(250);
+	else
+	    eng.write_byte(25);
+	eng.write_byte(255);
+	eng.write_byte(0);
+	eng.write_byte(0);
+	eng.write_byte(10);
+	if (type == 28)
+	    eng.write_coord(0);
+	else
+	    eng.write_byte(0);
+	eng.message_end();
+	return;
+    }
+    /* a gun that comes close to the eye */
+    if (Same(eng.cmd_argv(0), "test_gun")) {
+	E2(e)->viewmodel = eng.alloc_string("models/gun.mdl");
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_streaks")) {
+	eng.message_begin(0, 23, 0, 0);
+	eng.write_byte(25);
+	eng.write_coord(E1(e)->origin[0]);
+	eng.write_coord(E1(e)->origin[1] + 100);
+	eng.write_coord(E1(e)->origin[2] + 20);
+	eng.write_coord(0);
+	eng.write_coord(0);
+	eng.write_coord(1);
+	eng.write_byte(0);
+	eng.write_short(60);
+	eng.write_short(150);
+	eng.write_short(100);
+	eng.message_end();
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_quake")) {
+	/* (sixteen as far as can be, for a second, so often in it) */
+	int shake[6];
+	shake[0] = shake[1] = 255;
+	shake[2] = 0, shake[3] = 16;
+	shake[4] = 0, shake[5] = Number(eng.cmd_argv(1));
+	Tell("ScreenShake", 0, 6, shake);
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_aim")) {
+	eng.crosshair_angle(e, (float)Number(eng.cmd_argv(1)), (float)Number(eng.cmd_argv(2)));
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_smoke")) {

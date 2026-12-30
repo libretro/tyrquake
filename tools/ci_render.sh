@@ -1144,6 +1144,38 @@ for how in software compute vulkan opengl; do
     hl_flies test_broken  75 300 0.3 1 "${how}" "$@"
     hl_flies test_bubbles 90 400 0.02 0.8 "${how}" "$@"
 done
+# Lights with their colours, of the level or of models alone; the view that
+# shakes; where the crosshair is when the game helps to aim; a gun close by
+hl_hint() {         # <what> <with> <when> <what> <arguments...>
+    told="$1"; with="$2"; at="$3"; what="$4"; shift 4
+    i=0
+    for cmds in "${WITHOUT:-}" "${with}"; do
+        hl_run "${CORE}" open.iso "hint$i" "r_coloredlight 1\nscr_conspeed 9999\nr_drawviewmodel ${GUN:-0}\nmap hltest2\n${W60}${cmds}\n" \
+            --frames 110 --near 1 --dump "${at}" "$@" || break
+        i=$((i + 1))
+    done
+    [ $i = 2 ] && python3 tools/told_check.py "${told}" "${OUT}"/play/hint0_*"${at%%,*}".ppm \
+        $(ls "${OUT}"/play/hint1_*.ppm) > "${OUT}/log" 2>&1
+    hl_ok $? "told of: ${told}, ${what}"
+    rm -f "${OUT}"/play/hint[01]_*
+}
+for how in software compute vulkan opengl; do
+    case ${how} in
+        software) set -- --opt tyrquake_renderer=software --run-ahead 1 --state-check 7 ;;
+        compute)  set -- ${VK} --opt tyrquake_compute_rendering=enabled ;;
+        vulkan)   set -- ${VK} ;;
+        opengl)   set -- --glcore --opt tyrquake_renderer=opengl ;;
+    esac
+    hl_hint light  "test_lit 27" 75 "${how}" "$@"
+    hl_hint models "test_lit 28" 75 "${how}" "$@"
+    hl_hint quake  "test_quake 4" 80,81 "${how}" "$@"
+    WITHOUT="test_show"
+    hl_hint aim    "test_show\ntest_aim 10 10" 75 "${how}" "$@"
+    WITHOUT=; GUN=1
+    hl_hint gun    "test_gun" 75 "${how}" "$@"
+    GUN=
+    hl_flies test_streaks 75 200 0.02 0.9 "${how}" "$@"
+done
 # (an image has no tracks: they can lie with what is saved)
 rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/valve/media"
 cp "${OUT}/play/installed/valve/media/Half-Life01.mp3" "${OUT}/save/valve/media/Half-Life12.mp3"
@@ -1178,6 +1210,9 @@ hl_exact "lightning"              "${SCENE}${W100}test_bolts\n"
 hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
 hl_exact "smoke"                  "${SCENE}${W100}test_smoke\n"
 hl_exact "what is broken"         "${SCENE}${W100}test_broken\n"
+hl_exact "a light of the level's"  "r_coloredlight 1\n${SCENE}${W100}test_lit 27\n"
+hl_exact "a light of models"      "r_coloredlight 1\n${SCENE}${W100}test_lit 28\n"
+hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
 # What is seen through hides nothing that is behind it, nor cuts it

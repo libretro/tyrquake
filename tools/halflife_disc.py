@@ -103,10 +103,10 @@ def pack(files):
     return b"PACK" + struct.pack("<ii", 12 + len(body), len(table)) + body + table
 
 
-def model():
+def model(gun=False):
     """Two cubes, one on top of the other, each on a bone; the upper one
     turns, and rises as he who has it speaks.  Its skin has four colours and
-    a hole."""
+    a hole.  Or a gun: a box that starts less than five units before the eye"""
     out = bytearray(244)
 
     def put(data):
@@ -138,7 +138,8 @@ def model():
         for x in (-half, half):
             for y in (-half, half):
                 for z in (0.0, half * 2):
-                    verts.append((x, y, z))
+                    verts.append((4.2 + (x > 0) * 14, 2 if y > 0 else -6, -8 + (z > 0) * 6)
+                                 if gun else (x, y, z))
                     bone += bytes([b])
     for n in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
         norms.append(n)
@@ -160,7 +161,7 @@ def model():
         "<10i", 1, mesh, 16, vb, v, 6, nb, n, 0, 0))
     out.extend(out[part:part + 112] * 2)        # (three to choose from, all alike)
     body = put(name("body", 64) + struct.pack("<3i", 3, 1, part))
-    pic = bytes(255 if 24 <= x < 40 and 24 <= y < 40 else (x >> 5) + 2 * (y >> 5)
+    pic = bytes(255 if not gun and 24 <= x < 40 and 24 <= y < 40 else (x >> 5) + 2 * (y >> 5)
                 for y in range(64) for x in range(64))
     pal = bytes((250, 40, 40, 40, 230, 60, 60, 80, 250, 240, 230, 70)) + b"\0" * 753 + b"\0\0\xff"
     pic = put(pic + pal)
@@ -200,7 +201,7 @@ def main():
     filler = b"".join(rnd.randbytes(700) + bytes([i & 255]) * 324 for i in range(5 * 1024))
     src = open(levels + "/hl/valve/pak0.pak", "rb").read()
     ofs, size = struct.unpack("<ii", src[4:12])
-    inside = [("filler.bin", filler), ("models/test.mdl", model()), ("sound/test.wav", voice()), ("sound/vox/test.wav", voice()),
+    inside = [("filler.bin", filler), ("models/test.mdl", model()), ("models/gun.mdl", model(True)), ("sound/test.wav", voice()), ("sound/vox/test.wav", voice()),
               *(("sound/player/pl_shell%d.wav" % i, voice(1, 10)) for i in (1, 2, 3)),
               ("sound/loop.wav", voice(1, 50, True)), ("sound/tick.wav", voice(1, 10)),
               ("sound/sentences.txt", b"// how it is said\r\nTALK0 test(p200 e50)\r\n"

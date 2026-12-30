@@ -2464,7 +2464,7 @@ static void hw_vis_lights(hw_model_t *hm)
     hw_num_lit        = 0;
     if (!r_fullbright.value && hm->model->lightdata)
         for (i = 0; i < MAX_DLIGHTS; i++)
-            if (cl_dlights[i].die > 0 && cl_dlights[i].radius > 0)
+            if (cl_dlights[i].die > 0 && cl_dlights[i].radius > 0 && !cl_dlights[i].models)
                 hw_light_world(hm, i, hm->model->nodes);
 
     for (i = 0; i < hw_num_lit; i++)

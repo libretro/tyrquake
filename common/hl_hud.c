@@ -1174,6 +1174,7 @@ Hud_DrawCrosshair(void)
     const hud_art_t *art = Hud_Art(hl_weapons[hl_hud.weapon].name);
     const qboolean closer = HL_ViewFov() != 0;
     const hud_part_t *p;
+    float x, y;
 
     if (!art || (hl_hud.hidden & HUD_HIDE_WEAPONS) || cl.stats[STAT_HEALTH] <= 0)
 	return art != NULL;
@@ -1182,7 +1183,9 @@ Hud_DrawCrosshair(void)
 	p = &art->parts[closer ? ART_ZOOMED : ART_AIMED][hud_size];
     if (closer && !p->sheet)
 	p = &art->parts[ART_CROSS][hud_size];
-    Hud_Put((hud_w - p->at.w) / 2, (hud_h - p->at.h) / 2, p, hud_white, 1);
+    HL_CrossPlace(&x, &y);
+    Hud_Put((hud_w - p->at.w + (int)(x * hud_w)) / 2,
+	    (hud_h - p->at.h + (int)(y * hud_h)) / 2, p, hud_white, 1);
     return true;
 }
 

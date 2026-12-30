@@ -1331,7 +1331,7 @@ Net_ReadLevel(void)
     memset(&net_mine, 0, offsetof(net_mine_t, sure));
     memset(hl_net.infos, 0, sizeof(hl_net.infos));
     hl_net.joined = true;
-    HL_ClientRoom(0);
+    HL_ClientAnew();
     hl_net.maxplayers = count;
     hl_net.me = me;
 

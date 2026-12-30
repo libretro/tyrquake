@@ -202,6 +202,7 @@ void R_TeleportSplash(vec3_t org);
 qboolean R_IsGlass(const entity_t *e);
 float R_GlassDistance(const entity_t *e);
 void R_AddSpeck(const vec3_t org, int color, float life);	/* one particle that stays */
+void R_ThrowSpeck(const vec3_t org, const vec3_t vel, int color, float life);	/* and that falls */
 
 void R_EntityParticles(const entity_t *ent);
 void R_ParticleExplosion2(vec3_t org, int colorStart, int colorLength);

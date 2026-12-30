@@ -371,6 +371,18 @@ R_AddSpeck(const vec3_t org, int color, float life)
    p->type = pt_static;
 }
 
+void
+R_ThrowSpeck(const vec3_t org, const vec3_t vel, int color, float life)
+{
+   particle_t *p = free_particles;
+
+   R_AddSpeck(org, color, life);
+   if (!R_ValidParticle(p) || active_particles != p)
+      return;
+   VectorCopy(vel, p->vel);
+   p->type = pt_grav;
+}
+
 /*
 ===============
 R_RunParticleEffect

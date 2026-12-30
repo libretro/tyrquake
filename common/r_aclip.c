@@ -40,6 +40,7 @@ static finalvert_t fv[2][8];
    } while (0)
 
 static auxvert_t av[8];
+float r_aliasnear = ALIAS_Z_CLIP_PLANE;
 
 /*
 ================
@@ -58,24 +59,24 @@ R_Alias_clip_z(finalvert_t *pfv0, finalvert_t *pfv1, finalvert_t *out)
    auxvert_t *pav1 = &av[pfv1 - &fv[0][0]];
 
    if (pfv0->v[1] >= pfv1->v[1]) {
-      scale = (ALIAS_Z_CLIP_PLANE - pav0->fv[2]) /
+      scale = (r_aliasnear - pav0->fv[2]) /
          (pav1->fv[2] - pav0->fv[2]);
 
       avout.fv[0] = pav0->fv[0] + (pav1->fv[0] - pav0->fv[0]) * scale;
       avout.fv[1] = pav0->fv[1] + (pav1->fv[1] - pav0->fv[1]) * scale;
-      avout.fv[2] = ALIAS_Z_CLIP_PLANE;
+      avout.fv[2] = r_aliasnear;
 
       out->v[2] = pfv0->v[2] + (pfv1->v[2] - pfv0->v[2]) * scale;
       out->v[3] = pfv0->v[3] + (pfv1->v[3] - pfv0->v[3]) * scale;
       out->v[4] = pfv0->v[4] + (pfv1->v[4] - pfv0->v[4]) * scale;
       INTERP_NORMAL(out, pfv0, pfv1, scale);
    } else {
-      scale = (ALIAS_Z_CLIP_PLANE - pav1->fv[2]) /
+      scale = (r_aliasnear - pav1->fv[2]) /
          (pav0->fv[2] - pav1->fv[2]);
 
       avout.fv[0] = pav1->fv[0] + (pav0->fv[0] - pav1->fv[0]) * scale;
       avout.fv[1] = pav1->fv[1] + (pav0->fv[1] - pav1->fv[1]) * scale;
-      avout.fv[2] = ALIAS_Z_CLIP_PLANE;
+      avout.fv[2] = r_aliasnear;
 
       out->v[2] = pfv1->v[2] + (pfv0->v[2] - pfv1->v[2]) * scale;
       out->v[3] = pfv1->v[3] + (pfv0->v[3] - pfv1->v[3]) * scale;
@@ -233,12 +234,9 @@ R_AliasClipTriangle(mtriangle_t *ptri, finalvert_t *pfinalverts, auxvert_t *paux
    int i, k, pingpong;
    /* Sutherland-Hodgman against 4 frustum planes (left, right, top,
     * bottom) on a 3-vertex triangle can produce at most 3 + 4 = 7
-    * output vertices.  Z-clip is handled separately and replaces the
-    * triangle with at most 3 verts (R_AliasClip with z plane is
-    * stricter; pre-clip ALIAS_Z_CLIP filter in R_AliasPreparePoints
-    * already rejected fully z-clipped tris).  So mtri_fan is sized
-    * for the worst-case 5-triangle fan (7 verts - 2). */
-   mtriangle_t mtri_fan[5];
+    * output vertices, and the plane before the eye adds one.  So
+    * mtri_fan is sized for a 6-triangle fan (8 verts - 2). */
+   mtriangle_t mtri_fan[6];
    unsigned clipflags;
 
    /* copy vertexes and fix seam texture coordinates */
@@ -267,7 +265,9 @@ R_AliasClipTriangle(mtriangle_t *ptri, finalvert_t *pfinalverts, auxvert_t *paux
          return;
 
       pingpong = 1;
-      clipflags = fv[1][0].flags | fv[1][1].flags | fv[1][2].flags;
+      /* (there are four when one corner of three is behind) */
+      for (i = 0, clipflags = 0; i < k; i++)
+         clipflags |= fv[1][i].flags;
    } else {
       pingpong = 0;
       k = 3;

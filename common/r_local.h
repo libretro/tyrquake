@@ -189,6 +189,8 @@ extern int r_currentbkey;
 
 #define MAXALIASVERTS		2048	/* TODO: tune this */
 #define ALIAS_Z_CLIP_PLANE	5
+extern float r_aliasnear;	/* R_AliasClipTriangle's: that, but for the guns
+				 * of Half-Life, which come closer */
 
 extern int numverts;
 extern int a_skinwidth;

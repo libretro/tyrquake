@@ -50,6 +50,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_pieces.h"
 #include "host.h"
 #include "keys.h"
+#include "r_shared.h"
 #include "screen.h"
 #include "snd_room.h"
 #include "sound.h"
@@ -118,6 +119,10 @@ static hl_person_t hl_people[HL_MAXPLAYERS + 1];
 extern qboolean sb_showscores;
 static int hl_duck, hl_attack2, hl_reload;
 static int hl_room;
+/* The view is shaken: so often a second it goes for another place; how far it
+ * is on its way from the last one, which it has by now or not */
+static struct { float often, way, from[2], to[2]; } hl_shake;
+static float hl_crossangle[2];	/* where the game aims beside the middle */
 static char hl_msgnames[256][32];
 static char *hl_sentences;
 
@@ -696,15 +701,23 @@ HL_AddBeam(int kind, int model, const vec3_t from, const vec3_t to, float life)
     return b;
 }
 
-static void
-HL_Light(const vec3_t org, float radius, float life, int key)
+static const byte light_white[3] = { 255, 255, 255 };
+static const byte light_shot[3] = { 255, 190, 70 };
+static const byte light_blast[3] = { 255, 235, 160 };
+
+static dlight_t *
+HL_Light(const vec3_t org, float radius, float life, int key, const byte *rgb)
 {
+    int i;
     dlight_t *dl = CL_AllocDlight(key);
 
     VectorCopy(org, dl->origin);
     dl->radius = radius;
     dl->die = life;
-    dl->color = dl_colors[DLIGHT_FLASH];
+    for (i = 0; i < 3; i++)
+	dl->own[i] = rgb[i] / 510.0f;
+    dl->color = dl->own;
+    return dl;
 }
 
 int
@@ -753,6 +766,30 @@ HL_Sparks(const vec3_t org, const vec3_t dir, int count)
     VectorCopy(org, o);
     VectorCopy(dir, d);
     R_RunParticleEffect(o, d, 224, count);
+}
+
+/* Specks that are thrown and fall, each with two more behind it */
+static void
+HL_Streaks(const vec3_t org, const vec3_t dir, int colour, int count, float speed, float random)
+{
+    static const byte colours[5][3] = {
+	{ 255, 255, 255 }, { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 220, 120 }
+    };
+    const byte *const rgb = colours[colour >= 0 && colour < 4 ? colour : 4];
+    const int c = HL_Colour(rgb[0], rgb[1], rgb[2]);
+    vec3_t vel, at;
+    int i, k;
+
+    for (i = 0; i < count; i++) {
+	const float life = HL_RandomFloat(0.2f, 0.6f);
+
+	for (k = 0; k < 3; k++)
+	    vel[k] = dir[k] * speed + HL_RandomFloat(-random, random);
+	for (k = 0; k < 3; k++) {
+	    VectorMA(org, k * -0.008f, vel, at);
+	    R_ThrowSpeck(at, vel, c, life);
+	}
+    }
 }
 
 static const hl_edict_t *
@@ -808,7 +845,7 @@ HL_Explosion(const vec3_t org, int sprite, float scale, float rate, int flags)
 	HL_AddSprite(sprite, o, scale, rate, 0,
 		     (flags & 1) ? HL_RENDER_NORMAL : HL_RENDER_ADD, 200);
     if (!(flags & 2))
-	HL_Light(o, 350, 0.5f, 0);
+	HL_Light(o, 350, 0.5f, 0, light_blast);
     if (!(flags & 8))
 	R_RunParticleEffect(o, (float *)vec3_origin, 107, 30);
     if (!(flags & 4))
@@ -920,7 +957,7 @@ HL_TempEntity(hl_read_t *r)
     case 9:
 	HL_ReadCoords(r, a);
 	HL_Sparks(a, vec3_origin, 15);
-	HL_Light(a, 80, 0.05f, 0);
+	HL_Light(a, 80, 0.05f, 0, light_shot);
 	break;
     case 10:
 	HL_ReadCoords(r, a);
@@ -934,7 +971,7 @@ HL_TempEntity(hl_read_t *r)
 	HL_ReadCoords(r, a);
 	break;
     case 15: {			/* sprites flying from here to there */
-	int count, life, scale, vel;
+	int count, life, scale, vel, noise;
 	vec3_t d;
 	HL_ReadCoords(r, a);
 	HL_ReadCoords(r, b);
@@ -943,6 +980,7 @@ HL_TempEntity(hl_read_t *r)
 	life = HL_ReadByte(r);
 	scale = HL_ReadByte(r);
 	vel = HL_ReadByte(r) * 10;
+	noise = HL_ReadByte(r) * 10;
 	VectorSubtract(b, a, d);
 	VectorNormalize(d);
 	for (j = 0; j < count; j++) {
@@ -951,7 +989,7 @@ HL_TempEntity(hl_read_t *r)
 	    if (!s)
 		break;
 	    for (k = 0; k < 3; k++)
-		s->vel[k] = d[k] * vel + HL_RandomFloat(-20, 20);
+		s->vel[k] = d[k] * vel + HL_RandomFloat((float)-noise, (float)noise);
 	}
 	break;
     }
@@ -1019,21 +1057,26 @@ HL_TempEntity(hl_read_t *r)
 	HL_ReadCoords(r, b);
 	i = HL_ReadByte(r);
 	j = HL_ReadShort(r);
-	R_RunParticleEffect(a, b, 224, j > 64 ? 64 : j);
+	k = HL_ReadShort(r);
+	HL_Streaks(a, b, i, qmin(j, 128), (float)k, (float)HL_ReadShort(r));
 	break;
     case 27:
+    case 28: {			/* ... that only models are lit by */
+	dlight_t *dl;
+	byte rgb[3];
+	float life, reach;
+	const int who = type == 28 ? HL_ReadShort(r) & 0xfff : 0;
 	HL_ReadCoords(r, a);
-	i = HL_ReadByte(r) * 10;
-	HL_ReadByte(r);
-	HL_ReadByte(r);
-	HL_ReadByte(r);
-	HL_Light(a, (float)i, HL_ReadByte(r) * 0.1f, 0);
+	reach = type == 28 ? HL_ReadShort(r) * 0.125f : HL_ReadByte(r) * 10.0f;
+	for (i = 0; i < 3; i++)
+	    rgb[i] = (byte)HL_ReadByte(r);
+	life = HL_ReadByte(r) * 0.1f;
+	/* (it is apart from the one that he throws on the level) */
+	dl = HL_Light(a, reach, life, who ? who | 0x1000 : 0, rgb);
+	dl->decay = type == 28 ? HL_ReadShort(r) * 0.125f : HL_ReadByte(r) * 10.0f;
+	dl->models = type == 28;
 	break;
-    case 28:
-	HL_ReadShort(r);
-	HL_ReadCoords(r, a);
-	HL_Light(a, HL_ReadShort(r) * 0.125f, 0.1f, 0);
-	break;
+    }
     case 29:			/* text, at a place, in a colour */
 	HL_HudText(r);
 	break;
@@ -1273,7 +1316,7 @@ HL_ClientEvent(int flags, int ent, const char *name, const float *org,
 	AngleVectors(angles, f, r, u);
 	if (ev->shots || ev->kick) {
 	    VectorMA(eye, 16, f, end);
-	    HL_Light(end, 200, 0.05f, ent);
+	    HL_Light(end, 200, 0.05f, ent, light_shot);
 	}
 	for (j = 1; j <= ev->shells; j++) {
 	    /* (a shotgun's second and third are its one or two) */
@@ -1377,6 +1420,7 @@ HL_GameMessage(const char *name, hl_read_t *r)
 	const float life = (unsigned short)HL_ReadShort(r) / 4096.0f;
 	hl_hud.shakeamp = amp;
 	hl_hud.shaketime = hl_hud.shake = life;
+	hl_shake.often = (unsigned short)HL_ReadShort(r) / 256.0f;
     } else if (!strcmp(name, "ScreenFade")) {
 	const float life = (unsigned short)HL_ReadShort(r) / 4096.0f;
 	const float hold = (unsigned short)HL_ReadShort(r) / 4096.0f;
@@ -1445,7 +1489,12 @@ HL_ClientMessage(int type, const byte *data, int size)
 	HL_ViewAnim(HL_ReadByte(&r));
 	break;
     case 37:
-	HL_ClientRoom(HL_ReadShort(&r));
+	hl_room = HL_ReadShort(&r);
+	hl_room = hl_room > 0 && hl_room < ROOMS ? hl_room : 0;
+	break;
+    case 47:			/* (of a client's own: he is helped to aim) */
+	hl_crossangle[0] = (signed char)HL_ReadByte(&r) * 0.2f;
+	hl_crossangle[1] = (signed char)HL_ReadByte(&r) * 0.2f;
 	break;
     default:
 	break;
@@ -1453,9 +1502,11 @@ HL_ClientMessage(int type, const byte *data, int size)
 }
 
 void
-HL_ClientRoom(int type)
+HL_ClientAnew(void)
 {
-    hl_room = type > 0 && type < ROOMS ? type : 0;
+    hl_room = 0;
+    memset(&hl_shake, 0, sizeof(hl_shake));
+    memset(hl_crossangle, 0, sizeof(hl_crossangle));
 }
 
 /*
@@ -1654,6 +1705,32 @@ HL_ClientMoreState(state_t *st, int version)
 	hl_room = 0;
     else
 	State_Range(st, &hl_room, 0, ROOMS - 1);
+    if (version < 8) {
+	memset(&hl_shake, 0, sizeof(hl_shake));
+	memset(hl_crossangle, 0, sizeof(hl_crossangle));
+    } else {
+	State_Block(st, &hl_shake, (int)(sizeof(hl_shake) / 4));
+	State_Words(st, hl_crossangle, 2);
+	for (i = 0; i < 2 && st->loading; i++)
+	    if (!(fabsf(hl_shake.from[i]) <= 1 && fabsf(hl_shake.to[i]) <= 1
+		  && fabsf(hl_crossangle[i]) <= 30))
+		hl_shake.from[i] = hl_shake.to[i] = hl_crossangle[i] = 0;
+	for (i = 0; i < MAX_DLIGHTS; i++) {
+	    dlight_t *dl = &cl_dlights[i];
+	    int own = (dl->color && dl->color == dl->own) | (dl->models ? 2 : 0);
+
+	    State_Range(st, &own, 0, 3);
+	    State_Words(st, dl->own, 3);
+	    if (!st->loading)
+		continue;
+	    for (j = 0; j < 3; j++)
+		if (!(dl->own[j] >= 0 && dl->own[j] <= 0.5f))
+		    dl->own[j] = 0;
+	    dl->models = (own & 2) != 0;
+	    if (own & 1)
+		dl->color = dl->own;
+	}
+    }
 
     if (version < 4) {		/* (all of them spoke alike) */
 	for (i = 0; i < HL_VOICES; i++)
@@ -1762,7 +1839,7 @@ HL_StudioEvents(const model_t *m, int sequence, float from, float to, int ent,
 	    HL_ClientSound(ent, 0, name, org, 1, 0.8f, 0, 100);
 	else if (ev->event == 5001 || ev->event == 5011 || ev->event == 5021
 		 || ev->event == 5031)
-	    HL_Light(org, 160, 0.05f, ent);
+	    HL_Light(org, 160, 0.05f, ent, light_shot);
 	else if (ev->event == 5002)
 	    HL_Sparks(org, vec3_origin, 6);
     }
@@ -2235,8 +2312,19 @@ HL_PlayerState(void)
     if (hl_hud.shake > 0) {
 	const float s = hl_hud.shakeamp * hl_hud.shake / (hl_hud.shaketime + 0.001f);
 	hl_hud.shake -= (float)host_frametime;
-	cl.punchangle[ROLL] = HL_RandomFloat(-s, s) * 0.25f;
-	cl.punchangle[PITCH] = HL_RandomFloat(-s, s) * 0.1f;
+	/* (as often as the game says and no matter how many frames there are;
+	 * a saved game does not know) */
+	hl_shake.way += (float)host_frametime * (hl_shake.often > 0 ? qmin(hl_shake.often, 60.0f) : 20);
+	if (!(hl_shake.way < 1)) {
+	    hl_shake.way = 0;
+	    memcpy(hl_shake.from, hl_shake.to, sizeof(hl_shake.from));
+	    hl_shake.to[0] = HL_RandomFloat(-1, 1);
+	    hl_shake.to[1] = HL_RandomFloat(-1, 1);
+	}
+	cl.punchangle[ROLL]  = s * 0.25f * (hl_shake.from[0]
+			     + (hl_shake.to[0] - hl_shake.from[0]) * hl_shake.way);
+	cl.punchangle[PITCH] = s * 0.1f * (hl_shake.from[1]
+			     + (hl_shake.to[1] - hl_shake.from[1]) * hl_shake.way);
     }
 
     view_fade.percent = c->initialpct = c->percent = 0;
@@ -2280,8 +2368,19 @@ HL_PlayerState(void)
 	VectorMA(eye, 1500, f, end);
 	tr = HL_Move(eye, vec3_origin, vec3_origin, end, HL_TRACE_NORMAL, p);
 	VectorMA(tr.endpos, -8, f, end);
-	HL_Light(end, 160, 0.001f, hl_net.me);
+	HL_Light(end, 160, 0.001f, hl_net.me, light_white);
     }
+}
+
+/* Where the crosshair is, of half of the screen: right and down */
+void
+HL_CrossPlace(float *x, float *y)
+{
+    /* (the view is drawn at another size than it has where it is stretched) */
+    *x = -tanf(hl_crossangle[1] * (float)(M_PI / 180)) * 2 * xscale * scr_vrect.width
+	/ ((float)qmax(r_refdef.vrect.width, 1) * vid.width);
+    *y = -tanf(hl_crossangle[0] * (float)(M_PI / 180)) * 2 * yscale * scr_vrect.height
+	/ ((float)qmax(r_refdef.vrect.height, 1) * vid.height);
 }
 
 qboolean
@@ -2371,12 +2470,12 @@ HL_ReadFromServer(void)
 	}
 	HL_ShowEntity(i, e);
 	if (EV2(e)->effects & EF_MUZZLEFLASH) {
-	    HL_Light(EV1(e)->origin, 200, 0.05f, i);
+	    HL_Light(EV1(e)->origin, 200, 0.05f, i, light_shot);
 	}
 	if (EV2(e)->effects & EF_BRIGHTLIGHT)
-	    HL_Light(EV1(e)->origin, 400, 0.001f, i);
+	    HL_Light(EV1(e)->origin, 400, 0.001f, i, light_white);
 	if (EV2(e)->effects & (EF_DIMLIGHT | HL_EF_LIGHT))
-	    HL_Light(EV1(e)->origin, 200, 0.001f, i);
+	    HL_Light(EV1(e)->origin, 200, 0.001f, i, light_white);
     }
     HL_ShowBeams();
     HL_ShowSprites();
@@ -2410,6 +2509,8 @@ void HL_ClientForget(void)
    FORGET(hl_duck);
    FORGET(hl_reload);
    FORGET(hl_room);
+   FORGET(hl_shake);
+   FORGET(hl_crossangle);
    FORGET(hl_msgnames);
    FORGET(hl_speakers);
    FORGET(hl_fov);
