@@ -40,6 +40,25 @@ elif what == 'quake':       # it is another view, and the next frame's is nearly
     far, step = (len(differ(pics[a], pics[b])) for a, b in ((0, 1), (1, 2)))
     print('%d of the view moved, %d with the next frame' % (far, step))
     ok = far > 4000 and step < far * 0.6
+elif what == 'belt':        # it goes by, and is where it was after a second
+    gone, back = (len(differ(pics[1], pics[n], 0, 0, 120, H)) for n in (2, 3))
+    print('%d went by, %d are not back' % (gone, back))
+    ok = gone > 1500 and back < 100
+elif what == 'holo':        # the boxes shine: brighter than they were
+    was, now = (sum(mean(p, 138, 136, 180, 180)) for p in pics)
+    print('%.0f, and %.0f' % (was, now))
+    ok = now > was * 1.3
+elif what == 'blood':       # red, in a cloud
+    red = [(x, y) for x, y in differ(*pics) if pics[1][(y * W + x) * 3]
+           > 2 * max(pics[1][(y * W + x) * 3 + 1:(y * W + x) * 3 + 3])]
+    print('%d of it' % len(red))
+    ok = len(red) > 2000
+elif what == 'flame':       # it is there and gone at once
+    lit = [(x, y) for x, y in differ(pics[1], pics[2], 90, 60, 135, 115)
+           if sum(pics[1][(y * W + x) * 3:(y * W + x) * 3 + 3])
+           > sum(pics[2][(y * W + x) * 3:(y * W + x) * 3 + 3]) + 180]
+    print('%d lit' % len(lit))
+    ok = len(lit) > 100
 else:                       # the gun is there, all of its face
     face = len(differ(*pics, 100, 204, 316, 238)) / float(216 * 34)
     print('%.2f of it' % face)

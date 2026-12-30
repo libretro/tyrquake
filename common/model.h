@@ -544,6 +544,7 @@ void Mod_AddLeafBits(leafbits_t *dst, const leafbits_t *src);
 
 /* FIXME - surely this doesn't belong here? */
 texture_t *R_TextureAnimation(const struct entity_s *e, texture_t *base);
+float R_Scroll(const struct entity_s *e, const texture_t *t);	/* of a belt */
 
 void Mod_LoadAliasModel(const model_loader_t *loader, model_t *mod,
 			void *buffer, const model_t *loadmodel);

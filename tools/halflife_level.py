@@ -14,6 +14,7 @@ would have it, for a core to draw the same.
                              tools/halflife_game.c plays: a clock, and in the
                              first a trigger that leads to the second; and
                              hltest3.bsp, from under a sky (gfx/env), with track 2
+                             hltest5.bsp, whose door and gate are a belt
   <out>/game/sprites, titles.txt, decals.wad  numbers, a weapon and a title
                              of ours, for tools/hud_check.py: every part a
                              plain block; and a mark for walls
@@ -34,6 +35,7 @@ LUMPS = 15
 ENT, PLANES, TEX, VERT, VIS, NODES, TEXINFO, FACES, LIGHT = range(9)
 MODELS = 14
 FENCE = b"{hltest"
+BELT = b"scroll1"
 
 
 def read_pack(path):
@@ -213,6 +215,7 @@ def hud(out):
     round_ = bytes(max(0, 255 - ((2 * x - 31) ** 2 + (2 * y - 31) ** 2) // 4)
                    for y in range(32) for x in range(32))
     open(out + "/sprites/smoke.spr", "wb").write(sprite([(32, 32, round_)], 2))
+    open(out + "/sprites/muzzleflash1.spr", "wb").write(sprite([(32, 32, round_)]))
     open(out + "/sprites/hud.txt", "w").write("%d\n%s" % (parts.count("\n"), parts))
     open(out + "/sprites/weapon_test.txt", "w").write("%d // two sizes\n%s" % (arts.count("\n"), arts))
     # what can be left on a wall: the second is a red square, all but its edge
@@ -321,6 +324,7 @@ def main():
         else:
             theirs.append(whole)
 
+    archive += [(BELT, whole.replace(FENCE, BELT)) for name, whole in archive if name == FENCE]
     lumps[TEX] = texture_lump(plain)
     lumps[FACES] = bytes(faces)
     lumps[ENT] = "\n".join(keep).encode("latin-1") + b"\0"
@@ -382,6 +386,8 @@ def main():
     open(out + "/game/maps/hltest2.bsp", "wb").write(played(""))
     open(out + "/game/maps/hltest3.bsp", "wb").write(outside)
     open(out + "/game/maps/hltest4.bsp", "wb").write(pales)
+    # (a name as long as the other, in the level and in the archive)
+    open(out + "/game/maps/hltest5.bsp", "wb").write(played("").replace(FENCE, BELT))
     hud(out + "/game")
     sky_box(out + "/game")
     for d in ("quake", "hl"):

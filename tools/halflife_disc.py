@@ -129,7 +129,10 @@ def model(gun=False):
     turn = [int(k * 402 / 20) for k in range(20)]
     values = struct.pack("<BB20h", 20, 20, *turn)
     anims = put(struct.pack("<6H", *[0] * 6) + struct.pack("<6H", 0, 0, 0, 0, 0, 12) + values)
-    seq = put(name("turn", 32) + struct.pack("<f10i", 10, 1, 1, 1, 0, 0, 20, 0, 0, 0, 0)
+    # (a gun has a flame as it starts, at its place before it)
+    event = put(struct.pack("<3i", 0, 5001, 0) + name("20", 64))
+    place = put(name("", 32) + struct.pack("<2i12f", 0, 0, 20, 6, 4, *[0] * 9))
+    seq = put(name("turn", 32) + struct.pack("<f10i", 10, 1, 1, 1, int(gun), event, 20, 0, 0, 0, 0)
               + struct.pack("<3f2i6f", 0, 0, 0, 0, 0, -32, -32, 0, 32, 32, 64)
               + struct.pack("<2i2i4f5i", 1, anims, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)[:52])
     group = put(name("default", 32) + name("", 64) + struct.pack("<2i", 0, 0))
@@ -170,7 +173,7 @@ def model(gun=False):
     head = b"IDST" + struct.pack("<i", 10) + name("test.mdl", 64) + struct.pack("<i", len(out))
     head += struct.pack("<3f6f6fi", 0, 0, 60, -16, -16, 0, 16, 16, 64, *[0] * 6, 0)
     head += struct.pack("<8i", 2, bones, 1, mouth, 1, box, 1, seq) + struct.pack("<2i", 1, group)
-    head += struct.pack("<3i3i2i2i", 1, tex, pic, 1, 1, ref, 1, body, 0, 0) + b"\0" * 24
+    head += struct.pack("<3i3i2i2i", 1, tex, pic, 1, 1, ref, 1, body, int(gun), place) + b"\0" * 24
     assert len(head) == 244, len(head)
     out[:244] = head
     return bytes(out)
@@ -212,7 +215,7 @@ def main():
         name = e[:56].split(b"\0")[0].decode()
         if name == "test.wad":
             inside.append((name, src[at:at + n]))
-    for name in ("hltest1", "hltest2", "hltest3", "hltest4"):
+    for name in ("hltest1", "hltest2", "hltest3", "hltest4", "hltest5"):
         inside.append(("maps/%s.bsp" % name, open("%s/game/maps/%s.bsp" % (levels, name), "rb").read()))
     for where in ("sprites/", "gfx/env/"):
         for name in sorted(os.listdir(levels + "/game/" + where)):

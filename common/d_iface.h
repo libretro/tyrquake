@@ -200,6 +200,7 @@ typedef struct {
     int surfmip;		/* mipmapped ratio surface texels/world pixels */
     int surfwidth;		/* in mipmapped texels */
     int surfheight;		/* in mipmapped texels */
+    int scroll;			/* so many texels, of a belt that goes by */
 } drawsurf_t;
 
 extern drawsurf_t r_drawsurf;

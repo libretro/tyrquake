@@ -725,9 +725,49 @@ static void Command(hl_edict_t *e)
 	eng.message_end();
 	return;
     }
+    /* the door and the gate go by, 64 in a second (hltest5); the boxes are of
+     * light; blood */
+    if (Same(eng.cmd_argv(0), "test_belt") || Same(eng.cmd_argv(0), "test_holo")) {
+	const int belt = Same(eng.cmd_argv(0), "test_belt");
+	int i;
+	for (i = 1; i < 1000; i++) {
+	    hl_edict_t *o = eng.ent_of_index_all(i);
+	    if (!o || o->isfree)
+		continue;
+	    if (belt && E2(o)->solid != 3) {
+		E2(o)->rendercolor[0] = 0;
+		E2(o)->rendercolor[1] = 64 * 16 >> 8;
+		E2(o)->rendercolor[2] = 0;
+	    } else if (!belt && E2(o)->modelindex == eng.model_index("models/test.mdl")) {
+		E2(o)->rendermode = 5;
+		E2(o)->renderamt = 200;
+	    }
+	}
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_blood")) {
+	eng.message_begin(0, 23, 0, 0);
+	eng.write_byte(115);
+	eng.write_coord(E1(e)->origin[0]);
+	eng.write_coord(E1(e)->origin[1] + 80);
+	eng.write_coord(E1(e)->origin[2] + 30);
+	eng.write_short(smoke);
+	eng.write_short(smoke);
+	eng.write_byte(247);
+	eng.write_byte(16);
+	eng.message_end();
+	return;
+    }
     /* a gun that comes close to the eye */
     if (Same(eng.cmd_argv(0), "test_gun")) {
 	E2(e)->viewmodel = eng.alloc_string("models/gun.mdl");
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_shoot")) {
+	eng.message_begin(1, 35, 0, e);
+	eng.write_byte(0);
+	eng.write_byte(0);
+	eng.message_end();
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_streaks")) {

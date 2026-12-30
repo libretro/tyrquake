@@ -1150,8 +1150,8 @@ hl_hint() {         # <what> <with> <when> <what> <arguments...>
     told="$1"; with="$2"; at="$3"; what="$4"; shift 4
     i=0
     for cmds in "${WITHOUT:-}" "${with}"; do
-        hl_run "${CORE}" open.iso "hint$i" "r_coloredlight 1\nscr_conspeed 9999\nr_drawviewmodel ${GUN:-0}\nmap hltest2\n${W60}${cmds}\n" \
-            --frames 110 --near 1 --dump "${at}" "$@" || break
+        hl_run "${CORE}" open.iso "hint$i" "r_coloredlight 1\nscr_conspeed 9999\nr_drawviewmodel ${GUN:-0}\nmap ${AT:-hltest2}\n${W60}${cmds}\n" \
+            --frames 170 --near 1 --dump "${at}" "$@" || break
         i=$((i + 1))
     done
     [ $i = 2 ] && python3 tools/told_check.py "${told}" "${OUT}"/play/hint0_*"${at%%,*}".ppm \
@@ -1173,7 +1173,13 @@ for how in software compute vulkan opengl; do
     hl_hint aim    "test_show\ntest_aim 10 10" 75 "${how}" "$@"
     WITHOUT=; GUN=1
     hl_hint gun    "test_gun" 75 "${how}" "$@"
+    hl_hint flame  "test_gun\nwait\nwait\nwait\nwait\ntest_shoot" 63,75 "${how}" "$@"
     GUN=
+    hl_hint holo   "test_holo" 75 "${how}" "$@"
+    hl_hint blood  "test_blood" 70 "${how}" "$@"
+    AT=hltest5
+    hl_hint belt   "test_belt" 100,107,160 "${how}" "$@"
+    AT=
     hl_flies test_streaks 75 200 0.02 0.9 "${how}" "$@"
 done
 # (an image has no tracks: they can lie with what is saved)
@@ -1212,6 +1218,9 @@ hl_exact "smoke"                  "${SCENE}${W100}test_smoke\n"
 hl_exact "what is broken"         "${SCENE}${W100}test_broken\n"
 hl_exact "a light of the level's"  "r_coloredlight 1\n${SCENE}${W100}test_lit 27\n"
 hl_exact "a light of models"      "r_coloredlight 1\n${SCENE}${W100}test_lit 28\n"
+hl_exact "models of light"        "${SCENE}${W100}test_holo\n"
+hl_exact "blood"                  "${SCENE}${W100}test_blood\n"
+hl_exact "a belt"                 "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest5\n${W100}test_belt\n"
 hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"

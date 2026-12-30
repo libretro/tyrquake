@@ -49,6 +49,7 @@ typedef struct surfcache_s {
     unsigned height;		/* DEBUG only needed for debug */
     float mipscale;
     struct texture_s *texture;	/* checked for animating textures */
+    int scroll;			/* and this for a belt that goes by */
     unsigned built;		/* the view it was last drawn for */
     unsigned gpu_copy, gpu_frame;	/* gpu_walls.c's */
     byte data[4];		/* width*height elements */

@@ -73,10 +73,12 @@ typedef struct {
     model_t *model;		/* NULL: free */
     vec3_t org, vel;
     float start, die, rate, scale;
-    int frame, alpha, mode;
+    int falls;			/* so much faster in a second, until it lands */
+    int alpha, mode;
     byte color[3];
 } hl_sprite_t;
 static hl_sprite_t hl_sprites[HL_SPRITES];
+#define HL_FLAMES "sprites/muzzleflash%d.spr"
 static entity_t hl_spriteents[HL_SPRITES];
 static hl_look_t hl_spritelooks[HL_SPRITES];
 
@@ -832,6 +834,65 @@ HL_BeamEnd(int code, vec3_t org)
     return true;
 }
 
+/* Blood where somebody is hit: a cloud of it, and drops that fall */
+static void
+HL_BloodSprites(const vec3_t org, int cloud, int drop, int colour, int size)
+{
+    static const byte colours[2][3] = { { 150, 10, 5 }, { 160, 160, 30 } };
+    const byte *const rgb = colours[colour == 195];
+    hl_sprite_t *s;
+    int i, k;
+
+    size = qclamp(size, 1, 32);
+    s = HL_AddSprite(cloud, org, size * 0.033f, 40, 0, HL_RENDER_TEXTURE, 255);
+    if (!s) {
+	R_RunParticleEffect((float *)org, (float *)vec3_origin, colour == 195 ? 193 : 73,
+			    5 + size * 3);
+	return;
+    }
+    memcpy(s->color, rgb, 3);
+    for (i = 4 + size / 2; i; i--) {
+	s = HL_AddSprite(drop, org, size * HL_RandomFloat(0.04f, 0.065f), 0, 1.5f,
+			 HL_RENDER_TEXTURE, 255);
+	if (!s)
+	    break;
+	memcpy(s->color, rgb, 3);
+	for (k = 0; k < 2; k++)
+	    s->vel[k] = HL_RandomFloat(-90, 90);
+	s->vel[2] = HL_RandomFloat(-20, 100);
+	s->falls  = 400;
+    }
+}
+
+/* The flame before a gun, for as long as a frame: at a place of its model's */
+static void
+HL_MuzzleFlame(int ent, int place, int type)
+{
+    char name[40];
+    vec3_t org;
+    hl_sprite_t *s;
+
+    snprintf(name, sizeof(name), HL_FLAMES, abs(type) % 10 % 3 + 1);
+    if (ent == hl_net.me) {
+	/* (his own is where the view was: it goes with that) */
+	vec3_t at, f, r, u;
+	if (!R_StudioAttachment(&cl.viewent, place, at))
+	    return;
+	VectorSubtract(at, r_origin, at);
+	AngleVectors(cl.viewangles, f, r, u);
+	VectorAdd(EV1(HL_ME)->origin, EV2(HL_ME)->view_ofs, org);
+	VectorMA(org, DotProduct(at, vpn), f, org);
+	VectorMA(org, DotProduct(at, vright), r, org);
+	VectorMA(org, DotProduct(at, vup), u, org);
+    } else if (!HL_BeamEnd((ent & 0xfff) | (place + 1) << 12, org))
+	return;
+    s = HL_AddSprite(HL_ModelIndex(name, false), org,
+		     type >= 10 ? abs(type) / 10 * 0.1f : 0.5f, 100, 0.03f, HL_RENDER_ADD, 255);
+    if (!s)
+	return;
+    s->start -= HL_RandomLong(0, 3) * 0.01f;
+}
+
 static void
 HL_Explosion(const vec3_t org, int sprite, float scale, float rate, int flags)
 {
@@ -1181,14 +1242,12 @@ HL_TempEntity(hl_read_t *r)
 	break;
     }
     case 115: {			/* blood that flies */
-	int spray, drop, colour, scale;
+	int cloud, drop, colour;
 	HL_ReadCoords(r, a);
-	spray = HL_ReadShort(r);
+	cloud = HL_ReadShort(r);
 	drop = HL_ReadShort(r);
 	colour = HL_ReadByte(r);
-	scale = HL_ReadByte(r);
-	(void)spray; (void)drop;
-	R_RunParticleEffect(a, (float *)vec3_origin, colour == 195 ? 193 : 73, 5 + scale * 3);
+	HL_BloodSprites(a, cloud, drop, colour, HL_ReadByte(r));
 	break;
     }
     case 120:			/* sprites thrown about */
@@ -1523,6 +1582,20 @@ HL_ClientDropFiles(void)
     hl_sentences = NULL;
 }
 
+/* (who has joined has the names of the one he plays with) */
+static void
+HL_FlamesNewMap(void)
+{
+    char name[40];
+    int i;
+
+    for (i = 1; i <= 3 && !hl_net.joined; i++) {
+	snprintf(name, sizeof(name), HL_FLAMES, i);
+	if (HL_FileSize(name) > 0)
+	    (void)HL_ModelIndex(name, true);
+    }
+}
+
 void
 HL_ClientNewMap(void)
 {
@@ -1559,6 +1632,8 @@ HL_ClientNewMap(void)
     HL_HudNewMap();
     HL_DecalsNewMap();
     HL_PiecesNewMap();
+    HL_FlamesNewMap();
+    HL_FlamesNewMap();
     if (!hl_sentences)
 	hl_sentences = (char *)HL_LoadFilePm("sound/sentences.txt", 0, &len);
 }
@@ -1605,7 +1680,7 @@ HL_ClientState(state_t *st)
 	State_Word(st, &s->die);
 	State_Word(st, &s->rate);
 	State_Word(st, &s->scale);
-	State_Word(st, &s->frame);
+	State_Range(st, &s->falls, 0, 2000);
 	State_Word(st, &s->alpha);
 	State_Word(st, &s->mode);
 	State_Bytes(st, s->color, 3);
@@ -1839,7 +1914,10 @@ HL_StudioEvents(const model_t *m, int sequence, float from, float to, int ent,
 	    HL_ClientSound(ent, 0, name, org, 1, 0.8f, 0, 100);
 	else if (ev->event == 5001 || ev->event == 5011 || ev->event == 5021
 		 || ev->event == 5031)
+	{
 	    HL_Light(org, 160, 0.05f, ent, light_shot);
+	    HL_MuzzleFlame(ent, (ev->event - 5001) / 10, atoi(name));
+	}
 	else if (ev->event == 5002)
 	    HL_Sparks(org, vec3_origin, 6);
     }
@@ -1856,11 +1934,21 @@ HL_RenderAmount(const hl_edict_t *e, int num)
     case 2: a += (int)(16 * sinf(t * 8)); break;
     case 3: a += (int)(64 * sinf(t * 2)); break;
     case 4: a += (int)(64 * sinf(t * 8)); break;
-    case 9: a = 20 * (int)(sinf(t * 4) * 16) < 0 ? 0 : a; break;
-    case 10: a = 20 * (int)(sinf(t * 16) * 16) < 0 ? 0 : a; break;
-    case 11: a = 20 * (int)(sinf(t * 36) * 16) < 0 ? 0 : a; break;
-    case 12: a = 20 * (int)(sinf(t * 2) + sinf(t * 17)) < 0 ? 0 : a; break;
-    case 13: a = 20 * (int)(sinf(t * 16) + sinf(t * 23)) < 0 ? 0 : a; break;
+    case 9: a = sinf(t * 4) < 0 ? 0 : a; break;
+    case 10: a = sinf(t * 16) < 0 ? 0 : a; break;
+    case 11: a = sinf(t * 36) < 0 ? 0 : a; break;
+    case 12: a = sinf(t * 2) + sinf(t * 17) < 0 ? 0 : a; break;
+    case 13: a = sinf(t * 16) + sinf(t * 23) < 0 ? 0 : a; break;
+    case 16: {			/* made of light: it flickers, and is not there from afar */
+	vec3_t f, r, u, way;
+	float far_off;
+	AngleVectors(cl.viewangles, f, r, u);
+	VectorSubtract(EV1(e)->origin, EV1(HL_ME)->origin, way);
+	far_off = DotProduct(way, f);
+	a = far_off <= 0 ? 0 : far_off <= 100 ? 180 : (int)(180 * (1 - (far_off - 100) / 400));
+	a = a > 0 ? a + (int)(sinf(t * 91) * 16 + sinf(t * 57) * 16) : 0;
+	break;
+    }
     default: break;
     }
     return a < 0 ? 0 : a > 255 ? 255 : a;
@@ -2049,8 +2137,9 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 	    if (look->left < 0)
 		look->left = 0;
 	}
-	if (!fresh && hl_seen[num].sequence == EV2(e)->sequence)
-	    HL_StudioEvents(m, EV2(e)->sequence, hl_seen[num].frame, frame, num, EV1(e)->origin);
+	if (!fresh)
+	    HL_StudioEvents(m, EV2(e)->sequence, hl_seen[num].sequence == EV2(e)->sequence
+			    ? hl_seen[num].frame : -1, frame, num, EV1(e)->origin);
 	hl_seen[num].frame = frame;
     } else if (m->type == mod_sprite) {
 	if (ent->frame >= m->numframes || ent->frame < 0)
@@ -2225,6 +2314,19 @@ HL_ShowSprites(void)
 	    s->model = NULL;
 	    continue;
 	}
+	if (s->falls) {
+	    const hl_ref_t was = hl_globals.trace_ent;
+	    vec3_t to;
+	    hl_move_t tr;
+	    s->vel[2] -= s->falls * (float)host_frametime;
+	    VectorMA(s->org, (float)host_frametime, s->vel, to);
+	    tr = HL_Move(s->org, vec3_origin, vec3_origin, to, HL_TRACE_NOMONSTERS, NULL);
+	    hl_globals.trace_ent = was;
+	    if (tr.fraction < 1) {
+		s->model = NULL;
+		continue;
+	    }
+	}
 	VectorMA(s->org, (float)host_frametime, s->vel, s->org);
 	memset(ent, 0, sizeof(*ent));
 	ent->model = s->model;
@@ -2235,7 +2337,9 @@ HL_ShowSprites(void)
 	ent->look = look;
 	look->rendermode = s->mode;
 	look->scale = s->scale;
-	look->alpha = left < 0.25f ? (int)(s->alpha * left * 4) : s->alpha;
+	/* (it fades in the end, unless it is but a flash) */
+	look->alpha = left < 0.25f && s->die - s->start > 0.1f ? (int)(s->alpha * left * 4)
+	    : s->alpha;
 	memcpy(look->color, s->color, 3);
 	if (cl_numvisedicts < MAX_VISEDICTS)
 	    cl_visedicts[cl_numvisedicts++] = *ent;

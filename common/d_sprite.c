@@ -207,7 +207,7 @@ int D_MixStart(const struct hl_look_s *look)
    int over = 0;
 
    D_GlassLook(look);
-   r_spritelook.mode  = SPRITE_MIX;
+   r_spritelook.mode  = look->rendermode == HL_RENDER_ADD ? SPRITE_ADD : SPRITE_MIX;
    r_spritelook.alpha = qclamp(look->alpha + 8, 0, 255) & ~15;
    if (gpu_walls.on && (over = D_SpriteOverFor()) < 0)
       GpuWalls_Give();

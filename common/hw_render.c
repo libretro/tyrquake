@@ -723,10 +723,33 @@ static int hw_count_model_verts(const model_t *m)
     return n;
 }
 
+/* What a corner has besides its place and the texture's: where the light is,
+ * and which way it faces */
+static void hw_surf_vertex(hw_vertex_t *v, const hw_surf_t *hs, float fs, float ft)
+{
+    const msurface_t *s = hs->surf;
+    int k;
+
+    if (hs->lit)
+    {
+        v->lm[0] = (fs - s->texturemins[0] + hs->lm_x * 16 + 8) / (LM_PAGE * 16.0f);
+        v->lm[1] = (ft - s->texturemins[1] + hs->lm_y * 16 + 8) / (LM_PAGE * 16.0f);
+    }
+    else
+    {
+        /* The white texel every page starts with. */
+        v->lm[0] = 0.5f / LM_PAGE;
+        v->lm[1] = 0.5f / LM_PAGE;
+    }
+    for (k = 0; k < 3; k++)
+        v->color[k] = (byte)(s->plane->normal[k] * 127.0f + 128.5f);
+    v->color[3] = 255;
+}
+
 static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
 {
     const model_t *m = hm->model;
-    int i, j, k;
+    int i, j;
 
     for (i = 0; i < m->numsurfaces; i++)
     {
@@ -786,20 +809,7 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
             v->pos[2] = p[2];
             v->st[0]  = (fs + ds) / tw;
             v->st[1]  = (ft + dt) / th;
-            if (hs->lit)
-            {
-                v->lm[0] = (fs - s->texturemins[0] + lx * 16 + 8) / (LM_PAGE * 16.0f);
-                v->lm[1] = (ft - s->texturemins[1] + ly * 16 + 8) / (LM_PAGE * 16.0f);
-            }
-            else
-            {
-                /* The white texel every page starts with. */
-                v->lm[0] = 0.5f / LM_PAGE;
-                v->lm[1] = 0.5f / LM_PAGE;
-            }
-            for (k = 0; k < 3; k++)
-                v->color[k] = (byte)(s->plane->normal[k] * 127.0f + 128.5f);
-            v->color[3] = 255;
+            hw_surf_vertex(v, hs, fs, ft);
         }
     }
 }
@@ -1240,6 +1250,8 @@ static void hw_preload_halflife(const model_t *m, qboolean shines)
                 ((const byte *)st->texhdr + st->texhdr->textures) + i;
             hw_sprite_texture(st->skins[i], tex->width, tex->height,
                               (tex->flags & STUDIO_MASKED) ? 255 : -1);
+            if (shines)
+                hw_glow_texture(st->skins[i], tex->width, tex->height);
         }
     if (m->type == mod_brush && shines)
         for (i = 0; i < m->nummodelsurfaces; i++)
@@ -2137,6 +2149,7 @@ static void hw_draw_glass(const entity_t *e)
         const texture_t *t = R_TextureAnimation(e, ti->texture);
         const unsigned first = hw_num_indices, base = hw_num_verts;
         const hw_texref_t *r;
+        const float gone = R_Scroll(e, t);
         float d = DotProduct(org, s->plane->normal) - s->plane->dist;
         if (s->flags & SURF_PLANEBACK)
             d = -d;
@@ -2159,7 +2172,7 @@ static void hw_draw_glass(const entity_t *e)
                 pos[k] = e->origin[k] + fwd[k] * p[0] - right[k] * p[1] + up[k] * p[2];
             hwk_vertex(&hw_frame.verts[base + (unsigned)j],
                        hwk_set(pos[0], pos[1], pos[2]),
-                       (DotProduct(p, ti->vecs[0]) + ti->vecs[0][3]) / (float)t->width,
+                       (DotProduct(p, ti->vecs[0]) + ti->vecs[0][3] + gone) / (float)t->width,
                        (DotProduct(p, ti->vecs[1]) + ti->vecs[1][3]) / (float)t->height,
                        color);
         }
@@ -2185,6 +2198,56 @@ static void hw_draw_glass(const entity_t *e)
             hw_draw_model_decals(m, org, ci);
             break;
         }
+}
+
+/* A surface of a belt, by itself: its texture lies elsewhere every frame */
+static qboolean hw_draw_belt(hw_model_t *hm, msurface_t *s, const entity_t *e,
+                             const vec3_t org, unsigned consts)
+{
+    hw_surf_t *hs = &hm->surfs[s - hm->surfaces];
+    const model_t *m = hm->model;
+    const mtexinfo_t *ti = s->texinfo;
+    texture_t *t = R_TextureAnimation(e, ti->texture);
+    const float gone = R_Scroll(e, t), side = DotProduct(org, s->plane->normal) - s->plane->dist;
+    const unsigned first = hw_num_indices, base = hw_num_verts;
+    const hw_texref_t *r;
+    int j;
+
+    if (gone == 0.0f || !hs->lit || !(r = hw_texref_find(t, NULL, false))
+        || r->tex < 0 || r->framed)
+        return false;
+    if (   ((s->flags & SURF_PLANEBACK) ? side > 0.0f : side < 0.0f)
+        || !hw_room((unsigned)s->numedges, (unsigned)(s->numedges - 2) * 3))
+        return true;
+    hw_check_light(hs, hw_surf_dlights(s) != 0);
+    for (j = 0; j < s->numedges; j++)
+    {
+        const int n = m->surfedges[s->firstedge + j];
+        const float *p = n >= 0
+            ? m->vertexes[m->edges[n].v[0]].position
+            : m->vertexes[m->edges[-n].v[1]].position;
+        const float fs = DotProduct(p, ti->vecs[0]) + ti->vecs[0][3];
+        const float ft = DotProduct(p, ti->vecs[1]) + ti->vecs[1][3];
+        hw_vertex_t v;
+
+        v.pos[0] = p[0];
+        v.pos[1] = p[1];
+        v.pos[2] = p[2];
+        v.st[0]  = (fs + gone) / (float)t->width;
+        v.st[1]  = ft / (float)t->height;
+        hw_surf_vertex(&v, hs, fs, ft);
+        hw_frame.verts[base + (unsigned)j] = v;
+    }
+    for (j = 2; j < s->numedges; j++)
+    {
+        hw_frame.indices[hw_num_indices++] = base;
+        hw_frame.indices[hw_num_indices++] = base + (unsigned)j - 1;
+        hw_frame.indices[hw_num_indices++] = base + (unsigned)j;
+    }
+    hw_num_verts += (unsigned)s->numedges;
+    hw_add_draw(HW_PIPE_WORLD, HW_VB_STREAM, r->tex, hw_lm_tex[hs->lm_page],
+                consts, first, hw_num_indices - first, HW_DRAW_SCISSOR);
+    return true;
 }
 
 static void hw_draw_brush_entity(entity_t *e)
@@ -2226,15 +2289,18 @@ static void hw_draw_brush_entity(entity_t *e)
         R_PushDlights(m->nodes + m->hulls[0].firstclipnode);
 
     hw_drawframe++;
-    for (i = 0; i < m->nummodelsurfaces; i++)
-        hw_mark_surface(hm, &m->surfaces[m->firstmodelsurface + i], e, org);
-
     hw_mat_mul(mvp, hw_viewproj, model);
     c = hw_new_consts(&ci);
     memcpy(c->mvp, mvp, sizeof(c->mvp));
     c->eye_time[0] = org[0];
     c->eye_time[1] = org[1];
     c->eye_time[2] = org[2];
+    for (i = 0; i < m->nummodelsurfaces; i++)
+    {
+        msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
+        if (!e->look || !hw_draw_belt(hm, s, e, org, ci))
+            hw_mark_surface(hm, s, e, org);
+    }
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
     hw_light_set_consts(mvp);
     hw_flush_chains(ci);
@@ -3139,17 +3205,19 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
 {
     const qboolean over  = e->look->rendermode != HL_RENDER_NORMAL
                         && e->look->rendermode != HL_RENDER_ALPHA;
+    const qboolean adds  = over && e->look->rendermode == HL_RENDER_ADD;
     const qboolean mine  = e == &cl.viewent;
     hw_texref_t *r;
-    unsigned first = hw_num_indices, base = hw_num_verts;
+    unsigned first = hw_num_indices, base = hw_num_verts, num = 0;
     unsigned *idx;
     int i, k;
 
     if (hw_consts_world == ~0u
         || !hw_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
         return;
-    r = hw_sprite_texture(mesh->skin, mesh->width, mesh->height,
-                          (mesh->flags & STUDIO_MASKED) ? 255 : -1);
+    r = adds ? hw_glow_texture(mesh->skin, mesh->width, mesh->height)
+        : hw_sprite_texture(mesh->skin, mesh->width, mesh->height,
+                            (mesh->flags & STUDIO_MASKED) ? 255 : -1);
     if (!r || r->tex < 0)
         return;
     for (i = 0; i < mesh->numverts; i++)
@@ -3161,10 +3229,10 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
 
         l = l < 0 ? 0 : l > 255 ? 255 : l;
         if (over)
-            l = l * 4 > 255 ? 255 : l * 4;	/* (the solid pipe does) */
+            l = adds || l * 4 > 255 ? 255 : l * 4;	/* (the solid pipe does) */
         for (k = 0; k < 3; k++)
         {
-            const float t = l * r_studiotint[k];
+            const float t = adds ? l : l * r_studiotint[k];
             color[k] = t < 255.0f ? (byte)t : 255;
         }
         color[3] = over ? (byte)e->look->alpha : 255;
@@ -3181,13 +3249,29 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
                    (v->t + 0.5f) / (float)mesh->height, color);
     }
     idx = &hw_frame.indices[first];
-    for (i = 0; i < mesh->numindices; i++)
-        idx[i] = base + (unsigned)mesh->indices[i];
+    for (i = 0; i + 2 < mesh->numindices; i += 3)
+    {
+        const int *t = &mesh->indices[i];
+        if (adds)       /* (that pipe shows what faces away as well) */
+        {
+            const float *p = mesh->verts[t[0]].pos;
+            vec3_t a, b, n, d;
+            VectorSubtract(mesh->verts[t[1]].pos, p, a);
+            VectorSubtract(mesh->verts[t[2]].pos, p, b);
+            VectorSubtract(p, r_origin, d);
+            CrossProduct(a, b, n);
+            if (DotProduct(n, d) <= 0)
+                continue;
+        }
+        for (k = 0; k < 3; k++)
+            idx[num++] = base + (unsigned)t[k];
+    }
+    if (!num)
+        return;
     hw_num_verts   += (unsigned)mesh->numverts;
-    hw_num_indices += (unsigned)mesh->numindices;
-    hw_add_draw(over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM, r->tex,
-                hw_tex_white, hw_consts_world, first,
-                (unsigned)mesh->numindices, HW_DRAW_SCISSOR);
+    hw_num_indices += num;
+    hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
+                r->tex, hw_tex_white, hw_consts_world, first, num, HW_DRAW_SCISSOR);
 }
 
 void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)

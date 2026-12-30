@@ -232,12 +232,15 @@ D_CacheSurface(const entity_t *e, msurface_t *surface, int miplevel)
    if (R_OwnLit(e))
       r_drawsurf.lightadj[0] = LIGHTADJ_OWN - e->abslight;
 
+   r_drawsurf.scroll = (int)R_Scroll(e, r_drawsurf.texture) >> miplevel;
+
    /* see if the cache holds apropriate data */
    cache = surface->cachespots[miplevel];
 
    if (cache && ((!cache->dlight && surface->dlightframe != r_framecount)
             || cache->built == d_view)
          && cache->texture == r_drawsurf.texture
+         && cache->scroll == r_drawsurf.scroll
          && cache->lightadj[0] == r_drawsurf.lightadj[0]
          && cache->lightadj[1] == r_drawsurf.lightadj[1]
          && cache->lightadj[2] == r_drawsurf.lightadj[2]
@@ -274,6 +277,7 @@ D_CacheSurface(const entity_t *e, msurface_t *surface, int miplevel)
    r_drawsurf.surfdat = (pixel_t *)cache->data;
 
    cache->texture = r_drawsurf.texture;
+   cache->scroll  = r_drawsurf.scroll;
    cache->lightadj[0] = r_drawsurf.lightadj[0];
    cache->lightadj[1] = r_drawsurf.lightadj[1];
    cache->lightadj[2] = r_drawsurf.lightadj[2];

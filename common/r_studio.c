@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "halflife.h"
 #include "d_local.h"
+#include "hl_api.h"
 #include "hl_client.h"
 #include "hl_studio.h"
 #include "hw_entity.h"
@@ -91,6 +92,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     const entity_t *e = (const entity_t *)arg;
     const float smax = (float)(mesh->width - 1), tmax = (float)(mesh->height - 1);
     const byte *own, *raw, *rgba;
+    const qboolean adds = R_IsGlass(e) && e->look->rendermode == HL_RENDER_ADD;
     int i, batch = 0;
 
     r_affinetridesc.pskin = (void *)mesh->skin;
@@ -118,7 +120,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	av->fv[2] = DotProduct(d, vpn);
 	fv->v[2] = (int)(v->s < 0 ? 0 : v->s > smax ? smax : v->s) << 16;
 	fv->v[3] = (int)(v->t < 0 ? 0 : v->t > tmax ? tmax : v->t) << 16;
-	fv->v[4] = v->light;
+	fv->v[4] = adds ? 8000 : v->light;	/* (as the texture is) */
 	fv->flags = 0;
 	fv->n[0] = fv->n[1] = 0;
 	fv->n[2] = 1;

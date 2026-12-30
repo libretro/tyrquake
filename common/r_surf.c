@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <compat/intrinsics.h>
 
 #include "quakedef.h"
+#include "hl_client.h"
 #include "halflife.h"
 #include "hl_decal.h"
 #include "r_local.h"
@@ -848,6 +849,46 @@ R_DrawSurface
 
 extern int coloredlights;
 
+/* How far a texture that is a belt has gone by on what goes at a speed (which
+ * it has in its colour), in texels */
+float R_Scroll(const entity_t *e, const texture_t *t)
+{
+   const struct hl_look_s *look = e->look;
+   double at;
+
+   if (!look || (t->name[0] | 32) != 's' || strncasecmp(t->name, "scroll", 6))
+      return 0;
+   at = cl.time * ((look->color[1] << 8 | look->color[2]) / 16.0);
+   at -= floor(at / t->width) * t->width;
+   return look->color[0] || at <= 0 ? (float)at : (float)(t->width - at);
+}
+
+/* The texels of one that has gone by: many of its faces are drawn alike */
+#define SCROLL_MOST (256 * 256)
+static byte *R_Scrolled(byte *source, int wide, int high, int by)
+{
+   static byte shifted[SCROLL_MOST];
+   static const byte *of;
+   static int of_by, of_wide;
+   static double when;
+   int y;
+
+   if (wide * high > SCROLL_MOST || by <= 0 || by >= wide)
+      return source;
+   if (of == source && of_by == by && of_wide == wide && when == cl.time)
+      return shifted;
+   for (y = 0; y < high; y++)
+   {
+      memcpy(shifted + y * wide, source + y * wide + by, (size_t)(wide - by));
+      memcpy(shifted + y * wide + wide - by, source + y * wide, (size_t)by);
+   }
+   of      = source;
+   of_by   = by;
+   of_wide = wide;
+   when    = cl.time;
+   return shifted;
+}
+
 void R_DrawSurface(void)
 {
    unsigned char *basetptr;
@@ -912,6 +953,8 @@ void R_DrawSurface(void)
    twidth = texwidth;
    tmax = mt->height >> r_drawsurf.surfmip;
    sourcetstep = texwidth;
+   if (r_drawsurf.scroll)
+      r_source = R_Scrolled(r_source, smax, tmax, r_drawsurf.scroll);
    r_stepback = tmax * twidth;
 
    r_sourcemax = r_source + (tmax * smax);
