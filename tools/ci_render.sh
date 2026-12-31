@@ -208,6 +208,15 @@ by_water() {         # <name> <arguments...>
     then echo "ok    it is all there, ${what}"
     else echo "FAIL  it is all there, ${what}"; cat "${OUT}/log"; fail=1; fi
 }
+# From outside the level the sky is only where its surfaces are
+for how in "vulkan rasteriser:${VK}" "opengl, fixed:--gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed"; do
+    CFG="scr_conspeed 9999\\nviewsize 120\\nr_drawviewmodel 0\\nmap e1m1\\n${W10}${W10}${W10}god\\nnotarget\\nnoclip\\nsetpos 480 -1200 500 10 90 0\\n"
+    run "outside the level, ${how%%:*}" "" ${how#*:} --opt tyrquake_resolution=320x240 --frames 61 \
+        --near 2 --dump 60 --out "${OUT}/void${how%%[ ,]*}"
+done
+if python3 tools/frames_near.py "${OUT}/voidvulkan_00060.ppm" "${OUT}/voidopengl_00060.ppm" 5 24 20,40,280,120 > "${OUT}/log" 2>&1
+then echo "ok    fixed function's sky is only where it is seen"
+else echo "FAIL  fixed function's sky is only where it is seen"; cat "${OUT}/log"; fail=1; fi
 by_water software            --opt tyrquake_renderer=software
 by_water "vulkan rasteriser" ${VK}
 by_water "opengl, core"      --glcore --opt tyrquake_renderer=opengl

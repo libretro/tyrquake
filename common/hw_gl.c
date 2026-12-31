@@ -958,9 +958,9 @@ static void gl_set_pipe(int pipe)
 }
 
 /* Fixed function's sky.  What the shaders ask at each pixel, where on its two
- * layers one looks, is asked at the corners of a dome about the eye: that is
- * drawn before all else, and the surfaces the sky is seen through only leave
- * their depth. */
+ * layers one looks, is asked at the corners of a dome about the eye.  The
+ * surfaces the sky is seen through come before all else and only leave their
+ * depth; the dome is then drawn where they are. */
 #define GL_DOME_ROWS    24      /* from the horizon up, and as many down */
 #define GL_DOME_COLUMNS 96
 #define GL_DOME_VERTS   ((2 * GL_DOME_ROWS + 1) * (GL_DOME_COLUMNS + 1))
@@ -1022,7 +1022,7 @@ static void gl_draw_dome(const hw_draw_t *d)
     for (i = 0; i < 4; i++)
         m[12 + i] += m[i] * eye[0] + m[4 + i] * eye[1] + m[8 + i] * eye[2];
     for (i = 0; i < 4; i++)
-        m[i * 4 + 2] = 2.0f * m[i * 4 + 2] - m[i * 4 + 3];
+        m[i * 4 + 2] = m[i * 4 + 3];    /* (at the far end) */
 
     if (gl_have_vbo)
     {
@@ -1031,7 +1031,8 @@ static void gl_draw_dome(const hw_draw_t *d)
     }
     gl_set_arrays(gl_dome);
     gl.ColorMask(1, 1, 1, 1);
-    gl.Disable(GL_DEPTH_TEST);
+    gl.DepthMask(0);
+    gl.DepthFunc(GL_GREATER);
     gl.Disable(GL_CULL_FACE);
     gl.Disable(GL_ALPHA_TEST);
     gl.BlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
@@ -1050,6 +1051,7 @@ static void gl_draw_dome(const hw_draw_t *d)
         gl.DrawElements(GL_TRIANGLES, GL_DOME_INDICES, GL_UNSIGNED_INT,
                         gl_dome + GL_DOME_VERTS);
     }
+    gl.DepthFunc(GL_LEQUAL);
     gl.Enable(GL_ALPHA_TEST);
     if (gl_have_vbo)
         gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, gl_stream_ib);
@@ -1065,7 +1067,7 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
     const unsigned first = gl_mode == GLM_FIXED ? 0 : num_draws;
-    qboolean dome = false;
+    const hw_draw_t *sky = NULL;
     const unsigned *index_base = gl_indices;
 
     (void)num_consts;
@@ -1125,6 +1127,14 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
         const hw_draw_t *d = &draws[i % num_draws];
         int sc = (d->flags & HW_DRAW_SCISSOR) ? 1 : 0;
 
+        if (i == num_draws && sky)
+        {
+            gl_draw_dome(sky);
+            cur_pipe = -1;
+            cur_vb = cur_buf = -2;
+            cur_t0 = -1;
+            cur_consts = ~0u;
+        }
         if (d->tex0 < 0 || d->tex1 < 0 || !gl_tex[d->tex0].used || !gl_tex[d->tex1].used)
             continue;
         if (d->vb != HW_VB_STREAM && (d->vb < 0 || (!gl_vbs[d->vb].buf && !gl_vbs[d->vb].mem)))
@@ -1155,13 +1165,8 @@ static void hwgl_frame_end(const hw_draw_t *draws, unsigned num_draws,
                 gl.Scissor(0, 0, gl_w, gl_h);
             cur_sc = sc;
         }
-        if (gl_mode == GLM_FIXED && d->pipe == HW_PIPE_SKY && !dome)
-        {
-            dome = true;
-            gl_draw_dome(d);
-            gl_set_pipe(d->pipe);
-            cur_t0 = -1;
-        }
+        if (i < num_draws)
+            sky = d;
         if (input == HW_IN_POSES)
         {
             if (gl_have_vbo && d->vb != cur_buf)
