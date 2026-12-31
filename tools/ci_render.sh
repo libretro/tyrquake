@@ -1229,6 +1229,8 @@ hl_exact "in the dark"            "r_lightdither 1\n${SCENE}${W100}test_unlit\n"
 FEW=0; WHEN="--frames 235 --near 1 --dump 220,224,228,232"
 hl_exact "models from afar"       "${SCENE}${W100}noclip\n+back\n"
 FEW=; WHEN=
+# (nothing is seen through what is nearer than one unit: the water's surface)
+hl_exact "by the water's surface" "${SCENE}${W100}noclip\nsetpos 600 1000 -324 30 90 0\ntest_shell\n"
 hl_exact "a belt"                 "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest5\n${W100}test_belt\n"
 hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
@@ -1897,6 +1899,8 @@ h2_exact() {        # <what> <commands> <frame>
     on_d3d12 exact h2_run h2 exact "$1" "${H2}" exact_cs "$2" ${SEEN}
 }
 h2_exact "its things"      "${H2LOOK}" 60
+# (nor is one of them brighter than the first of the light's rows)
+h2_exact "its things, shining" "r_lightdither 1\nr_phongshading 2\n${H2LOOK}" 60
 h2_exact "what is left to the level" "${H2STILL}" 40
 h2_exact "water of its own" "r_transwater 1\n${H2WATER}" 45
 on_d3d9 h2_water "d3d9"

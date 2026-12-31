@@ -778,7 +778,7 @@ void D_PolysetDrawSpansPhong8(spanpackage_t *pspanpackage)
    const float Lx = r_plightvec[0];
    const float Ly = r_plightvec[1];
    const float Lz = r_plightvec[2];
-   const int   ambient = r_ambientlight;
+   const int   ambient = qmax(r_ambientlight, LIGHT_LEAST);
    const float shade   = r_shadelight;
    const int (*dtab)[4] = (r_lightdither.value != 0.0f) ? dither_bayer4 : dither_zero4;
 
@@ -919,7 +919,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
    const float Lx = r_plightvec[0];
    const float Ly = r_plightvec[1];
    const float Lz = r_plightvec[2];
-   const int   ambient = r_ambientlight;
+   const int   ambient = qmax(r_ambientlight, LIGHT_LEAST);
    const float shadelt = r_shadelight;
    byte ah;
    unsigned trans[3];
@@ -1579,7 +1579,7 @@ static qboolean D_PolysetLook(void)
    if (d_polyset_holes == ALIAS_SOLID && r_phongshading.value)
    {
       m->flags  |= GPU_MODEL_PHONG;
-      m->ambient = r_ambientlight;
+      m->ambient = qmax(r_ambientlight, LIGHT_LEAST);
       m->shade   = r_shadelight;
       VectorCopy(r_plightvec, m->light);
       if (r_phongshading.value >= 2.0f)

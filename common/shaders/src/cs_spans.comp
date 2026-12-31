@@ -122,6 +122,25 @@ int sprite_at(float at, int adjust)
           : at > 1000000000.0 ? 1000000000 : int(at)) + adjust;
 }
 
+/* The depth of pixel k of a span that all else is behind, << 16.  What is
+ * nearer than one unit has no 1/z that fits: it is the nearest there is, as
+ * D_DrawZSpans has it. */
+uint nearest(bool close, float zi, float step, int k, int izi)
+{
+    int z = izi >> 16;
+    if (close) {
+        precise float here = zi + float(k) * step;
+        z = here >= 1.0 ? 32767 : int(here * 32768.0);
+    }
+    return uint(max(z, 0)) << 16;
+}
+
+bool comes_close(float zi, float step, int count)
+{
+    precise float last = zi + float(count - 1) * step;
+    return zi >= 1.0 || last >= 1.0;
+}
+
 void main()
 {
     if (gl_GlobalInvocationID.x >= pc.a.y)
@@ -161,6 +180,7 @@ void main()
         precise float zsky = real(f + 17u) + dv * real(f + 19u) + du * zu;
         zi_step = int(zu * 2147483648.0);
         izi     = int(zsky * 2147483648.0) + x * zi_step;
+        bool close = comes_close(zsky, zu, count);
         if ((flags & BOX) != 0u) {
             /* D_DrawSkyBox, from the span's first pixel: how far it goes at
              * a time depends on where the edges of the box are */
@@ -188,7 +208,7 @@ void main()
                         ivec2 at = clamp((here.xy + step * k) >> 16, ivec2(0), most);
                         int   z  = izi + (i + k - x) * zi_step;
                         frame[row + i + k] = texel(from + uint(at.y * (most.x + 1) + at.x))
-                                           | (uint(max(z >> 16, 0)) << 16);
+                                           | nearest(close, zsky, zu, i + k, z);
                     }
                 }
                 dir = ahead;
@@ -213,7 +233,7 @@ void main()
                 uint  c  = texel(base + at.w * 256u + at.z);
                 if (c == 0u)
                     c = texel(base + 128u + at.y * 256u + at.x);
-                frame[row + x + i] = c | (uint(max(izi >> 16, 0)) << 16);
+                frame[row + x + i] = c | nearest(close, zsky, zu, x + i, izi);
             }
             st = next;
             x += run;
@@ -229,10 +249,12 @@ void main()
     precise float zi = gz.x + dv * gz.z + du * gz.y;
     zi_step = int(data[f + 9u]);
     izi     = int(zi * 2147483648.0) + x * zi_step;
+    float zfirst = zi;
+    bool  close  = comes_close(zi, gz.y, count);
 
     if ((flags & PLAIN) != 0u) {
         for (i = x; i < end; i++, izi += zi_step)
-            frame[row + i] = base | (uint(max(izi >> 16, 0)) << 16);
+            frame[row + i] = base | nearest(close, zfirst, gz.y, i, izi);
         return;
     }
 
@@ -355,7 +377,7 @@ void main()
                         frame[at] = texel(data[f + 18u] + c * 256u + (frame[at] & 255u))
                                   | (frame[at] & 0xffff0000u);
                 } else if (!ztest)
-                    frame[at] = c | (uint(max(izi >> 16, 0)) << 16);
+                    frame[at] = c | nearest(close, zfirst, gz.y, x + i, izi);
                 else if ((izi >> 16) >= int(frame[at] >> 16)
                          && (alpha >= 255u || bayer((u + x + i) & 3, v & 3) < alpha))
                     frame[at] = c | (frame[at] & 0xffff0000u);
@@ -383,7 +405,7 @@ void main()
                     at -= ivec2(notEqual(at, ivec2(0)));
                 }
                 frame[row + x + i] = texel(base + uint(at.x + at.y * int(width)))
-                                   | (uint(max(izi >> 16, 0)) << 16);
+                                   | nearest(close, zfirst, gz.y, x + i, izi);
             }
         }
         st = next;

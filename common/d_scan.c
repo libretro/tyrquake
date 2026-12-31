@@ -1210,9 +1210,10 @@ on synthetic 1080p-style span mixes (avg 160 px).
 void
 D_DrawZSpans(espan_t *pspan)
 {
-   /* FIXME: check for clamping/range problems */
-   /* we count on FP exceptions being turned off to avoid range problems */
    const unsigned izistep = (unsigned)(int)(d_zistepu * 0x8000 * 0x10000);
+   /* (whether its plane is so near anywhere in the picture) */
+   const qboolean close = d_ziorigin + qmax(d_zistepu, 0.0f) * vid.width
+      + qmax(d_zistepv, 0.0f) * vid.height >= 0.999f;
 
    do
    {
@@ -1223,9 +1224,25 @@ D_DrawZSpans(espan_t *pspan)
       float du = (float)pspan->u;
       float dv = (float)pspan->v;
 
-      double zi = d_ziorigin + dv * d_zistepv + du * d_zistepu;
-      /* we count on FP exceptions being turned off to avoid range problems */
-      unsigned izi = (unsigned)(int)(zi * 0x8000 * 0x10000);
+      const float zi   = d_ziorigin + dv * d_zistepv + du * d_zistepu;
+      unsigned izi;
+
+      /* What is nearer than one unit has no 1/z that fits: it is the nearest
+       * there is, and nothing is seen through it */
+      if (close && (zi >= 1.0f || zi + (float)(count - 1) * d_zistepu >= 1.0f))
+      {
+         int i;
+
+         for (i = 0; i < count; i++)
+         {
+            const float here = zi + (float)i * d_zistepu;
+            const int z      = here >= 1.0f ? 32767 : (int)(here * 32768.0f);
+
+            pdest[i] = (int16_t)qmax(z, 0);
+         }
+         continue;
+      }
+      izi = (unsigned)(int)(zi * 2147483648.0f);
 
       /* Head: align pdest to a 4-byte boundary so the
        * packed 32-bit stores below are aligned (they're
