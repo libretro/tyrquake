@@ -1019,6 +1019,9 @@ LOOP="test_snd 1 3 loop.wav 100 80"
 hl_heard "one that repeats, begun far away, goes with what makes it" 500 \
     "test_away 4000\nwait\nwait\n${LOOP} 0 100\n${W60}test_away 64\n${W60}test_away 4000\n${W60}test_away 64\n${W60}${LOOP} 32 100\n" \
     110:1 -:1 110:1
+TICK="test_snd 1 3 tick.wav 100 80 0 100\n"
+hl_heard "one that repeats, until another where one was before it" 500 \
+    "${TICK}${W60}${LOOP} 0 100\n${W60}${TICK}" 551:1 110:1 551:1
 hl_heard "two that the level makes" 500 \
     "test_snd 0 6 test.wav 100 80 0 100\n${W60}test_snd 0 6 tick.wav 100 80 0 100\n" 220:1 +:1 220:2
 SAY="test_snd 1 2 !TALK"
@@ -1651,12 +1654,13 @@ if [ -n "${CORE_BIGENDIAN:-}" ]; then
 fi
 # Somebody plays, and it is the same to him with run-ahead: hurt, among what
 # flies and leaves a trail; and with the flame of his own gun
-for level in e1m1 e1m4; do
-    python3 tools/random_play.py ${level} 5 "${DATA}/id1"
+for level in "e1m1 5" "e1m4 5" "e1m8 8"; do
+    python3 tools/random_play.py ${level} "${DATA}/id1"
     CFG='exec rp0.cfg\n'
     { state_run played --frames 952 \
       && state_run ahead --frames 950 --run-ahead 1 \
-      && same_hashes "${OUT}/played.hash" "${OUT}/ahead.hash" 20; } > "${OUT}/log" 2>&1
+      && same_hashes "${OUT}/played.hash" "${OUT}/ahead.hash" 20 \
+      && same_sound "${OUT}/played.wav" "${OUT}/ahead.wav"; } > "${OUT}/log" 2>&1
     state_ok $? "run-ahead, played at random, ${level}"
     rm -f "${DATA}"/id1/rp[0-9]*.cfg
 done

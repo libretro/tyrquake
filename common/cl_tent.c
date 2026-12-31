@@ -98,9 +98,9 @@ CL_ParseBeam(model_t *m)
    end[1] = MSG_ReadCoord();
    end[2] = MSG_ReadCoord();
 
-   /* override any beam with the same entity */
+   /* override any beam with the same entity (one that is over is nobody's) */
    for (i = 0, b = cl_beams; i < MAX_BEAMS; i++, b++)
-      if (b->entity == ent)
+      if (b->model && b->endtime > 0 && b->entity == ent)
       {
          b->entity = ent;
          b->model = m;

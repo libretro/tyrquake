@@ -111,6 +111,7 @@ qboolean S_ChangeVoice(int entnum, int entchannel, const sfx_t *sfx, float volum
 void S_FollowSounds(qboolean (*where)(int entnum, vec3_t origin));
 void S_MoveSound(int entnum, int entchannel, const vec3_t origin);
 void S_StopAllSounds(qboolean clear);
+void S_Listen(const vec3_t origin, const vec3_t right);
 void S_Update(vec3_t origin, vec3_t v_forward, vec3_t v_right, vec3_t v_up);
 
 /* Mixes the next `frames` stereo frames and returns them: floats in

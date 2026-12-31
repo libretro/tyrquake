@@ -1733,4 +1733,6 @@ R_ViewState(state_t *st)
     State_Words(st, cl.viewent.origin, 3);
     State_Words(st, cl.viewent.angles, 3);
     State_Words(st, d_lightstylevalue, MAX_LIGHTSTYLES);
+    if (st->loading && cls.state == ca_active)
+	S_Listen(r_origin, vright);
 }

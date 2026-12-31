@@ -462,8 +462,8 @@ SND_PickChannel(int entnum, int entchannel)
     for (i = NUM_AMBIENTS; i < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; i++) {
 	float life;
 	channel = &channels[i];
-	/* channel 0 never overrides */
-	if (entchannel != 0 && channel->entnum == entnum &&
+	/* channel 0 never overrides, and one that is over is nobody's */
+	if (entchannel != 0 && channel->sfx && channel->entnum == entnum &&
 	    (channel->entchannel == entchannel || entchannel == -1)) {
 	    /* always override sound from same entity */
 	    first_to_die = channel;
@@ -601,7 +601,8 @@ S_StopSound(int entnum, int entchannel)
     int i;
 
     for (i = NUM_AMBIENTS; i < NUM_AMBIENTS + MAX_DYNAMIC_CHANNELS; i++) {
-	if (channels[i].entnum == entnum
+	/* (one that is over is nobody's, and is not what is to stop) */
+	if (channels[i].sfx && channels[i].entnum == entnum
 	    && channels[i].entchannel == entchannel) {
 	    S_Release(&channels[i]);
 	    return;
@@ -875,6 +876,15 @@ S_Heard(channel_t *ch)
 	ch->listed = snd_update;
 	snd_heard[snd_heard_count++] = (unsigned short)(ch - channels);
     }
+}
+
+/* A state has been loaded: the player listens from where the last view was,
+ * and what is too far from there does not begin */
+void
+S_Listen(const vec3_t origin, const vec3_t right)
+{
+    VectorCopy(origin, listener_origin);
+    VectorCopy(right, listener_right);
 }
 
 /*
