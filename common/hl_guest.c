@@ -693,7 +693,7 @@ What it calls
 */
 #define I(n) ((int)A(n))
 #define F(n) G_Float(A(n))
-#define S(n) HL_WordAt(A(n))
+#define S(n) ((char *)HL_StringAt(A(n)))	/* (empty where there is none) */
 #define E(n) HL_EdictAt(A(n))
 #define V(n) ((float *)HL_At(A(n), 12))
 #define P(n, size) HL_At(A(n), size)
@@ -835,7 +835,7 @@ HL_EngineCall(uint32_t n)
     case 3: EAX = (uint32_t)hl_engine.model_index(S(0)); break;
     case 4: EAX = (uint32_t)hl_engine.model_frames(I(0)); break;
     case 5: hl_engine.set_size(NE(0), NV(1), NV(2)); break;
-    case 6: hl_engine.change_level(S(0), S(1)); break;
+    case 6: hl_engine.change_level(S(0), HL_WordAt(A(1))); break;
     case 7: hl_engine.get_spawn_parms(E(0)); break;
     case 8: hl_engine.save_spawn_parms(E(0)); break;
     case 9: X86_ReturnFloat((float)hl_engine.vec_to_yaw(NV(0))); break;
@@ -943,7 +943,7 @@ HL_EngineCall(uint32_t n)
     case 97: hl_engine.end_section(S(0)); break;
     case 98: EAX = (uint32_t)hl_engine.compare_file_time(S(0), S(1),
 	(int *)P(2, sizeof(int))); break;
-    case 99: hl_engine.game_dir(S(0)); break;
+    case 99: hl_engine.game_dir((char *)NP(0, 64)); break;
     case 100: hl_engine.cvar_register_engine((hl_cvar_t *)P(0,
 	sizeof(hl_cvar_t))); break;
     case 101: hl_engine.fade_client_volume(E(0), I(1), I(2), I(3),
@@ -955,8 +955,8 @@ HL_EngineCall(uint32_t n)
     case 105: EAX = (uint32_t)hl_engine.number_of_entities(); break;
     case 106: EAX = HL_RefString(hl_engine.info_buffer(E(0))); break;
     case 107: EAX = HL_RefString(hl_engine.info_value(S(0), S(1))); break;
-    case 108: hl_engine.set_key_value(S(0), S(1), S(2)); break;
-    case 109: hl_engine.set_client_key_value(I(0), S(1), S(2), S(3)); break;
+    case 108: hl_engine.set_key_value((char *)NP(0, 256), S(1), S(2)); break;
+    case 109: hl_engine.set_client_key_value(I(0), (char *)NP(1, 256), S(2), S(3)); break;
     case 110: EAX = (uint32_t)hl_engine.is_map_valid(S(0)); break;
     case 111: hl_engine.static_decal(V(0), I(1), I(2), I(3)); break;
     case 112: EAX = (uint32_t)hl_engine.precache_generic(S(0)); break;
@@ -966,7 +966,7 @@ HL_EngineCall(uint32_t n)
     case 115: EAX = (uint32_t)hl_engine.is_dedicated(); break;
     case 116: EAX = HL_Ref(hl_engine.cvar_pointer(S(0))); break;
     case 117: EAX = (uint32_t)hl_engine.player_wonid(E(0)); break;
-    case 118: hl_engine.info_remove(S(0), S(1)); break;
+    case 118: hl_engine.info_remove((char *)NP(0, 256), S(1)); break;
     case 119: EAX = HL_RefString(hl_engine.physics_key(E(0), S(1))); break;
     case 120: hl_engine.set_physics_key(E(0), S(1), S(2)); break;
     case 121: EAX = HL_RefString(hl_engine.physics_info(E(0))); break;
@@ -1026,53 +1026,54 @@ HL_MoveCall(uint32_t n)
 
     switch (n) {
     case 0: EAX = HL_RefString(hl_pmfuncs.info_value(S(0), S(1))); break;
-    case 1: hl_pmfuncs.particle(V(0), I(1), F(2), I(3), I(4)); break;
-    case 2: EAX = (uint32_t)hl_pmfuncs.test_position(V(0),
+    case 1: hl_pmfuncs.particle(NV(0), I(1), F(2), I(3), I(4)); break;
+    case 2: EAX = (uint32_t)hl_pmfuncs.test_position(NV(0),
 	(hl_pmtrace_t *)P(1, sizeof(hl_pmtrace_t))); break;
     case 3: hl_pmfuncs.con_nprintf(I(0), "%s", HL_Format(1)); break;
     case 4: hl_pmfuncs.con_dprintf("%s", HL_Format(0)); break;
     case 5: hl_pmfuncs.con_printf("%s", HL_Format(0)); break;
     case 6: X86_ReturnFloat((float)hl_pmfuncs.float_time()); break;
-    case 7: hl_pmfuncs.stuck_touch(I(0), (hl_pmtrace_t *)P(1,
+    case 7: hl_pmfuncs.stuck_touch(I(0), (hl_pmtrace_t *)NP(1,
 	sizeof(hl_pmtrace_t))); break;
-    case 8: EAX = (uint32_t)hl_pmfuncs.point_contents(V(0), (int *)P(1,
+    case 8: EAX = (uint32_t)hl_pmfuncs.point_contents(NV(0), (int *)P(1,
 	sizeof(int))); break;
-    case 9: EAX = (uint32_t)hl_pmfuncs.true_point_contents(V(0)); break;
+    case 9: EAX = (uint32_t)hl_pmfuncs.true_point_contents(NV(0)); break;
     case 10: EAX = (uint32_t)hl_pmfuncs.hull_point_contents(HL_HullOf(A(0)),
-	I(1), V(2)); break;
-    case 11: *(hl_pmtrace_t *)P(0,
-	sizeof(hl_pmtrace_t)) = hl_pmfuncs.player_trace(V(1), V(2), I(3),
+	I(1), NV(2)); break;
+    case 11: *(hl_pmtrace_t *)NP(0,
+	sizeof(hl_pmtrace_t)) = hl_pmfuncs.player_trace(NV(1), NV(2), I(3),
 	I(4)); EAX = A(0); break;
-    case 12: EAX = HL_RefCopy(hl_pmfuncs.trace_line(V(0), V(1), I(2), I(3),
+    case 12: EAX = HL_RefCopy(hl_pmfuncs.trace_line(NV(0), NV(1), I(2), I(3),
 	I(4)), sizeof(hl_pmtrace_t)); break;
     case 13: EAX = (uint32_t)hl_pmfuncs.random_long(I(0), I(1)); break;
     case 14: X86_ReturnFloat((float)hl_pmfuncs.random_float(F(0),
 	F(1))); break;
     case 15: EAX = (uint32_t)hl_pmfuncs.model_type(I(0)); break;
-    case 16: hl_pmfuncs.model_bounds(I(0), V(1), V(2)); break;
-    case 17: EAX = HL_Ref(hl_pmfuncs.hull_for_bsp((hl_physent_t *)P(0,
-	sizeof(hl_physent_t)), V(1))); break;
+    case 16: hl_pmfuncs.model_bounds(I(0), NV(1), NV(2)); break;
+    case 17: EAX = HL_Ref(hl_pmfuncs.hull_for_bsp((hl_physent_t *)NP(0,
+	sizeof(hl_physent_t)), NV(1))); break;
     case 18: X86_ReturnFloat((float)hl_pmfuncs.trace_model((hl_physent_t
-	*)P(0, sizeof(hl_physent_t)), V(1), V(2), (int *)P(3, sizeof(int)))); break;
+	*)NP(0, sizeof(hl_physent_t)), NV(1), NV(2), (int *)P(3, sizeof(int)))); break;
     case 19: EAX = (uint32_t)hl_pmfuncs.file_size(S(0)); break;
     case 20: EAX = HL_Ref(hl_pmfuncs.load_file(S(0), I(1), (int *)P(2,
 	sizeof(int)))); break;
     case 21: hl_pmfuncs.free_file((void *)P(0, 4)); break;
-    case 22: EAX = HL_RefString(hl_pmfuncs.mem_fgets((byte *)P(0, 4), I(1),
-	(int *)P(2, sizeof(int)), S(3), I(4))); break;
+    case 22: EAX = HL_RefString(hl_pmfuncs.mem_fgets((byte *)NP(0,
+	(size_t)qmax(I(1), 0)), I(1), (int *)NP(2, sizeof(int)),
+	(char *)NP(3, (size_t)qmax(I(4), 0)), I(4))); break;
     case 23: hl_pmfuncs.play_sound(I(0), S(1), F(2), F(3), I(4), I(5)); break;
-    case 24: EAX = HL_RefString(hl_pmfuncs.trace_texture(I(0), V(1),
-	V(2))); break;
+    case 24: EAX = HL_RefString(hl_pmfuncs.trace_texture(I(0), NV(1),
+	NV(2))); break;
     case 25: hl_pmfuncs.playback_event(I(0), I(1), (unsigned short)A(2), F(3),
 	V(4), V(5), F(6), F(7), I(8), I(9), I(10), I(11)); break;
-    case 26: *(hl_pmtrace_t *)P(0,
-	sizeof(hl_pmtrace_t)) = hl_pmfuncs.player_trace_ex(V(1), V(2), I(3),
+    case 26: *(hl_pmtrace_t *)NP(0,
+	sizeof(hl_pmtrace_t)) = hl_pmfuncs.player_trace_ex(NV(1), NV(2), I(3),
 	A(4)); EAX = A(0); break;
-    case 27: EAX = (uint32_t)hl_pmfuncs.test_position_ex(V(0),
+    case 27: EAX = (uint32_t)hl_pmfuncs.test_position_ex(NV(0),
 	(hl_pmtrace_t *)P(1, sizeof(hl_pmtrace_t)), A(2)); break;
-    case 28: EAX = HL_RefCopy(hl_pmfuncs.trace_line_ex(V(0), V(1), I(2), I(3),
+    case 28: EAX = HL_RefCopy(hl_pmfuncs.trace_line_ex(NV(0), NV(1), I(2), I(3),
 	A(4)), sizeof(hl_pmtrace_t)); break;
-    case 29: EAX = HL_Ref(hl_pmfuncs.trace_surface(I(0), V(1), V(2))); break;
+    case 29: EAX = HL_Ref(hl_pmfuncs.trace_surface(I(0), NV(1), NV(2))); break;
     default: X86_Stop(n); break;
     }
 }
