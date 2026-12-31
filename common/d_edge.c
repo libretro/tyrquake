@@ -23,6 +23,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "r_local.h"
 #include "hl_client.h"
+#include "hl_decal.h"
 #include "rhi.h"
 #include "gpu_walls.h"
 
@@ -395,6 +396,17 @@ void D_DrawSurfaces(void)
          {
             if (!GpuWalls_Glass(s->spans, pcurrentcache, e->look))
                D_DrawGlassSpans(s->spans, e->look);
+            if (HL_SurfDecals(pface))
+            {
+               /* (and what is on it hides what is behind) */
+               pcurrentcache = HL_DecalSheet(pface);
+               cacheblock    = (pixel_t *)pcurrentcache->data;
+               cachewidth    = pcurrentcache->width;
+               miplevel      = 0;
+               D_CalcGradients(pface);
+               if (!GpuWalls_Fence(s->spans, pcurrentcache))
+                  D_DrawFenceSpans(s->spans);
+            }
          }
          else if (s->flags & SURF_DRAWFENCE)
          {

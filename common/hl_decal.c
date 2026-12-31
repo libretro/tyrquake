@@ -34,6 +34,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "client.h"
 #include "common.h"
 #include "d_local.h"
+#include "gpu_walls.h"
 #include "halflife.h"
 #include "hl_decal.h"
 #include "hl_local.h"
@@ -56,6 +57,7 @@ static hl_decal_t decals[HL_DECALS];	/* the oldest first */
 static int decal_count;
 static const hl_decal_t **decal_first;	/* [the world's surfaces] */
 static const model_t *decal_world;
+static surfcache_t **decal_sheets;	/* likewise: HL_DecalSheet */
 
 void
 HL_DecalsNewMap(void)
@@ -68,6 +70,8 @@ HL_DecalsNewMap(void)
     decal_world = hls.worldmodel;
     decal_first = (const hl_decal_t **)
 	Hunk_Alloc((decal_world->numsurfaces + 1) * (int)sizeof(*decal_first));
+    decal_sheets = (surfcache_t **)
+	Hunk_Alloc((decal_world->numsurfaces + 1) * (int)sizeof(*decal_sheets));
     if (!wad || len < 12 || memcmp(wad, "WAD3", 4)) {
 	free(wad);
 	return;
@@ -162,6 +166,8 @@ Decal_Touch(int surf)
     for (i = 0; i < MIPLEVELS; i++)
 	if (s->cachespots[i])
 	    s->cachespots[i]->texture = NULL;
+    if (decal_sheets[surf])
+	decal_sheets[surf]->texture = NULL;
 }
 
 static void
@@ -437,6 +443,49 @@ HL_PaintDecals(void)
     }
 }
 
+surfcache_t *
+HL_DecalSheet(msurface_t *s)
+{
+    surfcache_t **own = &decal_sheets[s - decal_world->surfaces];
+    const int width = s->extents[0], height = s->extents[1];
+    const hl_decal_t *d;
+
+    if (*own && (*own)->texture)
+	return *own;
+    if (!*own) {
+	*own = D_SCAlloc(width, width * height);
+	(*own)->owner = own;
+	(*own)->mipscale = 1;
+    }
+    GpuWalls_BlockGoes(*own);
+    (*own)->gpu_copy = 0;
+    (*own)->texture = s->texinfo->texture;	/* (it is there) */
+    memset((*own)->data, 255, (size_t)width * height);
+
+    for (d = HL_SurfDecals(s); d; d = d->next) {
+	const hl_mark_t *m = d->mark;
+	const float left = d->at.s - s->texturemins[0] - m->w * d->ds * 0.5f;
+	const float up = d->at.t - s->texturemins[1] - m->h * d->dt * 0.5f;
+	const int last = qmin(width, (int)ceilf(left + m->w * d->ds));
+	const int step = (int)(65536.0f / d->ds);
+	int u, v;
+
+	for (v = qmax(0, (int)ceilf(up)); v < height; v++) {
+	    const int row = (int)((v - up) / d->dt);
+	    byte *out = (*own)->data + v * width;
+	    int x;
+	    if (row >= m->h)
+		break;
+	    u = qmax(0, (int)ceilf(left));
+	    x = (int)((u - left) / d->ds * 65536.0f);
+	    for (; u < last; u++, x += step)
+		if (m->data[row * m->w + qclamp(x >> 16, 0, m->w - 1)] > 127)
+		    out[u] = m->nearest;
+	}
+    }
+    return *own;
+}
+
 /* (forget.h) */
 void HL_DecalForget(void)
 {
@@ -446,4 +495,5 @@ void HL_DecalForget(void)
    FORGET(decal_count);
    FORGET(decal_first);
    FORGET(decal_world);
+   FORGET(decal_sheets);
 }

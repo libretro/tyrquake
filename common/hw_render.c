@@ -2040,7 +2040,7 @@ static int hw_cut(const hw_cut_t *in, int n, hw_cut_t *out, int which, float at,
  * so that the light at the corners makes that between.  org is the eye in
  * the model's space, consts of hw_decal_consts. */
 static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
-                           const vec3_t org, unsigned consts)
+                           const vec3_t org, unsigned consts, qboolean glass, qboolean dlights)
 {
     static hw_cut_t whole[HW_DECAL_VERTS], a[HW_DECAL_VERTS], b[HW_DECAL_VERTS],
                     strip[HW_DECAL_VERTS];
@@ -2054,7 +2054,10 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
         || s->numedges < 3 || s->numedges > HW_DECAL_VERTS - 8
         || smax > LM_MAX_BLOCK || tmax > LM_MAX_BLOCK)
         return;
-    R_BuildLightMapHW(s, light, smax * 4, s->dlightframe == r_framecount);
+    if (glass)      /* (which shows its colours as they are, and so it does those) */
+        memset(light, 128, (size_t)smax * tmax * 4);
+    else
+        R_BuildLightMapHW(s, light, smax * 4, dlights);
     for (i = 0; i < s->numedges; i++)
     {
         const int e = m->surfedges[s->firstedge + i];
@@ -2142,7 +2145,8 @@ static unsigned hw_decal_consts(unsigned consts)
     return ci;
 }
 
-static void hw_draw_model_decals(const model_t *m, const vec3_t org, unsigned consts)
+static void hw_draw_model_decals(const model_t *m, const vec3_t org, unsigned consts,
+                                 qboolean glass)
 {
     unsigned mine = ~0u;
     int i;
@@ -2154,7 +2158,7 @@ static void hw_draw_model_decals(const model_t *m, const vec3_t org, unsigned co
             continue;
         if (mine == ~0u)
             mine = hw_decal_consts(consts);
-        hw_draw_decals(m, s, d, org, mine);
+        hw_draw_decals(m, s, d, org, mine, glass, s->dlightframe == r_framecount);
     }
 }
 
@@ -2252,7 +2256,7 @@ static void hw_draw_glass(const entity_t *e)
             hw_consts_t *c = hw_new_consts(&ci);
             hw_brush_place(e, model, org);
             hw_mat_mul(c->mvp, hw_viewproj, model);
-            hw_draw_model_decals(m, org, ci);
+            hw_draw_model_decals(m, org, ci, true);
             break;
         }
 }
@@ -2361,7 +2365,7 @@ static void hw_draw_brush_entity(entity_t *e)
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
     hw_light_set_consts(mvp);
     hw_flush_chains(ci);
-    hw_draw_model_decals(m, org, ci);
+    hw_draw_model_decals(m, org, ci, false);
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -2658,12 +2662,15 @@ static void hw_draw_world_decals(const model_t *m, const hw_model_t *hm, unsigne
     int i;
     for (i = 0; (d = HL_FirstDecal(i, &s)) != NULL; i++)
     {
+        const hw_surf_t *hs = &hm->surfs[s - m->surfaces];
         if (   d != HL_SurfDecals(s) || s >= m->surfaces + m->nummodelsurfaces
-            || hm->surfs[s - m->surfaces].visframe != hw_vis_stamp)
+            || hs->visframe != hw_vis_stamp)
             continue;
         if (mine == ~0u)
             mine = hw_decal_consts(consts);
-        hw_draw_decals(m, s, d, r_origin, mine);
+        /* (hw_vis_lights has put those that move into its lightmap) */
+        hw_draw_decals(m, s, d, r_origin, mine, false,
+                       hs->dlight && hs->litframe == hw_drawframe);
     }
 }
 

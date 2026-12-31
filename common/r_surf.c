@@ -988,7 +988,7 @@ void R_DrawSurface(void)
 
       pcolumndest += horzblockstep;
    }
-   if (HL_SurfDecals(r_drawsurf.surf))
+   if (r_renderpass != 4 && HL_SurfDecals(r_drawsurf.surf))
       HL_PaintDecals();
 }
 

@@ -157,7 +157,7 @@ light_check() {
 mkdir -p "${DATA}/id1/maps"
 python3 tools/model_light.py lit "${DATA}/id1/pak0.pak" "${DATA}/id1/maps/e1m1.lit"
 W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
-GUN="${W10}${W10}${W10}impulse 9\\n${W10}impulse 6\\ncl_upspeed 3000\\ncl_backspeed 3000\\nsv_maxspeed 3000\\nnoclip\\n+back\\n+moveup\\n"
+DARK="${W10}${W10}${W10}impulse 9\\n${W10}impulse 6\\ncl_upspeed 3000\\ncl_backspeed 3000\\nsv_maxspeed 3000\\nnoclip\\n+back\\n+moveup\\n"
 model_light() {
     name="$1"; id="$2"; shift 2
     SEEN="--opt tyrquake_resolution=640x480"
@@ -181,7 +181,7 @@ model_light "vulkan rasteriser" vk    ${VK}
 # Where there is no light the gun has a little of its own, which has no colour:
 # in software it is the same with coloured light, and without
 for n in 0 1; do
-    CFG="scr_conspeed 9999\\nr_coloredlight $n\\nviewsize 100\\nmap e1m2\\n${GUN}"
+    CFG="scr_conspeed 9999\\nr_coloredlight $n\\nviewsize 100\\nmap e1m2\\n${DARK}"
     run "the gun in the dark, coloured light $n" "" --opt tyrquake_resolution=320x240 \
         --frames 91 --near 2 --dump 90 --out "${OUT}/dark$n" --expect software
 done
@@ -865,13 +865,15 @@ hl_near "opengl, core"      --glcore --opt tyrquake_renderer=opengl
 hl_near "opengl, arb2"      --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 hl_near "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 # A light that moves is no brighter than the texture either: the game's curve
-# bends the sum of all light
+# bends the sum of all light; and what is left on the wall is in it as well
+LAMP="${SCENE}${W100}test_mark\ntest_lit 27\n"
+hl_run "${CORE}" open.iso shone_sw "${LAMP}" --frames 111 --near 2 --dump 110 \
+    --opt tyrquake_renderer=software
+hl_ok $? "a light that moves"
 hl_shone() {
     what="$1"; shift
-    hl_run "${CORE}" open.iso shone_sw "${SCENE}${W100}test_lit 27\n" --frames 111 --near 2 \
-        --dump 110 --opt tyrquake_renderer=software \
-        && hl_run "${CORE}" open.iso shone "${SCENE}${W100}test_lit 27\n" --frames 111 --near 2 \
-            --dump 110 --expect "${what%%,*}" "$@" \
+    hl_run "${CORE}" open.iso shone "${LAMP}" --frames 111 --near 2 --dump 110 \
+        --expect "${what%%,*}" "$@" \
         && python3 tools/frames_near.py "${OUT}/play/shone_sw_00110.ppm" \
             "${OUT}/play/shone_00110.ppm" 3 > "${OUT}/log" 2>&1
     hl_ok $? "a light that moves, ${what}"
@@ -883,6 +885,31 @@ on_metal hl_shone "metal"
 on_d3d9 hl_shone "d3d9"
 on_d3d11 hl_shone "d3d11"
 on_d3d12 hl_shone "d3d12"
+# A door that is turned is in the part of the level it reaches into, and not
+# in that where it would be if it were not; and what is left on one that is
+# seen through hides what is behind
+for pane in "90 0" "0 2"; do
+    if [ "${pane}" = "90 0" ]; then off=24; else off=48; fi     # (it is dark there)
+    hl_run "${CORE}" open.iso pane_sw "${SCENE}${W100}test_pane ${pane}\n" --frames 131 --near 2 \
+        --dump 130 --opt tyrquake_renderer=software
+    hl_ok $? "a door, ${pane}"
+    hl_pane() {
+        what="$1"; shift
+        hl_run "${CORE}" open.iso pane "${SCENE}${W100}test_pane ${pane}\n" --frames 131 --near 2 \
+            --dump 130 --expect "${what%%,*}" "$@" \
+            && python3 tools/frames_near.py "${OUT}/play/pane_sw_00130.ppm" \
+                "${OUT}/play/pane_00130.ppm" 3 ${off} > "${OUT}/log" 2>&1
+        hl_ok $? "a door, ${pane}, ${what}"
+    }
+    hl_pane "vulkan rasteriser" ${VK}
+    hl_pane "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
+    hl_pane "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+    hl_pane "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+    on_metal hl_pane "metal"
+    on_d3d9 hl_pane "d3d9"
+    on_d3d11 hl_pane "d3d11"
+    on_d3d12 hl_pane "d3d12"
+done
 # The hardware renderers are not bound to Quake's colours; and the sky is a
 # box of pictures.
 hl_colours() {      # <renderer> <arguments...>
@@ -1274,6 +1301,8 @@ hl_exact "a belt"                 "scr_conspeed 9999\nr_drawviewmodel 0\nmap hlt
 hl_exact "a gun close by"         "scr_conspeed 9999\nmap hltest2\n${W100}test_gun\n"
 hl_exact "bubbles"                "${SCENE}${W100}test_bubbles\n"
 hl_exact "what is told in colour" "${SCENE}${W100}test_show\n"
+hl_exact "a door that is turned"  "${SCENE}${W100}test_pane 90 0\n"
+hl_exact "a mark on glass"        "${SCENE}${W100}test_pane 0 2\n"
 # What is seen through hides nothing that is behind it, nor cuts it
 hl_exact "grates behind grates"   "${SCENE}${W100}test_panes\n"
 hl_run "${CORE}" open.iso panes "${SCENE}${W100}test_panes\n" --frames 131 --near 2 --dump 130 ${VK} \

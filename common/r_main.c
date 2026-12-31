@@ -1385,6 +1385,24 @@ R_SortGlass(short *order)
     return count;
 }
 
+/* The box around one that is turned: what of it is outside of the box that
+ * its place in the level's tree goes by would be sorted into the wrong part */
+static void
+R_TurnedBox(const entity_t *e, const model_t *model)
+{
+    int i, k;
+
+    for (i = 0; i < 3; i++) {
+	r_emins[i] = r_emaxs[i] = e->origin[i];
+	for (k = 0; k < 3; k++) {
+	    const float a = entity_rotation[k][i] * model->mins[k];
+	    const float b = entity_rotation[k][i] * model->maxs[k];
+	    r_emins[i] += qmin(a, b);
+	    r_emaxs[i] += qmax(a, b);
+	}
+    }
+}
+
 static void R_DrawBEntitiesOnList(void)
 {
     static short order[MAX_VISEDICTS];
@@ -1438,6 +1456,8 @@ static void R_DrawBEntitiesOnList(void)
 	r_pefragtopnode = NULL;
 	VectorCopy(mins, r_emins);
 	VectorCopy(maxs, r_emaxs);
+	if (e->angles[0] || e->angles[1] || e->angles[2])
+	    R_TurnedBox(e, model);
 	R_SplitEntityOnNode2(cl.worldmodel->nodes);
 	R_CullSubmodelSurfaces(model, modelorg, clipflags);
 

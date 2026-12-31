@@ -147,7 +147,7 @@ D_FlushCaches(void)
 D_SCAlloc
 =================
 */
-static surfcache_t *
+surfcache_t *
 D_SCAlloc(int width, int size)
 {
    surfcache_t *new_surf;

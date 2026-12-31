@@ -572,6 +572,45 @@ static void Mark(hl_edict_t *e)
     eng.write_byte(eng.decal_index("{mark"));
     eng.message_end();
 }
+/* "test_pane <yaw> <look>": a door before him, turned about its middle; to
+ * be seen through (2) with something left on it, or not (0) */
+static void Pane(hl_edict_t *e, int yaw, int look)
+{
+    const float s = yaw == 90, c = yaw == 0;	/* (these two there are) */
+    hl_trace_t tr;
+    float a[3], b[3], half[3];
+    int i, k;
+    for (i = 1; i < 1000; i++) {
+	hl_edict_t *o = eng.ent_of_index_all(i);
+	if (!o || o->isfree || !OWN(o) || OWN(o)->kind != GLASS)
+	    continue;
+	eng.set_model(o, "*2");
+	for (k = 0; k < 3; k++)
+	    half[k] = (E2(o)->mins[k] + E2(o)->maxs[k]) / 2;
+	a[0] = E1(e)->origin[0] - (c * half[0] - s * half[1]);
+	a[1] = E1(e)->origin[1] + 140 - (s * half[0] + c * half[1]);
+	a[2] = E1(e)->origin[2] + 40 - half[2];
+	E1(o)->angles[1] = (float)yaw;
+	E2(o)->rendermode = look;
+	E2(o)->solid = 4;
+	E2(o)->movetype = 7;
+	eng.set_origin(o, a);
+	if (!look)
+	    continue;
+	VectorCopy(E1(e)->origin, a);
+	a[2] += 28;
+	VectorCopy(a, b);
+	b[1] += 400;
+	eng.trace_line(a, b, 0, e, &tr);
+	eng.message_begin(0, 23, 0, 0);
+	eng.write_byte(104);
+	for (k = 0; k < 3; k++)
+	    eng.write_coord(tr.endpos[k]);
+	eng.write_byte(eng.decal_index("{mark"));
+	eng.write_short(i);
+	eng.message_end();
+    }
+}
 /* "test_beam": a straight one across the view, for ten seconds */
 static void Beam(hl_edict_t *e)
 {
@@ -747,6 +786,10 @@ static void Command(hl_edict_t *e)
 		E2(o)->renderamt = 200;
 	    }
 	}
+	return;
+    }
+    if (Same(eng.cmd_argv(0), "test_pane")) {
+	Pane(e, Number(eng.cmd_argv(1)), Number(eng.cmd_argv(2)));
 	return;
     }
     /* the glass is water */
@@ -985,6 +1028,11 @@ static void AbsBox(hl_edict_t *e)
 	E2(e)->absmin[i] = E1(e)->origin[i] + E2(e)->mins[i] - 1;
 	E2(e)->absmax[i] = E1(e)->origin[i] + E2(e)->maxs[i] + 1;
     }
+    if (E1(e)->angles[1] && E2(e)->solid == 4)	/* (all it may reach, turned) */
+	for (i = 0; i < 3; i++) {
+	    E2(e)->absmin[i] = E1(e)->origin[i] - 1200;
+	    E2(e)->absmax[i] = E1(e)->origin[i] + 1200;
+	}
 }
 
 static void Move(hl_playermove_t *pm, int server)

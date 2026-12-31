@@ -54,6 +54,9 @@ const hl_decal_t *HL_FirstDecal(int n, msurface_t **surf);
 void HL_EachMark(void (*each)(const hl_mark_t *mark));
 /* Into the surface's picture that r_drawsurf has just been given */
 void HL_PaintDecals(void);
+/* Those on a surface that is seen through, by themselves: they are not.  As
+ * large as the surface's picture is at its largest, and 255 beside them */
+struct surfcache_s *HL_DecalSheet(msurface_t *surf);
 
 /* For a saved game: how many of HL_DECALS, and back */
 int HL_KeepDecals(hl_place_t *out);
@@ -63,6 +66,7 @@ void HL_PutDecals(const hl_place_t *in, int count);
 
 #define HL_DecalsNewMap() ((void)0)
 #define HL_SurfDecals(surf) (NULL)
+#define HL_DecalSheet(surf) (NULL)
 #define HL_FirstDecal(n, surf) (NULL)
 #define HL_EachMark(each) ((void)(each))
 #define HL_PaintDecals() ((void)0)
