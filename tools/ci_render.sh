@@ -185,6 +185,22 @@ for n in 0 1; do
     run "the gun in the dark, coloured light $n" "" --opt tyrquake_resolution=320x240 \
         --frames 91 --near 2 --dump 90 --out "${OUT}/dark$n" --expect software
 done
+# A monster about the eye is cut off before it, and does not hide the view
+EYE="scr_conspeed 9999\\nviewsize 120\\nr_drawviewmodel 0\\nmap e1m1\\n${W10}${W10}${W10}god\\nnotarget\\nnoclip\\nsetpos 80 2020 -190 20 300 0\\n"
+about_eye() {        # <name> <arguments...>
+    what="$1"; shift
+    CFG="${EYE}"
+    run "a monster about the eye, ${what}" "" --opt tyrquake_resolution=320x240 --frames 61 \
+        --near 2 --dump 60 --out "${OUT}/eye" --expect "${what%%,*}" "$@"
+    [ "${what}" = software ] && cp "${OUT}/eye_00060.ppm" "${OUT}/eye.ppm"
+    if python3 tools/frames_near.py "${OUT}/eye.ppm" "${OUT}/eye_00060.ppm" 5 48 110,40,70,70 > "${OUT}/log" 2>&1
+    then echo "ok    it hides no more, ${what}"
+    else echo "FAIL  it hides no more, ${what}"; cat "${OUT}/log"; fail=1; fi
+}
+about_eye software            --opt tyrquake_renderer=software
+about_eye "vulkan rasteriser" ${VK}
+about_eye "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+about_eye "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 what="the gun in the dark, alike"
 if python3 - "${OUT}/dark0_00090.ppm" "${OUT}/dark1_00090.ppm" > "${OUT}/log" 2>&1 <<'EOF'
 import sys
@@ -851,6 +867,7 @@ hl_run "${CORE}" open.iso sw "${SCENE}" --frames 151 --near 2 --dump 150 \
     --opt tyrquake_renderer=software
 hl_ok $? "drawn by software"
 W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
+W60=$(i=0; while [ $i -lt 60 ]; do printf 'wait\\n'; i=$((i+1)); done)
 hl_near() {
     what="$1"; shift
     hl_run "${CORE}" open.iso hw "${SCENE}" --frames 151 --near 2 --dump 150 \
@@ -885,6 +902,36 @@ on_metal hl_shone "metal"
 on_d3d9 hl_shone "d3d9"
 on_d3d11 hl_shone "d3d11"
 on_d3d12 hl_shone "d3d12"
+# Two more that are to be as in software: what is left on a wall is before it
+# from however near, and a light's colour is on the models too
+hl_alike() {        # <name> <commands> <frame> <percent> <off> <box>
+    title="$1"; told="$2"; at="$3"; most="$4"; off="$5"; box="$6"
+    hl_run "${CORE}" open.iso alike_sw "${told}" --frames $((at + 1)) --near 2 --dump "${at}" \
+        --opt tyrquake_renderer=software
+    hl_ok $? "${title}"
+    alike() {
+        what="$1"; shift
+        hl_run "${CORE}" open.iso alike "${told}" --frames $((at + 1)) --near 2 --dump "${at}" \
+            --expect "${what%%,*}" "$@" \
+            && python3 tools/frames_near.py "${OUT}/play/alike_sw_$(printf %05d "${at}").ppm" \
+                "${OUT}/play/alike_$(printf %05d "${at}").ppm" "${most}" "${off}" "${box}" > "${OUT}/log" 2>&1
+        hl_ok $? "${title}, ${what}"
+    }
+    alike "vulkan rasteriser" ${VK}
+    alike "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+    alike "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+    on_metal alike "metal"
+    on_d3d9 alike "d3d9"
+    on_d3d11 alike "d3d11"
+    on_d3d12 alike "d3d12"
+}
+hl_alike "a mark from near" \
+    "scr_conspeed 9999\n${SCENE}${W60}test_mark\nwait\nwait\nnoclip\nsetpos 485 -226 155 0 40 0\n" \
+    80 3 48 0,0,320,240
+hl_alike "a model about the eye" \
+    "scr_conspeed 9999\\n${SCENE}${W60}noclip\\nsetpos 480 -230 80 0 45 0\\n" 80 5 48 120,12,200,38
+hl_alike "a coloured light on models" "scr_conspeed 9999\nr_coloredlight 1\n${SCENE}${W100}test_lit 28\n" \
+    110 12 48 137,95,46,90
 # A door that is turned is in the part of the level it reaches into, and not
 # in that where it would be if it were not; and what is left on one that is
 # seen through hides what is behind
@@ -1072,7 +1119,6 @@ hl_heard() {        # <what> <frames> <commands> <tones, see tools/sound_is.py>
     [ ${status} -eq 0 ] && python3 tools/sound_is.py "${OUT}/heard.wav" "$@" > "${OUT}/log" 2>&1
     hl_ok $? "heard: ${what}"
 }
-W60=$(i=0; while [ $i -lt 60 ]; do printf 'wait\\n'; i=$((i+1)); done)
 SAY="test_snd 1 3 test.wav 100 80"
 hl_heard "a sound" 400 "${SAY} 0 100\n" 220:4
 hl_heard "one that goes twice as fast" 400 "${SAY} 0 200\n" 441:2

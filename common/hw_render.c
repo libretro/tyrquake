@@ -2035,6 +2035,8 @@ static int hw_cut(const hw_cut_t *in, int n, hw_cut_t *out, int which, float at,
     return count;
 }
 
+#define HW_DECAL_OFF 0.25f
+
 /* What is left on one surface of a model, from there on: the part of it
  * that each covers is drawn over it, cut where the light has its samples,
  * so that the light at the corners makes that between.  org is the eye in
@@ -2048,6 +2050,10 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
     const int smax = (s->extents[0] >> 4) + 1, tmax = (s->extents[1] >> 4) + 1;
     const mtexinfo_t *ti = s->texinfo;
     const float side = DotProduct(org, s->plane->normal) - s->plane->dist;
+    /* All of it that much nearer to the eye is where it was in the picture,
+     * and HW_DECAL_OFF before the wall, however that is turned: near by its
+     * depth may change by more in a pixel than by what hw_decal_consts has */
+    const float off = qmin(HW_DECAL_OFF / qmax((float)fabs(side), HW_DECAL_OFF), 0.5f);
     int i, j, k, n;
 
     if (   ((s->flags & SURF_PLANEBACK) ? side > 0.0f : side < 0.0f)
@@ -2063,7 +2069,8 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
         const int e = m->surfedges[s->firstedge + i];
         const float *p = e >= 0 ? m->vertexes[m->edges[e].v[0]].position
                                 : m->vertexes[m->edges[-e].v[1]].position;
-        VectorCopy(p, whole[i].pos);
+        for (k = 0; k < 3; k++)
+            whole[i].pos[k] = p[k] + (org[k] - p[k]) * off;
         for (k = 0; k < 2; k++)
             whole[i].st[k] = DotProduct(p, ti->vecs[k]) + ti->vecs[k][3] - s->texturemins[k];
     }
@@ -3091,18 +3098,68 @@ static void hw_shadow_color(hw_consts_t *c)
     c->color[3] = 0.5f;
 }
 
+/* A model that is about the eye is cut off ALIAS_Z_CLIP_PLANE before it, as
+ * in software: it would hide the weapon and all of the view.  It is made
+ * here first then, since what is in the frame is not to be read. */
+#define HW_NEAR_VERTS 8192
+static hw_vertex_t hw_near[HW_NEAR_VERTS];
+
+/* Are the @n vertices there to be cut, and is there room for what they give? */
+static qboolean hw_near_room(unsigned n, unsigned indices)
+{
+    return n <= HW_NEAR_VERTS && hw_room(indices / 3 * 4, indices * 2);
+}
+
+/* One triangle of hw_near, as much of it as is far enough */
+static void hw_near_triangle(unsigned a, unsigned b, unsigned c, float least)
+{
+    const hw_vertex_t *v[3];
+    const unsigned base = hw_num_verts;
+    float d[3];
+    unsigned n = 0, k;
+    int i;
+
+    v[0] = &hw_near[a];
+    v[1] = &hw_near[b];
+    v[2] = &hw_near[c];
+    for (i = 0; i < 3; i++)
+        d[i] = DotProduct(v[i]->pos, vpn) - DotProduct(r_origin, vpn) - least;
+    for (i = 0; i < 3; i++)
+    {
+        const int j = i == 2 ? 0 : i + 1;
+        if (d[i] >= 0.0f)
+            hw_frame.verts[base + n++] = *v[i];
+        if ((d[i] >= 0.0f) != (d[j] >= 0.0f))
+        {
+            const float f = d[i] / (d[i] - d[j]);
+            hw_vertex_t cut = *v[i];
+            for (k = 0; k < 3; k++)
+                cut.pos[k] += (v[j]->pos[k] - cut.pos[k]) * f;
+            for (k = 0; k < 2; k++)
+                cut.st[k] += (v[j]->st[k] - cut.st[k]) * f;
+            for (k = 0; k < 4; k++)
+                cut.color[k] = (byte)(cut.color[k] + (v[j]->color[k] - cut.color[k]) * f);
+            hw_frame.verts[base + n++] = cut;
+        }
+    }
+    for (k = 2; k < n; k++)
+    {
+        hw_frame.indices[hw_num_indices++] = base;
+        hw_frame.indices[hw_num_indices++] = base + k - 1;
+        hw_frame.indices[hw_num_indices++] = base + k;
+    }
+    hw_num_verts += n;
+}
+
 /* Blends the model into the frame's vertices, and returns the first */
-static unsigned hw_alias_vertices(const hw_alias_t *a, const hw_mesh_t *mesh,
-                                  const float (*m)[3])
+static void hw_alias_vertices(hw_vertex_t *out, const hw_alias_t *a, const hw_mesh_t *mesh,
+                              const float (*m)[3])
 {
     static byte light[256][4];
-    const unsigned base = hw_num_verts;
     hw_alias_light(light, a);
-    hwk_alias(&hw_frame.verts[base], mesh->num_verts, mesh->src,
+    hwk_alias(out, mesh->num_verts, mesh->src,
               (const float (*)[2])mesh->st, a->pose[0], a->pose[1], a->blend,
               m, (const byte (*)[4])light);
-    hw_num_verts += (unsigned)mesh->num_verts;
-    return base;
 }
 
 void hw_render_alias(const hw_alias_t *a)
@@ -3113,7 +3170,7 @@ void hw_render_alias(const hw_alias_t *a)
     float m[4][3], place[16], shadow[16], mvp[16];
     unsigned first, n, k, ci = hw_consts_world;
     hw_between_t now, was;
-    qboolean posed;
+    qboolean posed, near_eye = false;
     int i;
 
     if (hw_consts_world == ~0u)
@@ -3121,16 +3178,6 @@ void hw_render_alias(const hw_alias_t *a)
     mesh = hw_mesh(a->model, a->hdr);
     if (!mesh)
         return;
-    /* A shadow, the model and its motion */
-    posed = mesh->posed && !a->mode && hw_pose_vb >= 0 && hw_num_consts + 3 <= HW_MAX_CONSTS;
-    n = (unsigned)mesh->num_tris * 3;
-    if (!hw_room(posed ? 0 : (unsigned)mesh->num_verts, n))
-        return;
-    r = a->mode || a->stone ? hw_over_texture(a)
-        : hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
-    if (!r || r->tex < 0)
-        return;
-
     for (i = 0; i < 3; i++)
     {
         m[0][i] = a->scale[0] * a->forward[i];
@@ -3140,6 +3187,25 @@ void hw_render_alias(const hw_alias_t *a)
                                - a->scale_origin[1] * a->right[i]
                                + a->scale_origin[2] * a->up[i];
     }
+    if (!a->viewmodel)
+    {
+        /* (its box, of which each side is 255 long before that) */
+        float d = DotProduct(m[3], vpn) - DotProduct(r_origin, vpn);
+        for (i = 0; i < 3; i++)
+            d += qmin(255.0f * DotProduct(m[i], vpn), 0.0f);
+        near_eye = d < ALIAS_Z_CLIP_PLANE
+            && hw_near_room((unsigned)mesh->num_verts, (unsigned)mesh->num_tris * 3);
+    }
+    /* A shadow, the model and its motion */
+    posed = !near_eye && mesh->posed && !a->mode && hw_pose_vb >= 0 && hw_num_consts + 3 <= HW_MAX_CONSTS;
+    n = (unsigned)mesh->num_tris * 3;
+    if (!hw_room(posed ? 0 : (unsigned)mesh->num_verts, n))
+        return;
+    r = a->mode || a->stone ? hw_over_texture(a)
+        : hw_skin_texture(a->skin, a->hdr->skinwidth, a->hdr->skinheight, a->colormap);
+    if (!r || r->tex < 0)
+        return;
+
     /* The weapon is drawn a third of its size a third as far away: the
      * same picture, and in front of the wall it would reach into. */
     if (a->viewmodel)
@@ -3159,10 +3225,23 @@ void hw_render_alias(const hw_alias_t *a)
         hw_alias_between(&now, a, mesh);
         was = now;
     }
+    else if (near_eye)
+    {
+        hw_alias_vertices(hw_near, a, mesh, (const float (*)[3])m);
+        for (k = 0; k < n; k += 3)
+            hw_near_triangle(mesh->indices[k], mesh->indices[k + 1], mesh->indices[k + 2],
+                             ALIAS_Z_CLIP_PLANE);
+        n = hw_num_indices - first;
+        hw_num_indices = first;
+        if (!n)
+            return;
+    }
     else
     {
-        const unsigned base = hw_alias_vertices(a, mesh, (const float (*)[3])m);
+        const unsigned base = hw_num_verts;
         unsigned *idx = &hw_frame.indices[first];
+        hw_alias_vertices(&hw_frame.verts[base], a, mesh, (const float (*)[3])m);
+        hw_num_verts += (unsigned)mesh->num_verts;
         for (k = 0; k < n; k++)
             idx[k] = mesh->indices[k] + base;
     }
@@ -3273,6 +3352,10 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     const qboolean mine  = e == &cl.viewent;
     hw_texref_t *r;
     unsigned first = hw_num_indices, base = hw_num_verts, num = 0;
+    const float least = ALIAS_Z_CLIP_PLANE;
+    const float eye = DotProduct(r_origin, vpn);
+    float nearest = least;
+    hw_vertex_t *out;
     unsigned *idx;
     int i, k;
 
@@ -3284,6 +3367,11 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
                             (mesh->flags & STUDIO_MASKED) ? 255 : -1);
     if (!r || r->tex < 0)
         return;
+    for (i = 0; i < mesh->numverts; i++)
+        nearest = qmin(nearest, DotProduct(mesh->verts[i].pos, vpn) - eye);
+    if (mine || !hw_near_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
+        nearest = least;
+    out = nearest < least ? hw_near : &hw_frame.verts[base];
     for (i = 0; i < mesh->numverts; i++)
     {
         const studiovert_t *v = &mesh->verts[i];
@@ -3307,7 +3395,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
             pos[1] = r_origin[1] + (pos[1] - r_origin[1]) / 3.0f;
             pos[2] = r_origin[2] + (pos[2] - r_origin[2]) / 3.0f;
         }
-        hwk_vertex(&hw_frame.verts[base + (unsigned)i],
+        hwk_vertex(&out[i],
                    hwk_set(pos[0], pos[1], pos[2]),
                    (v->s + 0.5f) / (float)mesh->width,
                    (v->t + 0.5f) / (float)mesh->height, color);
@@ -3327,13 +3415,23 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
             if (DotProduct(n, d) <= 0)
                 continue;
         }
+        if (nearest < least)
+        {
+            hw_near_triangle((unsigned)t[0], (unsigned)t[1], (unsigned)t[2], least);
+            continue;
+        }
         for (k = 0; k < 3; k++)
             idx[num++] = base + (unsigned)t[k];
     }
+    if (nearest < least)
+        num = hw_num_indices - first;
+    else if (num)
+    {
+        hw_num_verts   += (unsigned)mesh->numverts;
+        hw_num_indices += num;
+    }
     if (!num)
         return;
-    hw_num_verts   += (unsigned)mesh->numverts;
-    hw_num_indices += num;
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
                 r->tex, hw_tex_white, hw_consts_world, first, num, HW_DRAW_SCISSOR);
 }
