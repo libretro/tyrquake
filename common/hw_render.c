@@ -280,6 +280,25 @@ static hw_consts_t *hw_new_consts(unsigned *index)
     return c;
 }
 
+/* The software renderer's liquids swing to one side only, from 0 to 16
+ * texels, and the shader's from -8 to 8.  Their coordinates have the mean
+ * in them; it is in what the shader takes the sine of too, and the time
+ * these texels take is not in the time. */
+#define HW_TURB_MEAN  ((float)((TURB_SURF_AMP) >> 16))
+static unsigned hw_turb_of, hw_turb_ci;    /* consts, and what they became */
+
+static unsigned hw_turb_consts(unsigned consts)
+{
+    if (hw_turb_of != consts)
+    {
+        hw_consts_t *c = hw_new_consts(&hw_turb_ci);
+        memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
+        c->eye_time[3] = (float)(cl.time - HW_TURB_MEAN / TURB_SPEED);
+        hw_turb_of = consts;
+    }
+    return hw_turb_ci;
+}
+
 /* Appends a draw, or grows the last one when it continues it. */
 static void hw_add_draw(int pipe, int vb, int tex0, int tex1,
                         unsigned consts, unsigned first, unsigned count,
@@ -647,6 +666,22 @@ static void hw_put_framed(byte *out, const byte *in, int w, int h, int level,
     }
 }
 
+/* A level of a texture from the one twice as large, in its place */
+static void hw_halve(unsigned *px, int w, int h)
+{
+    const int step = w < 2 ? 0 : 1, line = h < 2 ? 0 : w;
+    byte *out = (byte *)px;
+    int x, y, k;
+    for (y = 0; y + 1 < h || !y; y += 2)
+        for (x = 0; x + 1 < w || !x; x += 2)
+        {
+            const byte *a = (const byte *)(px + (size_t)y * w + x);
+            const byte *b = a + line * 4;
+            for (k = 0; k < 4; k++)
+                *out++ = (byte)((a[k] + a[step * 4 + k] + b[k] + b[step * 4 + k] + 2) >> 2);
+        }
+}
+
 static void hw_level_texture(const model_t *m, texture_t *t)
 {
     int          from[2], to[2];
@@ -695,6 +730,15 @@ static void hw_level_texture(const model_t *m, texture_t *t)
         h = (int)t->height >> level;
         if (w < 1 || h < 1)
             break;
+        /* The software renderer has no use for the smaller ones of a
+         * liquid, and those of some are of quite another colour. */
+        if (level && !r->framed && (t->name[0] == '*' || t->name[0] == '!'))
+        {
+            hw_halve(px, w * 2, h * 2);
+            hw_dev->tex_upload(r->tex, level, 0, 0, w, h,
+                               (const unsigned char *)px, w * 4);
+            continue;
+        }
         in = own ? own + (t->offsets[level] - t->offsets[0])
                  : (const byte *)t + t->offsets[level];
         if (r->framed)
@@ -779,7 +823,9 @@ static void hw_build_model(hw_model_t *hm, hw_vertex_t *verts, unsigned *cursor)
             hs->lm_x    = (unsigned short)lx;
             hs->lm_y    = (unsigned short)ly;
         }
-        if (t && !(s->flags & SURF_DRAWTURB))
+        if (s->flags & SURF_DRAWTURB)
+            ds = dt = HW_TURB_MEAN;
+        else if (t)
         {
             tw = (float)t->width;
             th = (float)t->height;
@@ -1603,6 +1649,14 @@ static void hw_light_set_consts(const float *mvp)
     }
 }
 
+/* Are they the shader's to add?  Half-Life bends the sum of all light, which
+ * the lightmaps have done already, and never lights beyond the texture's own
+ * brightness: there they go into the lightmaps, as they did in the game. */
+static qboolean hw_lights_drawn(void)
+{
+    return hw_gpu_lights && !hl_light;
+}
+
 /* Per-texture chains of visible surfaces. */
 #define HW_MAX_CHAINS 1024
 /* ------------------------------------------------------------------ */
@@ -1854,13 +1908,16 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
     else if (flags & SURF_DRAWTURB)
     {
         float alpha = 1.0f;
+        if (!n)
+            return;
+        consts = hw_turb_consts(consts);
         if (R_LiquidsAreTransparent())
         {
             alpha = R_LiquidAlphaForTexture(t);
             if (alpha >= 0.95f || alpha <= 0.05f)
                 alpha = 1.0f;
         }
-        if (alpha < 1.0f && n)
+        if (alpha < 1.0f)
         {
             /* Blended liquid goes after everything opaque: note the
              * range and replay it from hw_flush_blend. */
@@ -1944,7 +2001,7 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
     if (hs->lit)
     {
         const unsigned lights = hw_surf_dlights(s);
-        if (lights && hw_gpu_lights)
+        if (lights && hw_lights_drawn())
             set = hw_light_set(lights);
         hw_check_light(hs, lights && set < 0);
     }
@@ -2543,7 +2600,7 @@ static void hw_vis_lights(hw_model_t *hm)
         hw_groups[hs->group].litframe = hw_drawframe;
         if ((s->flags & SURF_PLANEBACK) ? side > 0.01f : side < -0.01f)
             continue;
-        set = hw_gpu_lights ? hw_light_set(hs->lights) : -1;
+        set = hw_lights_drawn() ? hw_light_set(hs->lights) : -1;
         if (set < 0)
         {
             s->dlightbits[0] = hs->lights;    /* for R_AddDynamicLights */
@@ -2929,7 +2986,7 @@ static void hw_alias_light(byte (*light)[4], const hw_alias_t *a)
             memset(light[i], 255, 4);
         else if (a->mode > ALIAS_HOLEY) /* (this pipe leaves them as they are) */
             for (j = 0; j < 3; j++)
-                light[i][j] = light[i][j] > 127 ? 255 : (byte)(light[i][j] * 2);
+                light[i][j] = light[i][j] > 63 ? 255 : (byte)(light[i][j] * 4);
     }
 }
 
@@ -3762,6 +3819,7 @@ static void hw_begin_frame(void)
 {
     hw_in_frame      = false;
     hw_num_draws     = hw_num_verts = hw_num_indices = hw_num_consts = 0;
+    hw_turb_of       = ~0u;
     hw_num_blend     = 0;
     hw_consts_2d     = ~0u;
     hw_consts_world  = ~0u;

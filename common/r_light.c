@@ -294,6 +294,15 @@ static void R_LightSampleRGB(const msurface_t *surf, int ds, int dt, vec3_t colo
 vec3_t lightcolor; /* for colored lighting */
 extern int coloredlights;
 
+/* Light that is not the ground's: it has no colour of its own, and takes
+ * from that of the ground */
+void R_LightColorAdd(float light)
+{
+   lightcolor[0] += light;
+   lightcolor[1] += light;
+   lightcolor[2] += light;
+}
+
 int R_LightPoint(vec3_t p)
 {
    ground_t *g;

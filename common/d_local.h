@@ -93,6 +93,7 @@ extern int d_polyset_over;	/* of ALIAS_MIX */
 int  D_MixStart(const struct hl_look_s *look);
 byte D_MixOver(byte texel, byte there);
 extern qboolean d_polyset_own;
+extern int d_polyset_tint[3];
 /* The GPU's number for what it does (gpu_walls.h), or -1 */
 int D_GlassOver(const struct hl_look_s *look);
 void D_DrawGlassSpans(espan_t *pspans, const struct hl_look_s *look);

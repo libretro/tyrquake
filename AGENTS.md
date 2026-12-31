@@ -127,7 +127,7 @@ The draw path is everything `retro_run` reaches while a level plays.
   with levels; every device has a sampler for each).
 - **A shading option reaches every renderer.** `r_phongshading` is
   `hw_phong.frag` with the constants and the vertex shader of any model;
-  coloured light is the tint in `hw_alias_t`. Fixed function OpenGL, which
+  coloured light is the tint of `R_AliasTint`, in software too. Fixed function OpenGL, which
   has no fragment shader, lights the vertices.
 - **A run draws what it looks at.** `tools/headless.c --near N` has the
   core draw the frames of `--dump` and the N before each, and only play the

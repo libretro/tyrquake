@@ -1445,6 +1445,19 @@ R_AliasSetupFrame(entity_t *e, aliashdr_t *pahdr)
 }
 
 
+extern vec3_t lightcolor;	/* r_light.c */
+
+/* What the light's colour makes of a texel's, beside how bright it is: the
+ * light that a model is shaded by is the mean of the colour's three */
+static void R_AliasTint(qboolean own, float *tint)
+{
+   const float mean = (lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f);
+   int i;
+
+   for (i = 0; i < 3; i++)
+      tint[i] = coloredlights && !own && mean > 0.0f ? lightcolor[i] / mean : 1.0f;
+}
+
 /*
 ================
 R_AliasDrawModel
@@ -1456,7 +1469,9 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    finalvert_t *pfinalverts;
    auxvert_t *pauxverts;
    alight_t light = *plighting;
+   float tint[3];
    qboolean own;
+   int i;
 
    /* These working buffers are sized only from MAXALIASVERTS_RUNTIME,
     * so cache them across all alias entities for the lifetime of the
@@ -1505,6 +1520,9 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    r_affinetridesc.drawtype = (e->trivial_accept == 3) &&
       r_recursiveaffinetriangles;
 
+   R_AliasTint(own, tint);
+   for (i = 0; i < 3; i++)
+      d_polyset_tint[i] = (int)(tint[i] * 256.0f + 0.5f);
    d_polyset_holes = R_AliasMode(e);
    if (d_polyset_holes)
       r_affinetridesc.drawtype = 0;	/* (that has no holes) */
@@ -2027,7 +2045,6 @@ void R_AliasDrawShadow(entity_t *e)
     GpuPixels_End();
 }
 
-extern vec3_t lightcolor;	/* r_light.c */
 
 /*
 ================
@@ -2042,7 +2059,7 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     vec3_t shadow_dir;
     alight_t light = *plighting;
     hw_alias_t a;
-    float mean, scale[3], origin[3], rgb[3];
+    float scale[3], origin[3], rgb[3];
     qboolean own;
     int i;
 
@@ -2069,10 +2086,7 @@ R_AliasDrawModelHW(entity_t *e, const alight_t *plighting)
     a.shade      = r_shadelight;
     a.phong      = r_phongshading.value != 0.0f;
     a.phalfvec   = r_phongshading.value >= 2.0f ? r_phalfvec : NULL;
-    /* The ambient light is the mean of the colour's three */
-    mean = (lightcolor[0] + lightcolor[1] + lightcolor[2]) * (1.0f / 3.0f);
-    for (i = 0; i < 3; i++)
-	a.tint[i] = coloredlights && !own && mean > 0.0f ? lightcolor[i] / mean : 1.0f;
+    R_AliasTint(own, a.tint);
     if (e->colorshade && r_tinttab) {
 	const float through = R_TintColor(e->colorshade, rgb);
 	for (i = 0; i < 3; i++)

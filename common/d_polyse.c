@@ -108,10 +108,10 @@ static void D_BuildSpecularLUT(float exponent)
 
 /* Colored-lighting state, consumed by the RGB-output rasterizers
  * (D_PolysetDrawSpansRGB and D_PolysetDrawSpansPhongRGB).
- * lightcolor is set per-frame per-model by R_LightPoint;
+ * d_polyset_tint is set per model by R_AliasTint: 256 is the light's own;
  * host_fullbrights is the count of self-illuminated palette entries
  * (set in host.c at startup). */
-extern vec3_t lightcolor;
+int           d_polyset_tint[3] = { 256, 256, 256 };
 extern int    host_fullbrights;
 
 /* 4x4 ordered (Bayer) dither matrix.  Values are pre-scaled additive
@@ -205,7 +205,10 @@ void D_PolysetSetEdgeTable(void);
 void D_RasterizeAliasPolySmooth(void);
 void D_PolysetScanLeftEdge(int height);
 
-extern int coloredlights;
+
+#define TINT_ROW (32 * 256)	/* of the colormap: the colours as they are */
+#define D_PolysetTinted() \
+   ((d_polyset_tint[0] ^ 256) | (d_polyset_tint[1] ^ 256) | (d_polyset_tint[2] ^ 256))
 
 /* How the model is drawn, as render.h has it; but for 0 it is drawn here */
 int d_polyset_holes, d_polyset_over;
@@ -900,7 +903,7 @@ r_phongshading.value and coloredlights are true.
 Same per-pixel Phong dot product as D_PolysetDrawSpansPhong8 (so
 silhouettes get smooth lighting instead of Gouraud-banded), then
 the resulting shade factor is applied to the texel-RGB times
-lightcolor[] modulation from D_PolysetDrawSpansRGB (so the model
+tint from D_PolysetDrawSpansRGB (so the model
 also gets the local BSP lightmap tint).
 
 Cost: ~6x rasterizer arithmetic vs Gouraud (Phong path) plus the
@@ -938,6 +941,7 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
    const int tstep = a_tstepxfrac;
    const unsigned zstep = (unsigned)r_zistepx;
    const int wide  = r_affinetridesc.skinwidth;
+   const int tint0 = d_polyset_tint[0], tint1 = d_polyset_tint[1], tint2 = d_polyset_tint[2];
 
    if (do_specular && specular_lut_exponent != PHONG_SPECULAR_EXPONENT)
       D_BuildSpecularLUT(PHONG_SPECULAR_EXPONENT);
@@ -1004,21 +1008,15 @@ void D_PolysetDrawSpansPhongRGB(spanpackage_t *pspanpackage)
 
                   light += drow[span_x & 3];
 
-                  /* Same shade-factor conversion as D_PolysetDrawSpansRGB:
-                   * map colormap-row-space light into a 0..255 brightness
-                   * scalar where 255 = brightest. */
-                  shade = 255 - ((light & 0xFF00) >> 8);
-                  if (shade < 0) shade = 0;
+                  /* As in D_PolysetDrawSpansRGB */
+                  shade = 64 - (light >> 8);
 
-                  /* Texel through bright colormap row -> 24-bit RGB. */
-                  ah = lights[*lptex];
+                  ah = lights[*lptex + TINT_ROW];
                   pix24 = (unsigned char *)&d_8to24table[ah];
 
-                  /* Modulate texel by light color and Phong shade.
-                   * Same scaling as the Gouraud RGB path: 255^3 -> >>18 -> 0..63. */
-                  trans[0] = (pix24[0] * (int)lightcolor[0] * shade) >> 18;
-                  trans[1] = (pix24[1] * (int)lightcolor[1] * shade) >> 18;
-                  trans[2] = (pix24[2] * (int)lightcolor[2] * shade) >> 18;
+                  trans[0] = (pix24[0] * tint0 * shade) >> 15;
+                  trans[1] = (pix24[1] * tint1 * shade) >> 15;
+                  trans[2] = (pix24[2] * tint2 * shade) >> 15;
 
                   if (trans[0] > 63) trans[0] = 63;
                   if (trans[1] > 63) trans[1] = 63;
@@ -1447,6 +1445,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
    const unsigned zstep = (unsigned)r_zistepx;
    const int lstep = r_lstepx;
    const int wide  = r_affinetridesc.skinwidth;
+   const int tint0 = d_polyset_tint[0], tint1 = d_polyset_tint[1], tint2 = d_polyset_tint[2];
 
    do
    {
@@ -1490,28 +1489,17 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 			int shade;
 			int dlight = llight + drow[span_x & 3];
 
-			/* Pull texel through the bright colormap row to get its base
-			 * palette index, then look up the 24-bit RGB. */
-			ah = lights[*lptex];
+			/* The texel, by the row that leaves colours as they are:
+			 * it is a player's own that way. */
+			ah = lights[*lptex + TINT_ROW];
 			pix24 = (unsigned char *)&d_8to24table[ah];
 
-			/* Lambertian shading factor.  llight is the Gouraud-interpolated
-			 * light in colormap-row space: high byte = row index, where 0
-			 * is brightest and 63 (== 63<<8 = 16128) is darkest.  Convert
-			 * to a 0..255 brightness factor where 255 = brightest.  Without
-			 * this the model gets a flat tint regardless of normal direction. */
-			shade = 255 - ((dlight & 0xFF00) >> 8);
-			if (shade < 0) shade = 0;
-
-			/* Modulate texel by light color and Lambertian shade.
-			 *   pix24[i]      0..255   (8 bits, texel RGB channel)
-			 *   lightcolor[i] 0..255   (8 bits, BSP-sampled tint at model origin)
-			 *   shade         0..255   (8 bits, Lambertian factor)
-			 * Product max = 255^3 = ~16.6M.  palmap2 wants 0..63 per channel
-			 * (it's a 64x64x64 LUT), so divide by 2^18 and clamp. */
-			trans[0] = (pix24[0] * (int)lightcolor[0] * shade) >> 18;
-			trans[1] = (pix24[1] * (int)lightcolor[1] * shade) >> 18;
-			trans[2] = (pix24[2] * (int)lightcolor[2] * shade) >> 18;
+			/* A row of the colormap is (64 - row) / 32 of the texel.
+			 * palmap2 wants 0..63 per channel. */
+			shade = 64 - (dlight >> 8);
+			trans[0] = (pix24[0] * tint0 * shade) >> 15;
+			trans[1] = (pix24[1] * tint1 * shade) >> 15;
+			trans[2] = (pix24[2] * tint2 * shade) >> 15;
 
 			if (trans[0] > 63) trans[0] = 63;
 			if (trans[1] > 63) trans[1] = 63;
@@ -1569,12 +1557,12 @@ static qboolean D_PolysetLook(void)
       m->flags |= GPU_MODEL_DITHER;
    if (d_polyset_holes == ALIAS_HOLES)
       m->flags |= GPU_MODEL_HOLES;
-   if (d_polyset_holes == ALIAS_SOLID && coloredlights)
+   if (d_polyset_holes == ALIAS_SOLID && D_PolysetTinted())
    {
       m->flags |= GPU_MODEL_RGB | (d_polyset_own ? GPU_MODEL_OWN : 0);
       m->fullbrights = (unsigned)host_fullbrights;
       for (i = 0; i < 3; i++)
-         m->color[i] = (unsigned)(int)lightcolor[i];
+         m->color[i] = (unsigned)d_polyset_tint[i];
    }
    if (d_polyset_holes == ALIAS_SOLID && r_phongshading.value)
    {
@@ -1662,11 +1650,11 @@ static void D_PolysetFill(spanpackage_t *spans)
       D_PolysetDrawSpansHoles(spans);
    else if (d_polyset_holes)
       D_PolysetDrawSpans8(spans);
-   else if (r_phongshading.value && coloredlights)
+   else if (r_phongshading.value && D_PolysetTinted())
       D_PolysetDrawSpansPhongRGB(spans);
    else if (r_phongshading.value)
       D_PolysetDrawSpansPhong8(spans);
-   else if (coloredlights)
+   else if (D_PolysetTinted())
       D_PolysetDrawSpansRGB(spans);
    else
       D_PolysetDrawSpans8(spans);
@@ -1870,11 +1858,12 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    const float shade = r_shadelight;
    const int at = (int)(row->at >> 16) * screenwidth + (int)(row->at & 0xffff);
    void *const lights = acolormap;
-   vec3_t color, vec, half, n;
+   int color[3];
+   vec3_t vec, half, n;
    void (*fill)(spanpackage_t *spans);
    int i;
 
-   VectorCopy(lightcolor, color);
+   VectorCopy(d_polyset_tint, color);
    VectorCopy(r_plightvec, vec);
    VectorCopy(r_phalfvec, half);
    n[0] = r_nxstepx;
@@ -1895,7 +1884,7 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    r_ambientlight = m->ambient;
    r_shadelight   = m->shade;
    for (i = 0; i < 3; i++)
-      lightcolor[i] = (float)m->color[i];
+      d_polyset_tint[i] = (int)m->color[i];
    VectorCopy(m->light, r_plightvec);
    VectorCopy(m->half, r_phalfvec);
 
@@ -1940,7 +1929,7 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    r_nzstepx      = n[2];
    r_ambientlight = ambient;
    r_shadelight   = shade;
-   VectorCopy(color, lightcolor);
+   VectorCopy(color, d_polyset_tint);
    VectorCopy(vec, r_plightvec);
    VectorCopy(half, r_phalfvec);
    d_aspancount     = count;

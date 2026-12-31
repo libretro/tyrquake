@@ -1174,8 +1174,10 @@ R_DrawEntitiesOnList(void)
 				       dist);
 			add = cl_dlights[lnum].radius - Length(dist);
 
-			if (add > 0)
+			if (add > 0) {
 			    lighting.ambientlight += add;
+			    R_LightColorAdd(add);
+			}
 		    }
 		}
 
@@ -1253,8 +1255,10 @@ R_DrawViewModel(void)
 
     j = R_LightPoint(e->origin);
 
-    if (j < 24)
+    if (j < 24) {
+	R_LightColorAdd(24 - j);
 	j = 24;			/* allways give some light on gun */
+    }
     r_viewlighting.ambientlight = j;
     r_viewlighting.shadelight = j;
 
@@ -1270,8 +1274,10 @@ R_DrawViewModel(void)
 
 	VectorSubtract(e->origin, dl->origin, dist);
 	add = dl->radius - Length(dist);
-	if (add > 0)
+	if (add > 0) {
 	    r_viewlighting.ambientlight += add;
+	    R_LightColorAdd(add);
+	}
     }
 
 /* clamp lighting so it doesn't overbright as much */

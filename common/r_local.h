@@ -262,6 +262,7 @@ extern int r_clipflags;
 void R_StoreEfrags(efrag_t **ppefrag);
 void R_PrintAliasStats(void);
 int R_LightPoint(vec3_t p);
+void R_LightColorAdd(float light);
 
 /* What was found under a point of the level */
 #define GROUND_LIGHT 1		/* surf, ds and dt: whose light it has */

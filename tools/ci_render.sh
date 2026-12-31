@@ -156,6 +156,8 @@ light_check() {
 }
 mkdir -p "${DATA}/id1/maps"
 python3 tools/model_light.py lit "${DATA}/id1/pak0.pak" "${DATA}/id1/maps/e1m1.lit"
+W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
+GUN="${W10}${W10}${W10}impulse 9\\n${W10}impulse 6\\ncl_upspeed 3000\\ncl_backspeed 3000\\nsv_maxspeed 3000\\nnoclip\\n+back\\n+moveup\\n"
 model_light() {
     name="$1"; id="$2"; shift 2
     SEEN="--opt tyrquake_resolution=640x480"
@@ -176,6 +178,22 @@ model_light() {
     light_check tint "${OUT}/co0${id}_00140.ppm" "${OUT}/co1${id}_00140.ppm"
 }
 model_light "vulkan rasteriser" vk    ${VK}
+# Where there is no light the gun has a little of its own, which has no colour:
+# in software it is the same with coloured light, and without
+for n in 0 1; do
+    CFG="scr_conspeed 9999\\nr_coloredlight $n\\nviewsize 100\\nmap e1m2\\n${GUN}"
+    run "the gun in the dark, coloured light $n" "" --opt tyrquake_resolution=320x240 \
+        --frames 91 --near 2 --dump 90 --out "${OUT}/dark$n" --expect software
+done
+what="the gun in the dark, alike"
+if python3 - "${OUT}/dark0_00090.ppm" "${OUT}/dark1_00090.ppm" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+a, b = (sum(sum(d[(y * 320 + 150) * 3:(y * 320 + 172) * 3]) for y in range(150, 186)) / 2376.0
+        for d in (open(p, "rb").read().split(b"\n", 3)[3] for p in sys.argv[1:]))
+print("%.2f, and %.2f with coloured light" % (a, b))
+sys.exit(not (a > 2 and abs(a - b) < a * 0.1))
+EOF
+then echo "ok    ${what}"; else echo "FAIL  ${what}"; cat "${OUT}/log"; fail=1; fi
 # The same for deko3d, whose core and frontend are others.
 on_deko3d() {
     [ -n "${CORE_DEKO3D:-}" ] || return 0
@@ -326,7 +344,6 @@ ripple "opengl core"  "" --glcore --opt tyrquake_renderer=opengl
 ripple "opengl arb2"  "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 ripple "opengl fixed" "" --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 
-W10='wait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\nwait\n'
 W50=$(i=0; while [ $i -lt 50 ]; do printf 'wait\\n'; i=$((i+1)); done)
 # A box of shells, whose texture has a white strip that no face shows on
 # the other side of where they end: with the filter on, none of it is seen.
@@ -833,6 +850,7 @@ SCENE="r_drawviewmodel 0\nmap hltest2\n"
 hl_run "${CORE}" open.iso sw "${SCENE}" --frames 151 --near 2 --dump 150 \
     --opt tyrquake_renderer=software
 hl_ok $? "drawn by software"
+W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
 hl_near() {
     what="$1"; shift
     hl_run "${CORE}" open.iso hw "${SCENE}" --frames 151 --near 2 --dump 150 \
@@ -846,6 +864,25 @@ hl_near "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
 hl_near "opengl, core"      --glcore --opt tyrquake_renderer=opengl
 hl_near "opengl, arb2"      --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
 hl_near "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+# A light that moves is no brighter than the texture either: the game's curve
+# bends the sum of all light
+hl_shone() {
+    what="$1"; shift
+    hl_run "${CORE}" open.iso shone_sw "${SCENE}${W100}test_lit 27\n" --frames 111 --near 2 \
+        --dump 110 --opt tyrquake_renderer=software \
+        && hl_run "${CORE}" open.iso shone "${SCENE}${W100}test_lit 27\n" --frames 111 --near 2 \
+            --dump 110 --expect "${what%%,*}" "$@" \
+        && python3 tools/frames_near.py "${OUT}/play/shone_sw_00110.ppm" \
+            "${OUT}/play/shone_00110.ppm" 3 > "${OUT}/log" 2>&1
+    hl_ok $? "a light that moves, ${what}"
+}
+hl_shone "vulkan rasteriser" ${VK}
+hl_shone "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+hl_shone "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_metal hl_shone "metal"
+on_d3d9 hl_shone "d3d9"
+on_d3d11 hl_shone "d3d11"
+on_d3d12 hl_shone "d3d12"
 # The hardware renderers are not bound to Quake's colours; and the sky is a
 # box of pictures.
 hl_colours() {      # <renderer> <arguments...>
@@ -882,7 +919,6 @@ on_d3d11 hl_sky "d3d11" own
 on_d3d12 hl_sky "d3d12" own
 # What he has and is told, in the game's own pictures and in both their
 # sizes; and in letters where those are missing.
-W100=$(i=0; while [ $i -lt 100 ]; do printf 'wait\\n'; i=$((i+1)); done)
 hl_hud() {          # <renderer> <size> <content> <word for hud_check> <arguments...>
     what="$1"; size="$2"; from="$3"; word="$4"; shift 4
     hl_run "${CORE}" "${from}" hud0 "${SCENE}${W100}" --frames 121 --near 2 --dump 120 \
@@ -1833,7 +1869,15 @@ h2_near() {         # <expected> <percent> <arguments...>
     how="$1"; part="$2"; shift 2
     h2_run "${H2}" hw "${H2LOOK}" --frames 61 --near 2 --dump 60 --expect "${how%%,*}" "$@" \
         && python3 tools/frames_near.py "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/hw_00060.ppm" \
-            "${part}" > "${OUT}/log" 2>&1
+            "${part}" > "${OUT}/log" 2>&1 \
+        && python3 - "${OUT}/h2/sw_00060.ppm" "${OUT}/h2/hw_00060.ppm" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+# the one that is seen through has as much light on it
+a, b = (sum(sum(d[(y * 320 + 100) * 3:(y * 320 + 134) * 3]) for y in range(105, 135)) / 3060.0
+        for d in (open(p, "rb").read().split(b"\n", 3)[3] for p in sys.argv[1:]))
+print("what is seen through: %.1f, and %.1f here" % (a, b))
+sys.exit(b < a * 0.92)
+EOF
     h2_ok $? "${how}"
 }
 # (its large thing is lit past what the texture has, which these round off)
@@ -1896,6 +1940,15 @@ print("green %.1f to %.1f, %.1f in all; %.2f beside it" % (solid, through, floor
 sys.exit(not (0.35 * solid < through < 0.63 * solid and floor > 12 and beside < 0.5))
 EOF
     h2_ok $? "water that is seen through, ${how}"
+    # (its waves are where the software renderer has them; but there are none
+    # without a shader)
+    case "${how}" in
+        software) cp "${OUT}/h2/solid_00045.ppm" "${OUT}/h2/waves.ppm" ;;
+        *fixed)   ;;
+        *)  python3 tools/frames_near.py "${OUT}/h2/waves.ppm" "${OUT}/h2/solid_00045.ppm" \
+                12 16 60,125,180,43 > "${OUT}/log" 2>&1
+            h2_ok $? "the waves of water, ${how}" ;;
+    esac
 }
 h2_water software
 h2_water "vulkan rasteriser" ${VK}
