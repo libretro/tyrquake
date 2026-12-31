@@ -787,6 +787,13 @@ void R_DrawParticles(void)
    D_EndParticles();
 }
 
+/* (the colours of a tracer's trail take turns) */
+void
+R_TrailState(state_t *st)
+{
+    State_Word(st, &tracercount);
+}
+
 /* The last thing in a state: where there is no room for all of them, the
  * oldest are left out. */
 #define PART_WORDS 10

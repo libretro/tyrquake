@@ -471,6 +471,10 @@ State_Game(state_t *st, const state_header_t *h)
 	else
 	    HL_GuestForget();
     }
+    if (h->version >= 11) {
+	R_ViewState(st);
+	R_TrailState(st);
+    }
     if (h->kind == STATE_HEXEN2)
 	H2_PartState(st);
     else if (h->kind != STATE_IDLE)

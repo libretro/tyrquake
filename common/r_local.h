@@ -261,7 +261,6 @@ extern int r_clipflags;
 
 void R_StoreEfrags(efrag_t **ppefrag);
 void R_PrintAliasStats(void);
-void R_AnimateLight(void);
 int R_LightPoint(vec3_t p);
 
 /* What was found under a point of the level */

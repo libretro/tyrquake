@@ -595,6 +595,11 @@ void V_UpdatePalette(void)
 
    V_CalcPowerupCshift();
 
+   /* drop the damage and bonus values.  (Before they are held against those
+    * that are shown: a state may have been loaded in between.) */
+   V_DropCShift (&cl.cshifts[CSHIFT_DAMAGE], 150);
+   V_DropCShift (&cl.cshifts[CSHIFT_BONUS], 100);
+
    newobj = false;
 
    for (i = 0; i < NUM_CSHIFTS; i++)
@@ -611,10 +616,6 @@ void V_UpdatePalette(void)
             v_shown[i].destcolor[j] = cl.cshifts[i].destcolor[j];
          }
    }
-
-   /* drop the damage and bonus values */
-   V_DropCShift (&cl.cshifts[CSHIFT_DAMAGE], 150);
-   V_DropCShift (&cl.cshifts[CSHIFT_BONUS], 100);
 
    force = V_CheckGamma();
    if (!newobj && !force)
@@ -1034,7 +1035,10 @@ void V_RenderView(void)
    R_PrepareFrame();
 
    if (scr_unseen)
+   {
+      R_AnimateLight();         /* (the game asks how light it is) */
       return;
+   }
 
    if (g_rhi && g_rhi->draw_view)
       g_rhi->draw_view(&r_refdef);

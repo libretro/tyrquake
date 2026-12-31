@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "h2_server.h"
 #include "hl_server.h"
 #include "r_local.h"
+#include "savestate.h"
 #include "r_subdiv.h"
 #include "screen.h"
 #include "sound.h"
@@ -1717,4 +1718,19 @@ void R_Forget(void)
    FORGET(r_cnumsurfs);
    FORGET(r_numallocatededges);
    r_framecount = 1;
+}
+
+/* What the game does before the next view is drawn goes by the last one: how
+ * far off snow is, where a gun's flame comes from, how light it is where
+ * somebody is */
+void
+R_ViewState(state_t *st)
+{
+    State_Words(st, r_origin, 3);
+    State_Words(st, vpn, 3);
+    State_Words(st, vright, 3);
+    State_Words(st, vup, 3);
+    State_Words(st, cl.viewent.origin, 3);
+    State_Words(st, cl.viewent.angles, 3);
+    State_Words(st, d_lightstylevalue, MAX_LIGHTSTYLES);
 }

@@ -48,7 +48,7 @@ void State_Sound(state_t *st, struct sfx_s **sfx);
 /* a number that must be in [lo, hi]: one that is not fails the load */
 void State_Range(state_t *st, int *p, int lo, int hi);
 
-#define STATE_VERSION 10	/* (1 to 9 are read too: see where it is asked) */
+#define STATE_VERSION 11	/* (1 to 10 are read too: see where it is asked) */
 size_t   State_Size(void);
 qboolean State_Save(void *data, size_t size);
 qboolean State_Load(const void *data, size_t size);
@@ -70,7 +70,9 @@ struct entity_s;
 void CL_EntityState(state_t *st, struct entity_s *ent);
 void CL_TEntState(state_t *st);		/* cl_tent.c */
 void CL_InputState(state_t *st);	/* cl_input.c */
-void R_PartState(state_t *st);		/* r_part.c */
+void R_ViewState(state_t *st);		/* r_main.c: where the last view was from */
+void R_TrailState(state_t *st);		/* r_part.c */
+void R_PartState(state_t *st);
 void V_State(state_t *st);		/* view.c */
 void SCR_State(state_t *st);		/* screen.c */
 void Con_State(state_t *st);		/* console.c */

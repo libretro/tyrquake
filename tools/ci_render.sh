@@ -1647,6 +1647,23 @@ if [ -n "${CORE_BIGENDIAN:-}" ]; then
         > "${OUT}/log" 2>&1
     state_ok $? "big-endian into little-endian"
 fi
+# Somebody plays, and it is the same to him with run-ahead: hurt, among what
+# flies and leaves a trail; and with the flame of his own gun
+for level in e1m1 e1m4; do
+    python3 tools/random_play.py ${level} 5 "${DATA}/id1"
+    CFG='exec rp0.cfg\n'
+    { state_run played --frames 952 \
+      && state_run ahead --frames 950 --run-ahead 1 \
+      && same_hashes "${OUT}/played.hash" "${OUT}/ahead.hash" 20; } > "${OUT}/log" 2>&1
+    state_ok $? "run-ahead, played at random, ${level}"
+    rm -f "${DATA}"/id1/rp[0-9]*.cfg
+done
+HLSHOOT="scr_conspeed 9999\nmap hltest2\n${W50}test_gun\nwait\nwait\nwait\nwait\ntest_shoot\n${W50}+left\n${W10}test_shoot\n"
+{ hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 202 --hashes "${OUT}/played.hash" \
+  && hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 200 --hashes "${OUT}/ahead.hash" --run-ahead 1 \
+  && same_hashes "${OUT}/played.hash" "${OUT}/ahead.hash" 20; } > "${OUT}/log2" 2>&1
+status=$?; mv "${OUT}/log2" "${OUT}/log"
+state_ok ${status} "half-life, run-ahead, a gun's flame"
 # Half-Life's game: its library's memory is in the state, the levels left
 # behind are, and the way from one to the next is gone twice.
 HLSCENE="map hltest1\n+left\n${W100}${W100}test_show\ntest_mark\n"
