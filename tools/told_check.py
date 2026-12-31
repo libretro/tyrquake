@@ -48,6 +48,16 @@ elif what == 'holo':        # the boxes shine: brighter than they were
     was, now = (sum(mean(p, 138, 136, 180, 180)) for p in pics)
     print('%.0f, and %.0f' % (was, now))
     ok = now > was * 1.3
+elif what == 'swell':       # the box has grown, towards who looks: it is wider
+    grown = differ(*pics)
+    left, right = (sum(136 <= p[1] < 180 and a <= p[0] < b for p in grown) / 44.0
+                   for a, b in ((90, 137), (182, 230)))
+    print('by %.1f and %.1f' % (left, right))
+    ok = left > 2 and right > 2
+elif what == 'tank':        # (without the gate) its sides are not there: the boxes are
+    sides = len(differ(*pics, 130, 95, 190, 140))
+    print('%d of what is behind it' % sides)
+    ok = sides < 60
 elif what == 'water':       # what is seen from in it has its colour
     r, g, b = mean(pics[1], 0, 0, W, 200)
     print('%.0f %.0f %.0f' % (r, g, b))

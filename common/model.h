@@ -131,6 +131,7 @@ typedef struct texture_s {
 #define SURF_DRAWTILED		(1 << 5)
 #define SURF_DRAWBACKGROUND	(1 << 6)
 #define SURF_DRAWFENCE		(1 << 7)	/* its texture has holes */
+#define SURF_HIDDEN		(1 << 8)	/* of an entity, and never drawn */
 
 /* !!! if this is changed, it must be changed in asm_draw.h too !!! */
 typedef struct {

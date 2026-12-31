@@ -2574,6 +2574,20 @@ static float RadiusFromBounds(vec3_t mins, vec3_t maxs)
    return Length(corner);
 }
 
+/* Of a liquid that is an entity Half-Life shows the surface alone, from above
+ * and from below: no sides, and no bottom.  They may lie on a wall. */
+static void
+Mod_HideLiquidSides(model_t *mod)
+{
+   msurface_t *s = &mod->surfaces[mod->firstmodelsurface];
+   int i;
+
+   for (i = 0; i < mod->nummodelsurfaces; i++, s++)
+      if ((s->flags & SURF_DRAWTURB)
+            && (s->plane->type != PLANE_Z || s->plane->dist <= mod->mins[2] + 1))
+         s->flags |= SURF_HIDDEN;
+}
+
 /*
 =================
 Mod_LoadBrushModel
@@ -2750,6 +2764,8 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
 
             mod->radius = RadiusFromBounds(mod->mins, mod->maxs);
             mod->numleafs = bm->visleafs;
+            if (i && mod->halflife)
+               Mod_HideLiquidSides(mod);
 
             /* duplicate the basic information */
             if (i < mod->numsubmodels - 1) {

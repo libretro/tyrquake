@@ -197,6 +197,21 @@ about_eye() {        # <name> <arguments...>
     then echo "ok    it hides no more, ${what}"
     else echo "FAIL  it hides no more, ${what}"; cat "${OUT}/log"; fail=1; fi
 }
+# Water right before the eye is not cut off there
+by_water() {         # <name> <arguments...>
+    what="$1"; shift
+    CFG="scr_conspeed 9999\\nviewsize 120\\nr_drawviewmodel 0\\nr_waterwarp 0\\nmap e1m4\\n${W10}${W10}${W10}god\\nnotarget\\nnoclip\\nsetpos 992 1600 829.5 -40 90 0\\n"
+    run "water before the eye, ${what}" "" --opt tyrquake_resolution=320x240 --frames 61 \
+        --near 2 --dump 60 --out "${OUT}/eye" --expect "${what%%,*}" "$@"
+    [ "${what}" = software ] && cp "${OUT}/eye_00060.ppm" "${OUT}/eye.ppm"
+    if python3 tools/frames_near.py "${OUT}/eye.ppm" "${OUT}/eye_00060.ppm" 5 10 100,40,200,90 > "${OUT}/log" 2>&1
+    then echo "ok    it is all there, ${what}"
+    else echo "FAIL  it is all there, ${what}"; cat "${OUT}/log"; fail=1; fi
+}
+by_water software            --opt tyrquake_renderer=software
+by_water "vulkan rasteriser" ${VK}
+by_water "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+by_water "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 about_eye software            --opt tyrquake_renderer=software
 about_eye "vulkan rasteriser" ${VK}
 about_eye "opengl, core"      --glcore --opt tyrquake_renderer=opengl
@@ -930,6 +945,8 @@ hl_alike "a mark from near" \
     80 3 48 0,0,320,240
 hl_alike "a model about the eye" \
     "scr_conspeed 9999\\n${SCENE}${W60}noclip\\nsetpos 480 -230 80 0 45 0\\n" 80 5 48 120,12,200,38
+hl_alike "a mark on a grating" \
+    "scr_conspeed 9999\\n${SCENE}${W60}test_pane 0 4 *1\\n" 80 3 24 110,60,100,40
 hl_alike "a coloured light on models" "scr_conspeed 9999\nr_coloredlight 1\n${SCENE}${W100}test_lit 28\n" \
     110 12 48 137,95,46,90
 # A door that is turned is in the part of the level it reaches into, and not
@@ -1288,6 +1305,10 @@ for how in software compute vulkan opengl; do
     hl_hint flame  "test_gun\nwait\nwait\nwait\nwait\ntest_shoot" 63,75 "${how}" "$@"
     GUN=
     hl_hint holo   "test_holo" 75 "${how}" "$@"
+    hl_hint swell  "test_swell" 75 "${how}" "$@"
+    WITHOUT="test_pane 90 0 *9"
+    hl_hint tank   "test_pane 0 0 *50" 75 "${how}" "$@"
+    WITHOUT=
     hl_hint blood  "test_blood" 70 "${how}" "$@"
     hl_hint water  "noclip\nsetpos 600 1000 -358 0 90 0" 75 "${how}" "$@"
     hl_hint water  "noclip\ntest_water\nsetpos 430 -248 32 0 90 0" 75 "${how}, a thing" "$@"

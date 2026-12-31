@@ -27,6 +27,7 @@ typedef struct hl_look_s {
     int alpha;			/* 0 to 255 */
     byte color[3];
     float scale;
+    float wide;			/* above 1: so much wider than it is */
 } hl_look_t;
 
 /* What a model has of another: legs that go another way than the body, or a

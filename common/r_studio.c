@@ -73,6 +73,19 @@ R_StudioPose(const entity_t *e, const studio_t *st, bonemat_t *bones)
 		       look->left > 0 && was ? &look->was : NULL, look->wasframe, look->left,
 		       dress ? dress->gait : 0, dress ? dress->gaitframe : 0,
 		       e->origin, angles, bones);
+    if (look->wide > 1) {
+	vec3_t f, r, u;
+	int i, j, k;
+	AngleVectors(angles, f, r, u);
+	for (i = 0; i < st->hdr->numbones; i++)
+	    for (j = 0; j < 4; j++) {
+		float d = 0;
+		for (k = 0; k < 3; k++)
+		    d += (bones[i][k][j] - (j == 3 ? e->origin[k] : 0)) * r[k];
+		for (k = 0; k < 3; k++)
+		    bones[i][k][j] += d * (look->wide - 1) * r[k];
+	    }
+    }
 }
 
 qboolean

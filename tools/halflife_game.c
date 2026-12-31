@@ -572,9 +572,9 @@ static void Mark(hl_edict_t *e)
     eng.write_byte(eng.decal_index("{mark"));
     eng.message_end();
 }
-/* "test_pane <yaw> <look>": a door before him, turned about its middle; to
+/* "test_pane <yaw> <look> [model]": a door before him, turned about its middle; to
  * be seen through (2) with something left on it, or not (0) */
-static void Pane(hl_edict_t *e, int yaw, int look)
+static void Pane(hl_edict_t *e, int yaw, int look, const char *which)
 {
     const float s = yaw == 90, c = yaw == 0;	/* (these two there are) */
     hl_trace_t tr;
@@ -584,7 +584,7 @@ static void Pane(hl_edict_t *e, int yaw, int look)
 	hl_edict_t *o = eng.ent_of_index_all(i);
 	if (!o || o->isfree || !OWN(o) || OWN(o)->kind != GLASS)
 	    continue;
-	eng.set_model(o, "*2");
+	eng.set_model(o, which);
 	for (k = 0; k < 3; k++)
 	    half[k] = (E2(o)->mins[k] + E2(o)->maxs[k]) / 2;
 	a[0] = E1(e)->origin[0] - (c * half[0] - s * half[1]);
@@ -769,8 +769,9 @@ static void Command(hl_edict_t *e)
 	return;
     }
     /* the door and the gate go by, 64 in a second (hltest5); the boxes are of
-     * light; blood */
-    if (Same(eng.cmd_argv(0), "test_belt") || Same(eng.cmd_argv(0), "test_holo")) {
+     * light, or about to burst; blood */
+    if (Same(eng.cmd_argv(0), "test_belt") || Same(eng.cmd_argv(0), "test_holo")
+	|| Same(eng.cmd_argv(0), "test_swell")) {
 	const int belt = Same(eng.cmd_argv(0), "test_belt");
 	int i;
 	for (i = 1; i < 1000; i++) {
@@ -782,6 +783,11 @@ static void Command(hl_edict_t *e)
 		E2(o)->rendercolor[1] = 64 * 16 >> 8;
 		E2(o)->rendercolor[2] = 0;
 	    } else if (!belt && E2(o)->modelindex == eng.model_index("models/test.mdl")) {
+		if (Same(eng.cmd_argv(0), "test_swell")) {
+		    E2(o)->renderfx = 18;
+		    E2(o)->animtime = globals->time;
+		    continue;
+		}
 		E2(o)->rendermode = 5;
 		E2(o)->renderamt = 200;
 	    }
@@ -789,7 +795,8 @@ static void Command(hl_edict_t *e)
 	return;
     }
     if (Same(eng.cmd_argv(0), "test_pane")) {
-	Pane(e, Number(eng.cmd_argv(1)), Number(eng.cmd_argv(2)));
+	Pane(e, Number(eng.cmd_argv(1)), Number(eng.cmd_argv(2)),
+	     eng.cmd_argc() > 3 ? eng.cmd_argv(3) : "*2");
 	return;
     }
     /* the glass is water */

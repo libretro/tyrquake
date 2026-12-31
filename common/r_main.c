@@ -1065,6 +1065,10 @@ R_CullSubmodelSurfaces(const model_t *submodel, const vec3_t vieworg,
 
     surf = submodel->surfaces + submodel->firstmodelsurface;
     for (i = 0; i < submodel->nummodelsurfaces; i++, surf++) {
+	if (surf->flags & SURF_HIDDEN) {
+	    surf->clipflags = BMODEL_FULLY_CLIPPED;
+	    continue;
+	}
 	/* Clip the surface against the frustum */
 	surf->clipflags = clipflags;
 	for (j = 0; j < 4; j++) {

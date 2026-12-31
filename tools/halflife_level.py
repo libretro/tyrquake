@@ -263,6 +263,9 @@ def sky_box(out):
                 bytes((0, 0, 2)) + b"\0" * 9 + struct.pack("<HHBB", 64, 64, 24, 0) + rows)
 
 
+TANK = 50                   # one of e1m1's models, a trigger of 54 x 30 x 62
+
+
 def main():
     files = read_pack(sys.argv[1])
     out = sys.argv[2]
@@ -342,6 +345,15 @@ def main():
         o = struct.unpack("<i", faces[f * 20 + 16:f * 20 + 20])[0]
         if o > 0:
             faces[f * 20 + 16:f * 20 + 20] = struct.pack("<i", o * 3)
+    # a trigger is a tank of water here: a door that is a liquid (test_pane)
+    info = bytearray(lumps[TEXINFO])
+    water = next(i for i, t in enumerate(texs) if t and t[0][:6] == b"*water")
+    first, count = struct.unpack("<ii", lumps[MODELS][TANK * 64 + 56:TANK * 64 + 64])
+    for f in range(first, first + count):
+        t = struct.unpack("<h", faces[f * 20 + 10:f * 20 + 12])[0]
+        faces[f * 20 + 10:f * 20 + 12] = struct.pack("<h", len(info) // 40)
+        info += info[t * 40:t * 40 + 32] + struct.pack("<ii", water, 1)
+    lumps[TEXINFO] = bytes(info)
     lumps[FACES] = bytes(faces)
     lumps[LIGHT] = bytes(v for b in lumps[LIGHT] for v in (b, b, b))
     # (a list longer than any one word of a script may be; and what only

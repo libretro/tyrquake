@@ -2129,6 +2129,9 @@ HL_ShowEntity(int num, const hl_edict_t *e)
 	}
 	HL_EdictPose(e, &look->pose);
 	look->pose.mouth = HL_Mouth(num);
+	/* what is about to burst swells, to twice of it in a tenth of a second */
+	look->wide = EV2(e)->renderfx != 18 ? 1
+	    : qclamp(1 + (float)(hls.time - EV2(e)->animtime) * 10, 1.0f, 2.0f);
 	if (person)
 	    HL_ShowPlayer(num, e, ent, look, st);
 	frame = seq ? Studio_Frame(seq, &look->pose, hls.time) : 0;

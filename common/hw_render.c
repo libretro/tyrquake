@@ -170,14 +170,15 @@ static vec3_t       hw_modelorg;
 
 /* Translucent liquid, drawn after everything opaque. */
 #define HW_MAX_BLEND 256
-static struct { unsigned first, count, consts; int tex; } hw_blend[HW_MAX_BLEND];
+static struct { unsigned first, count, consts; int tex, vb; } hw_blend[HW_MAX_BLEND];
 static int          hw_num_blend;
 
-static qboolean hw_blend_count_add(int tex, unsigned consts, unsigned first,
+static qboolean hw_blend_count_add(int vb, int tex, unsigned consts, unsigned first,
                                    unsigned count)
 {
     if (hw_num_blend >= HW_MAX_BLEND)
         return false;
+    hw_blend[hw_num_blend].vb     = vb;
     hw_blend[hw_num_blend].tex    = tex;
     hw_blend[hw_num_blend].consts = consts;
     hw_blend[hw_num_blend].first  = first;
@@ -1890,9 +1891,96 @@ static unsigned hw_surf_indices(const hw_surf_t *hs)
     return hs->num_verts > 2 ? (unsigned)(hs->num_verts - 2) * 3 : 0;
 }
 
+/* The part of a polygon on one side of a line of its texture's: s (which
+ * is 0) or t is at least, or at most, a number; or its depth is, where the
+ * third has that.  in and out have room for
+ * one more than there are. */
+#define HW_DECAL_VERTS 72
+typedef struct { float pos[3], st[3]; } hw_cut_t;
+static int hw_cut(const hw_cut_t *in, int n, hw_cut_t *out, int which, float at, float sign)
+{
+    int i, j, count = 0;
+    for (i = 0; i < n && count < HW_DECAL_VERTS - 2; i++)
+    {
+        const hw_cut_t *a = &in[i], *b = &in[(i + 1) % n];
+        const float da = (a->st[which] - at) * sign, db = (b->st[which] - at) * sign;
+        if (da >= 0.0f)
+            out[count++] = *a;
+        if ((da > 0.0f && db < 0.0f) || (da < 0.0f && db > 0.0f))
+        {
+            const float f = da / (da - db);
+            for (j = 0; j < 3; j++)
+                out[count].pos[j] = a->pos[j] + (b->pos[j] - a->pos[j]) * f;
+            for (j = 0; j < 3; j++)
+                out[count].st[j] = a->st[j] + (b->st[j] - a->st[j]) * f;
+            count++;
+        }
+    }
+    return count;
+}
+
+/* A liquid that the eye is right before is in most of the view nearer than
+ * what the device cuts off, and what is behind it was seen there.  That part
+ * of a polygon that is in the view goes on the plane where that ends, to
+ * where it is in the picture: in bands, since there it all is as deep and
+ * the texture has to be right.  eye is where that is in the space of the
+ * vertices, and mvp their matrix.  Returns how many indices it took. */
+#define HW_NEAR_LIQUID (HW_NEAR * 2.5f)
+static unsigned hw_near_liquid(const hw_cut_t *poly, int n, const float *eye,
+                               const float *mvp, const byte *color)
+{
+    static const float bands[] = { 0.03f, 0.06f, 0.12f, 0.25f, 0.5f, 1.0f };
+    static hw_cut_t a[HW_DECAL_VERTS], b[HW_DECAL_VERTS];
+    static hw_cut_t seen[HW_DECAL_VERTS];
+    const unsigned first = hw_num_indices;
+    int i, k, m;
+
+    memcpy(seen, poly, (size_t)n * sizeof(seen[0]));
+    for (i = 0; i < 5; i++)         /* the view's four sides, and the depth */
+    {
+        const float sign = i & 1 ? -1.0f : 1.0f;
+        for (k = 0; k < n; k++)
+        {
+            const float *p = seen[k].pos;
+            const float w = p[0] * mvp[3] + p[1] * mvp[7] + p[2] * mvp[11] + mvp[15];
+            const int c = i >> 1;
+            seen[k].st[2] = i == 4 ? w : w * 1.01f
+                + sign * (p[0] * mvp[c] + p[1] * mvp[4 + c] + p[2] * mvp[8 + c] + mvp[12 + c]);
+        }
+        if (i == 4)
+            break;
+        n = hw_cut(seen, n, a, 2, 0.0f, 1.0f);
+        memcpy(seen, a, (size_t)n * sizeof(seen[0]));
+    }
+    for (i = 0; i < 5; i++)
+    {
+        m = hw_cut(seen, n, a, 2, bands[i] * HW_NEAR, 1.0f);
+        m = hw_cut(a, m, b, 2, bands[i + 1] * HW_NEAR, -1.0f);
+        if (m < 3 || !hw_room((unsigned)m, (unsigned)(m - 2) * 3))
+            continue;
+        for (k = 0; k < m; k++)
+        {
+            const float far_off = HW_NEAR * 1.002f / b[k].st[2];
+            hwk_vertex(&hw_frame.verts[hw_num_verts + (unsigned)k],
+                       hwk_set(eye[0] + (b[k].pos[0] - eye[0]) * far_off,
+                               eye[1] + (b[k].pos[1] - eye[1]) * far_off,
+                               eye[2] + (b[k].pos[2] - eye[2]) * far_off),
+                       b[k].st[0], b[k].st[1], color);
+        }
+        for (k = 2; k < m; k++)
+        {
+            hw_frame.indices[hw_num_indices++] = hw_num_verts;
+            hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k - 1;
+            hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k;
+        }
+        hw_num_verts += (unsigned)m;
+    }
+    return hw_num_indices - first;
+}
+
 /* Draws indices already in the frame as the texture's kind of surface.
  * set is of moving lights, or -1. */
-static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
+static void hw_draw_surfaces(texture_t *t, int flags, int page, int set, int vb,
                              unsigned consts, unsigned first, unsigned n)
 {
     const hw_texref_t *r = hw_texref_find(t, NULL, false);
@@ -1902,7 +1990,7 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
     if ((flags & SURF_DRAWSKY) && hw_has_skybox())
         return;             /* it is there already */
     if (flags & SURF_DRAWSKY)
-        hw_add_draw(HW_PIPE_SKY, hw_level_vb, r->tex,
+        hw_add_draw(HW_PIPE_SKY, vb, r->tex,
                     r->tex2 >= 0 ? r->tex2 : hw_tex_white,
                     consts, first, n, HW_DRAW_SCISSOR);
     else if (flags & SURF_DRAWTURB)
@@ -1925,19 +2013,57 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set,
             hw_consts_t *c = hw_new_consts(&ci);
             memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
             c->params[0] = alpha;
-            if (hw_blend_count_add(r->tex, ci, first, n))
+            if (hw_blend_count_add(vb, r->tex, ci, first, n))
                 return;
         }
-        hw_add_draw(HW_PIPE_TURB, hw_level_vb, r->tex, hw_tex_white,
+        hw_add_draw(HW_PIPE_TURB, vb, r->tex, hw_tex_white,
                     consts, first, n, HW_DRAW_SCISSOR);
     }
     else
-        hw_add_draw(set >= 0 ? HW_PIPE_LIGHT : HW_PIPE_WORLD, hw_level_vb, r->tex,
+        hw_add_draw(set >= 0 ? HW_PIPE_LIGHT : HW_PIPE_WORLD, vb, r->tex,
                     hw_lm_tex[page], set >= 0 ? hw_light_sets[set].consts : consts,
                     first, n, HW_DRAW_SCISSOR);
 }
 
 /* Draws and empties the chains with one set of constants. */
+/* Whose liquids are drawn: the model, the eye in its space and the matrix for
+ * what is there */
+static struct { const model_t *m; const float *eye, *mvp; } hw_liquids;
+
+static void hw_liquids_of(const model_t *m, const float *eye, const float *mvp)
+{
+    hw_liquids.m   = m;
+    hw_liquids.eye = eye;
+    hw_liquids.mvp = mvp;
+}
+
+static void hw_draw_near_liquid(texture_t *t, const msurface_t *s, unsigned consts)
+{
+    static hw_cut_t poly[HW_DECAL_VERTS];
+    static const byte white[4] = { 255, 255, 255, 255 };
+    const model_t *m = hw_liquids.m;
+    const mtexinfo_t *ti = s->texinfo;
+    const unsigned first = hw_num_indices;
+    unsigned n;
+    int i, k;
+
+    if (   fabs(DotProduct(hw_liquids.eye, s->plane->normal) - s->plane->dist) > HW_NEAR_LIQUID
+        || s->numedges > HW_DECAL_VERTS - 4)
+        return;
+    for (i = 0; i < s->numedges; i++)
+    {
+        const int e = m->surfedges[s->firstedge + i];
+        const float *p = e >= 0 ? m->vertexes[m->edges[e].v[0]].position
+                                : m->vertexes[m->edges[-e].v[1]].position;
+        VectorCopy(p, poly[i].pos);
+        for (k = 0; k < 2; k++)     /* (as in the level's own) */
+            poly[i].st[k] = (DotProduct(p, ti->vecs[k]) + ti->vecs[k][3] + HW_TURB_MEAN) / 64.0f;
+    }
+    n = hw_near_liquid(poly, s->numedges, hw_liquids.eye, hw_liquids.mvp, white);
+    if (n)
+        hw_draw_surfaces(t, s->flags, 0, -1, HW_VB_STREAM, consts, first, n);
+}
+
 static void hw_flush_chains(unsigned consts)
 {
     int i, page;
@@ -1955,9 +2081,12 @@ static void hw_flush_chains(unsigned consts)
                 if (   p->lm_page == page
                     && hw_num_indices + hw_surf_indices(p) <= HW_MAX_INDICES)
                     n += hw_emit_fan(p);
-            hw_draw_surfaces(hw_chain_tex[i], flags, page, hw_chain_set[i],
+            hw_draw_surfaces(hw_chain_tex[i], flags, page, hw_chain_set[i], hw_level_vb,
                              consts, first, n);
         }
+        if (flags & SURF_DRAWTURB)
+            for (p = hs; p; p = p->chain)
+                hw_draw_near_liquid(hw_chain_tex[i], p->surf, consts);
     }
     hw_num_chains     = 0;
     hw_num_light_sets = 0;
@@ -1974,7 +2103,7 @@ static void hw_flush_blend(void)
 {
     int i;
     for (i = 0; i < hw_num_blend; i++)
-        hw_add_draw(HW_PIPE_TURB_BLEND, hw_level_vb, hw_blend[i].tex,
+        hw_add_draw(HW_PIPE_TURB_BLEND, hw_blend[i].vb, hw_blend[i].tex,
                     hw_tex_white, hw_blend[i].consts, hw_blend[i].first,
                     hw_blend[i].count, HW_DRAW_SCISSOR);
     hw_num_blend = 0;
@@ -2008,34 +2137,51 @@ static void hw_mark_surface(hw_model_t *hm, msurface_t *s, const entity_t *e,
     hw_chain_add(hs, R_TextureAnimation(e, s->texinfo->texture), set);
 }
 
-/* The part of a polygon on one side of a line of its texture's: s (which
- * is 0) or t is at least, or at most, a number.  in and out have room for
- * one more than there are. */
-#define HW_DECAL_VERTS 72
-typedef struct { float pos[3], st[2]; } hw_cut_t;
-static int hw_cut(const hw_cut_t *in, int n, hw_cut_t *out, int which, float at, float sign)
+#define HW_DECAL_OFF 0.25f
+
+/* Of a square of 16 texels, those that are no holes: a bit for each */
+static unsigned hw_solid_texels(const msurface_t *s, int i, int j, unsigned short *rows)
 {
-    int i, j, count = 0;
-    for (i = 0; i < n && count < HW_DECAL_VERTS - 2; i++)
+    const texture_t *t = s->texinfo->texture;
+    const byte *data = (const byte *)t + t->offsets[0];
+    const int w = (int)t->width, h = (int)t->height;
+    int x = (s->texturemins[0] + i * 16) % w, y = (s->texturemins[1] + j * 16) % h;
+    unsigned any = 0;
+    int u, v;
+
+    x += x < 0 ? w : 0;
+    y += y < 0 ? h : 0;
+    for (v = 0; v < 16; v++, y = y + 1 == h ? 0 : y + 1)
     {
-        const hw_cut_t *a = &in[i], *b = &in[(i + 1) % n];
-        const float da = (a->st[which] - at) * sign, db = (b->st[which] - at) * sign;
-        if (da >= 0.0f)
-            out[count++] = *a;
-        if ((da > 0.0f && db < 0.0f) || (da < 0.0f && db > 0.0f))
-        {
-            const float f = da / (da - db);
-            for (j = 0; j < 3; j++)
-                out[count].pos[j] = a->pos[j] + (b->pos[j] - a->pos[j]) * f;
-            for (j = 0; j < 2; j++)
-                out[count].st[j] = a->st[j] + (b->st[j] - a->st[j]) * f;
-            count++;
-        }
+        const byte *row = data + (size_t)y * w;
+        int at = x;
+        rows[v] = 0;
+        for (u = 0; u < 16; u++, at = at + 1 == w ? 0 : at + 1)
+            if (row[at] != 255)
+                rows[v] |= 1u << u;
+        any |= rows[v];
     }
-    return count;
+    return any;
 }
 
-#define HW_DECAL_OFF 0.25f
+/* The next rectangle of them, as wide as it is in its first row: it is taken
+ * out of there.  False: that was all. */
+static qboolean hw_solid_part(unsigned short *rows, int *u, int *v, int *w, int *h)
+{
+    unsigned run;
+    for (*v = 0; *v < 16 && !rows[*v]; (*v)++)
+        ;
+    if (*v == 16)
+        return false;
+    for (*u = 0; !(rows[*v] & (1u << *u)); (*u)++)
+        ;
+    for (*w = 1; *u + *w < 16 && (rows[*v] & (1u << (*u + *w))); (*w)++)
+        ;
+    run = ((1u << *w) - 1) << *u;
+    for (*h = 0; *v + *h < 16 && (rows[*v + *h] & run) == run; (*h)++)
+        rows[*v + *h] &= ~run;
+    return true;
+}
 
 /* What is left on one surface of a model, from there on: the part of it
  * that each covers is drawn over it, cut where the light has its samples,
@@ -2054,6 +2200,7 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
      * and HW_DECAL_OFF before the wall, however that is turned: near by its
      * depth may change by more in a pixel than by what hw_decal_consts has */
     const float off = qmin(HW_DECAL_OFF / qmax((float)fabs(side), HW_DECAL_OFF), 0.5f);
+    const qboolean fence = (s->flags & SURF_DRAWFENCE) && s->texinfo->texture;
     int i, j, k, n;
 
     if (   ((s->flags & SURF_PLANEBACK) ? side > 0.0f : side < 0.0f)
@@ -2073,6 +2220,7 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
             whole[i].pos[k] = p[k] + (org[k] - p[k]) * off;
         for (k = 0; k < 2; k++)
             whole[i].st[k] = DotProduct(p, ti->vecs[k]) + ti->vecs[k][3] - s->texturemins[k];
+        whole[i].st[2] = 0.0f;
     }
     for (; d; d = d->next)
     {
@@ -2099,38 +2247,59 @@ static void hw_draw_decals(const model_t *m, msurface_t *s, const hl_decal_t *d,
             for (i = (int)floorf(qmax(s0, 0.0f)) >> 4; i < smax && i * 16 < s0 + w; i++)
             {
                 hw_vertex_t *out;
-                static hw_cut_t cell[HW_DECAL_VERTS];
-                int nc = hw_cut(strip, ns, b, 0, (float)(i * 16), 1.0f);
-                nc = hw_cut(b, nc, cell, 0, (float)(i * 16 + 16), -1.0f);
-                if (nc < 3 || !hw_room((unsigned)nc, (unsigned)(nc - 2) * 3))
+                static hw_cut_t cell[HW_DECAL_VERTS], solid[HW_DECAL_VERTS];
+                static unsigned short rows[16];
+                int all, nc = hw_cut(strip, ns, b, 0, (float)(i * 16), 1.0f);
+                nc = all = hw_cut(b, nc, cell, 0, (float)(i * 16 + 16), -1.0f);
+                if (nc < 3 || (fence && !hw_solid_texels(s, i, j, rows)))
                     continue;
-                out = &hw_frame.verts[hw_num_verts];
-                for (k = 0; k < nc; k++, out++)
+                for (;;)
                 {
-                    const float ls = cell[k].st[0] / 16.0f, lt = cell[k].st[1] / 16.0f;
-                    const float fs = ls - i, ft = lt - j;
-                    const unsigned char *l = &light[(j * smax + i) * 4];
-                    const int right = i < smax - 1 ? 4 : 0;
-                    const int down = j < tmax - 1 ? smax * 4 : 0;
-                    byte color[4];
-                    int c;
-                    for (c = 0; c < 3; c++)
+                    const hw_cut_t *part = cell;
+                    if (fence)      /* only on what there is of it */
                     {
-                        const float v = (l[c] * (1.0f - fs) + l[c + right] * fs) * (1.0f - ft)
-                                      + (l[c + down] * (1.0f - fs) + l[c + down + right] * fs) * ft;
-                        color[c] = (byte)(v * 2.0f > 255.0f ? 255.0f : v * 2.0f);
+                        int u, v, wide, high;
+                        if (!hw_solid_part(rows, &u, &v, &wide, &high))
+                            break;
+                        nc = hw_cut(cell, all, b, 0, (float)(i * 16 + u), 1.0f);
+                        nc = hw_cut(b, nc, solid, 0, (float)(i * 16 + u + wide), -1.0f);
+                        nc = hw_cut(solid, nc, b, 1, (float)(j * 16 + v), 1.0f);
+                        nc = hw_cut(b, nc, solid, 1, (float)(j * 16 + v + high), -1.0f);
+                        part = solid;
                     }
-                    color[3] = 255;
-                    hwk_vertex(out, hwk_set(cell[k].pos[0], cell[k].pos[1], cell[k].pos[2]),
-                               (cell[k].st[0] - s0) / w, (cell[k].st[1] - t0) / h, color);
+                    if (nc >= 3 && hw_room((unsigned)nc, (unsigned)(nc - 2) * 3))
+                    {
+                        out = &hw_frame.verts[hw_num_verts];
+                        for (k = 0; k < nc; k++, out++)
+                        {
+                            const float ls = part[k].st[0] / 16.0f, lt = part[k].st[1] / 16.0f;
+                            const float fs = ls - i, ft = lt - j;
+                            const unsigned char *l = &light[(j * smax + i) * 4];
+                            const int right = i < smax - 1 ? 4 : 0;
+                            const int down = j < tmax - 1 ? smax * 4 : 0;
+                            byte color[4];
+                            int c;
+                            for (c = 0; c < 3; c++)
+                            {
+                                const float v = (l[c] * (1.0f - fs) + l[c + right] * fs) * (1.0f - ft)
+                                              + (l[c + down] * (1.0f - fs) + l[c + down + right] * fs) * ft;
+                                color[c] = (byte)(v * 2.0f > 255.0f ? 255.0f : v * 2.0f);
+                            }
+                            color[3] = 255;
+                            hwk_vertex(out, hwk_set(part[k].pos[0], part[k].pos[1], part[k].pos[2]),
+                                       (part[k].st[0] - s0) / w, (part[k].st[1] - t0) / h, color);
+                        }
+                        for (k = 2; k < nc; k++)
+                        {
+                            hw_frame.indices[hw_num_indices++] = hw_num_verts;
+                            hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k - 1;
+                            hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k;
+                        }
+                        hw_num_verts += (unsigned)nc;
+                    }
+                    if (!fence)
+                        break;
                 }
-                for (k = 2; k < nc; k++)
-                {
-                    hw_frame.indices[hw_num_indices++] = hw_num_verts;
-                    hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k - 1;
-                    hw_frame.indices[hw_num_indices++] = hw_num_verts + (unsigned)k;
-                }
-                hw_num_verts += (unsigned)nc;
             }
         }
         if (hw_num_indices > first)
@@ -2195,7 +2364,9 @@ static void hw_draw_glass(const entity_t *e)
 {
     const model_t *m = e->model;
     const hl_look_t *look = e->look;
+    static hw_cut_t poly[HW_DECAL_VERTS];
     vec3_t fwd, right, up, rel, org;
+    float st[2];
     byte color[4];
     int i, j, k;
 
@@ -2218,10 +2389,12 @@ static void hw_draw_glass(const entity_t *e)
         const unsigned first = hw_num_indices, base = hw_num_verts;
         const hw_texref_t *r;
         const float gone = R_Scroll(e, t);
+        qboolean near_eye;
         float d = DotProduct(org, s->plane->normal) - s->plane->dist;
         if (s->flags & SURF_PLANEBACK)
             d = -d;
         if (   d < 0 || (s->flags & SURF_DRAWSKY) || s->numedges < 3
+            || (s->flags & SURF_HIDDEN)
             || !hw_room((unsigned)s->numedges, (unsigned)(s->numedges - 2) * 3))
             continue;
         r = look && look->rendermode == HL_RENDER_ADD
@@ -2229,6 +2402,7 @@ static void hw_draw_glass(const entity_t *e)
             : hw_texref_find(t, NULL, false);
         if (!r || r->tex < 0)
             continue;
+        near_eye = d < HW_NEAR_LIQUID && s->numedges <= HW_DECAL_VERTS - 4;
         for (j = 0; j < s->numedges; j++)
         {
             const int n = m->surfedges[s->firstedge + j];
@@ -2238,11 +2412,16 @@ static void hw_draw_glass(const entity_t *e)
             vec3_t pos;
             for (k = 0; k < 3; k++)
                 pos[k] = e->origin[k] + fwd[k] * p[0] - right[k] * p[1] + up[k] * p[2];
+            st[0] = (DotProduct(p, ti->vecs[0]) + ti->vecs[0][3] + gone) / (float)t->width;
+            st[1] = (DotProduct(p, ti->vecs[1]) + ti->vecs[1][3]) / (float)t->height;
             hwk_vertex(&hw_frame.verts[base + (unsigned)j],
-                       hwk_set(pos[0], pos[1], pos[2]),
-                       (DotProduct(p, ti->vecs[0]) + ti->vecs[0][3] + gone) / (float)t->width,
-                       (DotProduct(p, ti->vecs[1]) + ti->vecs[1][3]) / (float)t->height,
-                       color);
+                       hwk_set(pos[0], pos[1], pos[2]), st[0], st[1], color);
+            if (near_eye)
+            {
+                VectorCopy(pos, poly[j].pos);
+                poly[j].st[0] = st[0];
+                poly[j].st[1] = st[1];
+            }
         }
         for (j = 2; j < s->numedges; j++)
         {
@@ -2251,6 +2430,8 @@ static void hw_draw_glass(const entity_t *e)
             hw_frame.indices[hw_num_indices++] = base + (unsigned)j;
         }
         hw_num_verts += (unsigned)s->numedges;
+        if (near_eye)
+            hw_near_liquid(poly, s->numedges, r_origin, hw_viewproj, color);
         hw_add_draw(!look ? HW_PIPE_ALIAS : look->rendermode == HL_RENDER_ADD
                     ? HW_PIPE_ADD : HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
                     hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
@@ -2366,11 +2547,12 @@ static void hw_draw_brush_entity(entity_t *e)
     for (i = 0; i < m->nummodelsurfaces; i++)
     {
         msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
-        if (!e->look || !hw_draw_belt(hm, s, e, org, ci))
+        if (!(s->flags & SURF_HIDDEN) && (!e->look || !hw_draw_belt(hm, s, e, org, ci)))
             hw_mark_surface(hm, s, e, org);
     }
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
     hw_light_set_consts(mvp);
+    hw_liquids_of(m, org, mvp);
     hw_flush_chains(ci);
     hw_draw_model_decals(m, org, ci, false);
     hw_draw_motion = HW_NO_MOTION;
@@ -2656,7 +2838,11 @@ static void hw_draw_groups(unsigned consts)
             }
         }
         hw_draw_surfaces(R_TextureAnimation(&r_worldentity, g->texture), g->flags,
-                         g->page, -1, consts, first, n);
+                         g->page, -1, hw_level_vb, consts, first, n);
+        if (g->flags & SURF_DRAWTURB)
+            for (j = 0; j < g->num_surfs; j++)
+                hw_draw_near_liquid(R_TextureAnimation(&r_worldentity, g->texture),
+                                    hw_vis_surfs[g->surfs_at + j]->surf, consts);
     }
 }
 
@@ -2753,6 +2939,7 @@ static void hw_draw_world(void)
     hw_consts_world = ci;
     hw_light_set_consts(hw_viewproj);
     hw_draw_skybox(ci);
+    hw_liquids_of(wm, r_origin, hw_viewproj);
     hw_draw_groups(ci);
     hw_flush_chains(ci);
     hw_draw_world_decals(wm, hm, ci);
