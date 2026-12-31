@@ -1693,6 +1693,15 @@ for into in 'disconnect' 'map hltest1'; do
     status=$?; mv "${OUT}/log2" "${OUT}/log"
     state_ok ${status} "half-life, loaded over: ${into}"
 done
+# (the game hears what he says after that, where another level was)
+HLSAYS="map hltest2\n${W100}test_show\n${W50}+left\n"
+{ hl_run "${CORE}" open.iso st "${HLSAYS}" --frames 200 --hashes "${OUT}/plain.hash" \
+      --save-state "90:${OUT}/state_says" \
+  && hl_run "${CORE}" open.iso st "map hltest4\n" --frames 150 --hashes "${OUT}/other.hash" \
+      --load-state "50:${OUT}/state_says" \
+  && same_hashes "${OUT}/plain.hash" "${OUT}/other.hash" 91; } > "${OUT}/log2" 2>&1
+status=$?; mv "${OUT}/log2" "${OUT}/log"
+state_ok ${status} "half-life, told something after it is loaded"
 rm -f "${OUT}/dmg_"*
 { python3 tools/damaged_states.py "${OUT}/state_hl" 100 "${OUT}/dmg_" \
   && hl_run "${CORE}" open.iso st "map hltest1\n" --frames 650 \

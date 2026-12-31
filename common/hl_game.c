@@ -2835,7 +2835,7 @@ qboolean
 HL_EnterState(state_t *st, int version)
 {
     hl_statehead_t h;
-    hl_net_t who;
+    static hl_net_t who;	/* (too much for the stack) */
 
     memset(&h, 0, sizeof(h));
     if (!st->loading) {
@@ -2867,6 +2867,7 @@ HL_EnterState(state_t *st, int version)
 	if (!HL_LoadWorld(h.map, NULL))
 	    return false;
 	hls.active = true;
+	hls.loading = false;	/* (or it would hear no command) */
 	HL_ClientBegin();
     }
     return HL_GuestSum() == h.library;
