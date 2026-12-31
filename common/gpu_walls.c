@@ -1007,7 +1007,8 @@ GpuRows_Model(const gpu_look_t *look)
     if (m->colormap == ~0u)
 	return false;
     if (m->flags & GPU_MODEL_RGB) {
-	m->palette = More_Send((const byte *)d_8to24table, 1024);
+	m->palette = More_Send((m->flags & GPU_MODEL_OWN) ? l->colors
+				: (const byte *)d_8to24table, 1024);
 	m->palmap  = More_Send(&palmap2[0][0][0], sizeof(palmap2));
 	if (m->palette == ~0u || m->palmap == ~0u)
 	    return false;

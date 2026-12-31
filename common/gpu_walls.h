@@ -291,6 +291,7 @@ typedef struct gpu_look_s {
     gpu_model_t m;
     const byte *skin, *colormap;
     const int *specular;	/* 256 */
+    const byte *colors;		/* of GPU_MODEL_OWN: 256 of 4 */
 } gpu_look_t;
 qboolean GpuRows_Model(const gpu_look_t *look);
 qboolean GpuRows_Tri(int rows, const gpu_tri_t *tri);

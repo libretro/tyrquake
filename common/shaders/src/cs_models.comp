@@ -136,7 +136,8 @@ void main()
                 c = texel(uint(int(lights) + int(c) + (lit & 0xff00)));
             else {
                 uint shade = uint(max(64 - (lit >> 8), 0));
-                uint rgb   = texels[(data[m + 18u] >> 2) + texel(lights + 8192u + c)];
+                uint rgb   = texels[(data[m + 18u] >> 2)
+                                     + ((flags & OWN) != 0u ? c : texel(lights + 8192u + c))];
                 uint red   = min(((rgb & 255u) * data[m + 14u] * shade) >> 15, 63u);
                 uint green = min((((rgb >> 8) & 255u) * data[m + 15u] * shade) >> 15, 63u);
                 uint blue  = min((((rgb >> 16) & 255u) * data[m + 16u] * shade) >> 15, 63u);

@@ -68,6 +68,6 @@ void HL_DrawHud(void);
 
 qboolean R_StudioAttachment(const struct entity_s *e, int num, vec3_t org);
 void R_DrawStudioModel(struct entity_s *e);
-extern float r_studiotint[3];	/* the colour of its light, for the renderers that have it */
+extern float r_studiotint[3];	/* the colour of its light */
 
 #endif /* HL_CLIENT_H */

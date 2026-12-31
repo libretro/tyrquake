@@ -42,6 +42,7 @@ extern affinetridesc_t r_affinetridesc;
 extern void *acolormap;
 extern float ziscale;
 
+float r_studiotint[3];
 static finalvert_t studio_final[STUDIO_CORNERS];
 static auxvert_t studio_aux[STUDIO_CORNERS];
 static mtriangle_t studio_tris[STUDIO_INDICES / 3];
@@ -103,6 +104,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
     own = HL_Lights(mesh->skin, &raw, &rgba);
     acolormap = own ? (void *)own : (void *)vid.colormap;
     d_polyset_own = own != NULL;
+    d_polyset_colors = rgba;
     ziscale = (float)0x8000 * (float)0x10000 * (e == &cl.viewent ? 3.0f : 1.0f);
     /* (no nearer: ziscale by one over it has to fit) */
     if (e == &cl.viewent)
@@ -139,6 +141,8 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	    fv->flags |= ALIAS_BOTTOM_CLIP;
     }
 
+    for (i = 0; i < 3; i++)
+	d_polyset_tint[i] = (int)(r_studiotint[i] * 256.0f + 0.5f);
     /* (what the rasteriser does by the pixel is one light for all here) */
     d_polyset_holes = (mesh->flags & STUDIO_MASKED) ? ALIAS_HOLES : ALIAS_PLAIN;
     if (R_IsGlass(e)) {
@@ -183,7 +187,6 @@ R_StudioMeshHW(const studiomesh_t *mesh, void *arg)
 
 extern int coloredlights;
 extern vec3_t lightcolor;	/* r_light.c */
-float r_studiotint[3];
 
 void
 R_DrawStudioModel(entity_t *e)

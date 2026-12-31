@@ -1527,7 +1527,10 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
    if (d_polyset_holes)
       r_affinetridesc.drawtype = 0;	/* (that has no holes) */
    else if ((own || e->colorshade) && coloredlights)
+   {
       d_polyset_holes = ALIAS_PLAIN;
+      d_polyset_tint[0] = d_polyset_tint[1] = d_polyset_tint[2] = 256;
+   }
 
    if (r_affinetridesc.drawtype)
       D_PolysetUpdateTables();	/* FIXME: precalc... */

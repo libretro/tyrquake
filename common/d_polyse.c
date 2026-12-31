@@ -213,6 +213,7 @@ void D_PolysetScanLeftEdge(int height);
 /* How the model is drawn, as render.h has it; but for 0 it is drawn here */
 int d_polyset_holes, d_polyset_over;
 qboolean d_polyset_own;	/* the skin's bytes are its own: none shine */
+const byte *d_polyset_colors;	/* then: red, green, blue and a fourth of each */
 
 static void D_DrawSubdiv(void);
 static qboolean D_PolysetLook(void);
@@ -1430,7 +1431,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
    byte *lptex;
    byte ah;
    unsigned trans[3];
-   unsigned char *pix24;	/* leilei - colored lighting */
+   const byte *pix24;	/* leilei - colored lighting */
    int lsfrac, ltfrac;
    int llight;
    int lzi;
@@ -1445,6 +1446,8 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
    const unsigned zstep = (unsigned)r_zistepx;
    const int lstep = r_lstepx;
    const int wide  = r_affinetridesc.skinwidth;
+   const byte *const colors = d_polyset_own ? d_polyset_colors : (const byte *)d_8to24table;
+   const int hole  = d_polyset_holes == ALIAS_HOLES ? 255 : 256;	/* (that no texel is) */
    const int tint0 = d_polyset_tint[0], tint1 = d_polyset_tint[1], tint2 = d_polyset_tint[2];
 
    do
@@ -1477,7 +1480,7 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 
          do
          {
-            if ((lzi >> 16) >= *lpz) {
+            if ((lzi >> 16) >= *lpz && *lptex != hole) {
 				/* leilei - gross simple hack. it goes like this */
 				/* lpdest = the skin...... */
 				/* 	TIMES */
@@ -1491,8 +1494,8 @@ void D_PolysetDrawSpansRGB(spanpackage_t *pspanpackage)
 
 			/* The texel, by the row that leaves colours as they are:
 			 * it is a player's own that way. */
-			ah = lights[*lptex + TINT_ROW];
-			pix24 = (unsigned char *)&d_8to24table[ah];
+			ah = d_polyset_own ? *lptex : lights[*lptex + TINT_ROW];
+			pix24 = &colors[ah * 4];
 
 			/* A row of the colormap is (64 - row) / 32 of the texel.
 			 * palmap2 wants 0..63 per channel. */
@@ -1551,13 +1554,14 @@ static qboolean D_PolysetLook(void)
    memset(m, 0, sizeof(*m));
    look.skin     = (const byte *)r_affinetridesc.pskin;
    look.colormap = (const byte *)acolormap;
+   look.colors   = d_polyset_own ? d_polyset_colors : NULL;
    m->width      = (unsigned)r_affinetridesc.skinwidth;
    m->size       = m->width * (unsigned)r_affinetridesc.skinheight - 1;
    if (r_lightdither.value != 0.0f)
       m->flags |= GPU_MODEL_DITHER;
    if (d_polyset_holes == ALIAS_HOLES)
       m->flags |= GPU_MODEL_HOLES;
-   if (d_polyset_holes == ALIAS_SOLID && D_PolysetTinted())
+   if (D_PolysetTinted())
    {
       m->flags |= GPU_MODEL_RGB | (d_polyset_own ? GPU_MODEL_OWN : 0);
       m->fullbrights = (unsigned)host_fullbrights;
@@ -1646,10 +1650,15 @@ static void D_PolysetFill(spanpackage_t *spans)
       D_PolysetDrawSpansMix(spans);
    else if (d_polyset_holes >= ALIAS_HOLEY)
       D_PolysetDrawSpansOver(spans);
-   else if (d_polyset_holes == ALIAS_HOLES)
-      D_PolysetDrawSpansHoles(spans);
    else if (d_polyset_holes)
-      D_PolysetDrawSpans8(spans);
+   {
+      if (D_PolysetTinted())
+         D_PolysetDrawSpansRGB(spans);
+      else if (d_polyset_holes == ALIAS_HOLES)
+         D_PolysetDrawSpansHoles(spans);
+      else
+         D_PolysetDrawSpans8(spans);
+   }
    else if (r_phongshading.value && D_PolysetTinted())
       D_PolysetDrawSpansPhongRGB(spans);
    else if (r_phongshading.value)
@@ -1850,6 +1859,8 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    static spanpackage_t span[2];
    const gpu_model_t *m = &look->m;
    const int own = d_polyset_own, width = r_affinetridesc.skinwidth;
+   const int holes = d_polyset_holes;
+   const byte *const colors = d_polyset_colors;
    const int zi = r_zistepx, light = r_lstepx, whole = a_ststepxwhole;
    const int s = a_sstepxfrac, t = a_tstepxfrac, count = d_aspancount;
    const int extra = d_countextrastep, base = ubasestep;
@@ -1904,7 +1915,9 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    errorterm     = -1;
    erroradjustup = ubasestep = 0;
 
-   if (m->flags & GPU_MODEL_HOLES)
+   d_polyset_colors = look->colors;
+   d_polyset_holes = (m->flags & GPU_MODEL_HOLES) ? ALIAS_HOLES : ALIAS_SOLID;
+   if ((m->flags & GPU_MODEL_HOLES) && !(m->flags & GPU_MODEL_RGB))
       fill = D_PolysetDrawSpansHoles;
    else if ((m->flags & GPU_MODEL_PHONG) && (m->flags & GPU_MODEL_RGB))
       fill = D_PolysetDrawSpansPhongRGB;
@@ -1917,6 +1930,8 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
    D_PolysetFillHeld(span, look->skin, (int)m->size, fill);
 
    d_polyset_own             = own;
+   d_polyset_holes           = holes;
+   d_polyset_colors          = colors;
    r_affinetridesc.skinwidth = width;
    acolormap      = lights;
    r_zistepx      = zi;
