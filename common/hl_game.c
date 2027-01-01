@@ -213,16 +213,31 @@ static const char *const hl_engine_cvars[][2] = {
     { "servercfgfile", "" }, { "lservercfgfile", "" }
 };
 
+/* Where those last asked for are, by their names: many are asked for in every
+ * frame.  None goes away but with all of them. */
+static hl_ref_t hl_cvar_at[256];
+
 static hl_cvar_t *
 HL_FindCvar(const char *name)
 {
-    hl_ref_t at = hl_cvars;
+    hl_ref_t at = hl_cvars, *known;
+    unsigned hash = 0;
     int n;
 
-    for (n = 0; at && n < 1000; n++) {
-	hl_cvar_t *v = (hl_cvar_t *)HL_At(at, sizeof(*v));
+    for (n = 0; name[n]; n++)
+	hash = hash * 31 + (name[n] | 32);
+    known = &hl_cvar_at[(hash ^ hash >> 8) & 255];
+    if (*known) {
+	hl_cvar_t *v = (hl_cvar_t *)HL_At(*known, sizeof(*v));
 	if (!strcasecmp(HL_StringAt(v->name), name))
 	    return v;
+    }
+    for (n = 0; at && n < 1000; n++) {
+	hl_cvar_t *v = (hl_cvar_t *)HL_At(at, sizeof(*v));
+	if (!strcasecmp(HL_StringAt(v->name), name)) {
+	    *known = at;
+	    return v;
+	}
 	at = v->next;
     }
     return NULL;
@@ -749,6 +764,7 @@ HL_DropGame(void)
     hl_strings = NULL;
     hl_physinfo = hl_userinfo = NULL;
     hl_cvars = 0;
+    memset(hl_cvar_at, 0, sizeof(hl_cvar_at));
     hl_num_usermsgs = 0;
     memset(&hl_game, 0, sizeof(hl_game));
     memset(&hl_game_new, 0, sizeof(hl_game_new));
@@ -2897,6 +2913,8 @@ HL_ServerState(state_t *st)
     State_String(st, hls.next_load, sizeof(hls.next_load));
     State_Words(st, &view, 1);
     State_Words(st, &hl_cvars, 1);
+    if (st->loading)
+	memset(hl_cvar_at, 0, sizeof(hl_cvar_at));
     State_String(st, hl_commands, sizeof(hl_commands));
     State_Range(st, &hl_strings_used, 0, HL_STRING_BYTES);
     State_Block(st, hl_string_hash, HL_STRING_HASH);

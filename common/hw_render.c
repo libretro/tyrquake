@@ -3318,51 +3318,70 @@ static void hw_shadow_color(hw_consts_t *c)
 #define HW_NEAR_VERTS 8192
 static hw_vertex_t hw_near[HW_NEAR_VERTS];
 
+static float       hw_near_depth[HW_NEAR_VERTS];    /* past where it is cut */
+static unsigned    hw_near_at[HW_NEAR_VERTS];       /* in the frame, if it is */
+
 /* Are the @n vertices there to be cut, and is there room for what they give? */
 static qboolean hw_near_room(unsigned n, unsigned indices)
 {
-    return n <= HW_NEAR_VERTS && hw_room(indices / 3 * 4, indices * 2);
+    return n <= HW_NEAR_VERTS && hw_room(n + indices / 3 * 2, indices * 2);
+}
+
+/* Those of hw_near's @n that are far enough go into the frame */
+static void hw_near_begin(unsigned n, float least)
+{
+    const float from = DotProduct(r_origin, vpn) + least;
+    unsigned i;
+
+    for (i = 0; i < n; i++)
+    {
+        hw_near_depth[i] = DotProduct(hw_near[i].pos, vpn) - from;
+        if (hw_near_depth[i] >= 0.0f)
+        {
+            hw_near_at[i] = hw_num_verts;
+            hw_frame.verts[hw_num_verts++] = hw_near[i];
+        }
+    }
 }
 
 /* One triangle of hw_near, as much of it as is far enough */
-static void hw_near_triangle(unsigned a, unsigned b, unsigned c, float least)
+static void hw_near_triangle(unsigned a, unsigned b, unsigned c)
 {
-    const hw_vertex_t *v[3];
-    const unsigned base = hw_num_verts;
-    float d[3];
+    unsigned v[3], at[4];
     unsigned n = 0, k;
     int i;
 
-    v[0] = &hw_near[a];
-    v[1] = &hw_near[b];
-    v[2] = &hw_near[c];
-    for (i = 0; i < 3; i++)
-        d[i] = DotProduct(v[i]->pos, vpn) - DotProduct(r_origin, vpn) - least;
+    v[0] = a;
+    v[1] = b;
+    v[2] = c;
     for (i = 0; i < 3; i++)
     {
-        const int j = i == 2 ? 0 : i + 1;
-        if (d[i] >= 0.0f)
-            hw_frame.verts[base + n++] = *v[i];
-        if ((d[i] >= 0.0f) != (d[j] >= 0.0f))
+        const unsigned p = v[i], q = v[i == 2 ? 0 : i + 1];
+        const float d = hw_near_depth[p], e = hw_near_depth[q];
+
+        if (d >= 0.0f)
+            at[n++] = hw_near_at[p];
+        if ((d >= 0.0f) != (e >= 0.0f))
         {
-            const float f = d[i] / (d[i] - d[j]);
-            hw_vertex_t cut = *v[i];
+            const hw_vertex_t *to = &hw_near[q];
+            const float f = d / (d - e);
+            hw_vertex_t cut = hw_near[p];
             for (k = 0; k < 3; k++)
-                cut.pos[k] += (v[j]->pos[k] - cut.pos[k]) * f;
+                cut.pos[k] += (to->pos[k] - cut.pos[k]) * f;
             for (k = 0; k < 2; k++)
-                cut.st[k] += (v[j]->st[k] - cut.st[k]) * f;
+                cut.st[k] += (to->st[k] - cut.st[k]) * f;
             for (k = 0; k < 4; k++)
-                cut.color[k] = (byte)(cut.color[k] + (v[j]->color[k] - cut.color[k]) * f);
-            hw_frame.verts[base + n++] = cut;
+                cut.color[k] = (byte)(cut.color[k] + (to->color[k] - cut.color[k]) * f);
+            at[n++] = hw_num_verts;
+            hw_frame.verts[hw_num_verts++] = cut;
         }
     }
     for (k = 2; k < n; k++)
     {
-        hw_frame.indices[hw_num_indices++] = base;
-        hw_frame.indices[hw_num_indices++] = base + k - 1;
-        hw_frame.indices[hw_num_indices++] = base + k;
+        hw_frame.indices[hw_num_indices++] = at[0];
+        hw_frame.indices[hw_num_indices++] = at[k - 1];
+        hw_frame.indices[hw_num_indices++] = at[k];
     }
-    hw_num_verts += n;
 }
 
 /* Blends the model into the frame's vertices, and returns the first */
@@ -3442,9 +3461,9 @@ void hw_render_alias(const hw_alias_t *a)
     else if (near_eye)
     {
         hw_alias_vertices(hw_near, a, mesh, (const float (*)[3])m);
+        hw_near_begin((unsigned)mesh->num_verts, ALIAS_Z_CLIP_PLANE);
         for (k = 0; k < n; k += 3)
-            hw_near_triangle(mesh->indices[k], mesh->indices[k + 1], mesh->indices[k + 2],
-                             ALIAS_Z_CLIP_PLANE);
+            hw_near_triangle(mesh->indices[k], mesh->indices[k + 1], mesh->indices[k + 2]);
         n = hw_num_indices - first;
         hw_num_indices = first;
         if (!n)
@@ -3568,7 +3587,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     unsigned first = hw_num_indices, base = hw_num_verts, num = 0;
     const float least = ALIAS_Z_CLIP_PLANE;
     const float eye = DotProduct(r_origin, vpn);
-    float nearest = least;
+    float nearest = least, farthest = -1e9f;
     hw_vertex_t *out;
     unsigned *idx;
     int i, k;
@@ -3582,7 +3601,14 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     if (!r || r->tex < 0)
         return;
     for (i = 0; i < mesh->numverts; i++)
-        nearest = qmin(nearest, DotProduct(mesh->verts[i].pos, vpn) - eye);
+    {
+        const float d = DotProduct(mesh->verts[i].pos, vpn) - eye;
+
+        nearest  = qmin(nearest, d);
+        farthest = qmax(farthest, d);
+    }
+    if (!mine && farthest < least)
+        return;         /* all of it is behind the view */
     if (mine || !hw_near_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
         nearest = least;
     out = nearest < least ? hw_near : &hw_frame.verts[base];
@@ -3614,6 +3640,8 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
                    (v->s + 0.5f) / (float)mesh->width,
                    (v->t + 0.5f) / (float)mesh->height, color);
     }
+    if (nearest < least)
+        hw_near_begin((unsigned)mesh->numverts, least);
     idx = &hw_frame.indices[first];
     for (i = 0; i + 2 < mesh->numindices; i += 3)
     {
@@ -3631,7 +3659,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
         }
         if (nearest < least)
         {
-            hw_near_triangle((unsigned)t[0], (unsigned)t[1], (unsigned)t[2], least);
+            hw_near_triangle((unsigned)t[0], (unsigned)t[1], (unsigned)t[2]);
             continue;
         }
         for (k = 0; k < 3; k++)
