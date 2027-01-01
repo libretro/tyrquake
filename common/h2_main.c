@@ -610,9 +610,30 @@ H2_Give(const char *what, int value)
 	h2_sv_player->v.health = (float)value;
 }
 
+static void
+H2_SetPos(void)
+{
+    int i;
+
+    if (Cmd_Argc() != 4 && Cmd_Argc() != 7) {
+	Con_Printf("setpos x y z [pitch yaw roll]\n");
+	return;
+    }
+    for (i = 0; i < 3; i++)
+	h2_sv_player->v.origin[i] = Q_atof(Cmd_Argv(i + 1));
+    VectorCopy(vec3_origin, h2_sv_player->v.velocity);
+    if (Cmd_Argc() == 7) {
+	for (i = 0; i < 3; i++)
+	    h2_sv_player->v.angles[i] = Q_atof(Cmd_Argv(i + 4));
+	h2_sv_player->v.fixangle = 1;
+    }
+    H2_SV_LinkEdict(h2_sv_player, false);
+}
+
 /* The commands that go to the server */
 static const char h2_asks[][12] = {
-    "playerclass", "kill", "pause", "god", "notarget", "noclip", "give"
+    "playerclass", "kill", "pause", "god", "notarget", "noclip", "give",
+    "setpos"
 };
 
 static qboolean
@@ -654,6 +675,8 @@ H2_Ask(const char *cmd)
 	Con_Printf("noclip %s\n", on ? "ON" : "OFF");
     } else if (!strcasecmp(cmd, "give"))
 	H2_Give(Cmd_Argv(1), atoi(Cmd_Argv(2)));
+    else if (!strcasecmp(cmd, "setpos"))
+	H2_SetPos();
 }
 
 void
