@@ -286,32 +286,56 @@ qboolean x86_parked;
 x86_t x86_park;
 static int x86_level;		/* calls that are in one another */
 
-static INLINE uint32_t F8(void) { return R8(cur++); }
-static INLINE uint32_t F16(void) { const uint32_t v = R16(cur); cur += 2; return v; }
-static INLINE uint32_t F32(void) { const uint32_t v = R32(cur); cur += 4; return v; }
-static INLINE uint32_t FS8(void) { return (uint32_t)(int32_t)(int8_t)R8(cur++); }
+/* The program's own bytes.  Where an instruction begins is looked at, and
+ * none is as long as what there is behind the end of the block. */
+static INLINE uint32_t C32(const uint8_t *in) { uint32_t v; memcpy(&v, in, 4); return v; }
+static INLINE uint32_t C16(const uint8_t *in) { uint16_t v; memcpy(&v, in, 2); return v; }
 
-static INLINE uint32_t
-Address(uint32_t modrm)
+static INLINE uint32_t F8(void) { return x86_mem[cur++]; }
+static INLINE uint32_t F16(void) { const uint32_t v = C16(x86_mem + cur); cur += 2; return v; }
+static INLINE uint32_t F32(void) { const uint32_t v = C32(x86_mem + cur); cur += 4; return v; }
+static INLINE uint32_t FS8(void) { return (uint32_t)(int32_t)(int8_t)x86_mem[cur++]; }
+
+/* The address that @modrm and what is read at @at say, and in the upper half
+ * where it goes on from there */
+static uint64_t
+Where(uint32_t modrm, uint32_t at)
 {
+    const uint8_t *const mem = x86_mem;
     const uint32_t mod = modrm >> 6;
     uint32_t base = modrm & 7, a;
 
     if (base == 4) {
-	const uint32_t sib = F8();
+	const uint32_t sib = mem[at++];
 	base = sib & 7;
-	a = base == 5 && mod == 0 ? F32() : x86.r[base];
+	if (base == 5 && mod == 0) {
+	    a = C32(mem + at);
+	    at += 4;
+	} else
+	    a = x86.r[base];
 	if ((sib & 0x38) != 0x20)
 	    a += x86.r[(sib >> 3) & 7] << (sib >> 6);
-    } else if (base == 5 && mod == 0)
-	a = F32();
-    else
+    } else if (base == 5 && mod == 0) {
+	a = C32(mem + at);
+	at += 4;
+    } else
 	a = x86.r[base];
     if (mod == 1)
-	a += FS8();
-    else if (mod == 2)
-	a += F32();
-    return a + segment;
+	a += (uint32_t)(int32_t)(int8_t)mem[at++];
+    else if (mod == 2) {
+	a += C32(mem + at);
+	at += 4;
+    }
+    return (uint64_t)at << 32 | a;
+}
+
+static uint32_t
+Address(uint32_t modrm)
+{
+    const uint64_t where = Where(modrm, cur);
+
+    cur = (uint32_t)(where >> 32);
+    return (uint32_t)where + segment;
 }
 
 /*
@@ -970,6 +994,21 @@ String(uint32_t op, int size, int rep)
 	ECX = 0;
 	return;
     }
+    if (rep == 0xf2 && !x86.df && op == 0xae && size == 1
+	&& EDI >= 0x10000 && EDI < x86_size && n) {
+	/* and this, how long a string is */
+	const uint8_t *d = x86_mem + EDI;
+	const uint32_t most = n < x86_size - EDI ? n : x86_size - EDI;
+	const uint8_t *at = (const uint8_t *)memchr(d, (int)(EAX & 255), most);
+
+	if (at || most == n) {
+	    const uint32_t seen = at ? (uint32_t)(at - d) + 1 : n;
+	    EDI += seen;
+	    ECX = n - seen;
+	    AluSmall(7, EAX & 255, d[seen - 1], 8);
+	    return;
+	}
+    }
     while (n) {
 	switch (op) {
 	case 0xa4:
@@ -1331,7 +1370,7 @@ Prefixed(uint32_t op)
     int rep = 0;
     uint32_t pre = 0;
 
-    for (;; op = F8()) {
+    for (;; op = R8(cur++)) {
 	if (op == 0x66) half = true, pre = pre ? pre : 0x66;
 	else if (op == 0xf2 || op == 0xf3) pre = op, rep = (int)op;
 	else if (op == 0x64) segment = X86_FS;
@@ -1398,19 +1437,33 @@ Prefixed(uint32_t op)
 The program
 ================
 */
-#define JUMP(to) do { cur = (to); if (--x86.left <= 0) goto stuck; } while (0)
+#define JUMP(to) do { at = (to); if (--x86.left <= 0) goto stuck; } while (0)
+
+/* X86_Run has where it is to itself, and the rest of them is told */
+#define F8() ((uint32_t)mem[at++])
+#define F16() (at += 2, C16(mem + at - 2))
+#define F32() (at += 4, C32(mem + at - 4))
+#define FS8() ((uint32_t)(int32_t)(int8_t)mem[at++])
+#define Address(modrm) (where = Where(modrm, at), at = (uint32_t)(where >> 32), (uint32_t)where)
+#define ELSEWHERE(what) do { cur = at; what; at = cur; } while (0)
 
 /* Runs till the call it began with returns */
 static void
 X86_Run(void)
 {
-    uint32_t op, modrm, a, v;
+    const uint8_t *const mem = x86_mem;
+    const uint32_t end = x86_size - 0x10000u;
+    uint32_t op, modrm, a, v, at = x86.eip;
+    uint64_t where;
     int reg, rm;
 
-    cur = x86.eip;
 more:
     for (;;) {
-	x86.eip = cur;
+	x86.eip = at;
+	if (at - 0x10000u >= end) {
+	    X86_Fault(X86_BAD_ADDRESS, at);
+	    goto stuck;
+	}
 	op = F8();
 	switch (op) {
 #define ALU(n) \
@@ -1434,7 +1487,7 @@ more:
 	case (n) * 8 + 5: v = Alu32(n, EAX, F32()); if (n != 7) EAX = v; break;
 	ALU(0) ALU(1) ALU(2) ALU(3) ALU(4) ALU(5) ALU(6) ALU(7)
 
-	case 0x0f: TwoBytes(0, false); if (x86.left <= 0) goto stuck; break;
+	case 0x0f: ELSEWHERE(TwoBytes(0, false)); if (x86.left <= 0) goto stuck; break;
 
 	case 0x40: case 0x41: case 0x42: case 0x43: case 0x44: case 0x45: case 0x46: case 0x47:
 	    v = ++x86.r[op & 7]; x86.of = v == 0x80000000u; x86.res = (int32_t)v; x86.par = v; break;
@@ -1451,7 +1504,7 @@ more:
 	case 0x26: case 0x2e: case 0x36: case 0x3e: case 0xf0:
 	    break;
 	case 0x64: case 0x66: case 0xf2: case 0xf3:
-	    Prefixed(op);
+	    ELSEWHERE(Prefixed(op));
 	    segment = 0;
 	    if (x86.left <= 0) goto stuck;
 	    break;
@@ -1471,7 +1524,7 @@ more:
 	case 0x78: case 0x79: case 0x7a: case 0x7b: case 0x7c: case 0x7d: case 0x7e: case 0x7f:
 	    v = FS8();
 	    if (Cond(op & 15))
-		JUMP(cur + v);
+		JUMP(at + v);
 	    break;
 
 	case 0x80: modrm = F8(); reg = (int)(modrm >> 3) & 7;
@@ -1535,8 +1588,8 @@ more:
 	case 0xa1: EAX = R32(F32()); break;
 	case 0xa2: W8(F32(), EAX); break;
 	case 0xa3: W32(F32(), EAX); break;
-	case 0xa4: case 0xa6: case 0xaa: case 0xac: case 0xae: String(op, 1, 0); break;
-	case 0xa5: case 0xa7: case 0xab: case 0xad: case 0xaf: String(op, 4, 0); break;
+	case 0xa4: case 0xa6: case 0xaa: case 0xac: case 0xae: ELSEWHERE(String(op, 1, 0)); break;
+	case 0xa5: case 0xa7: case 0xab: case 0xad: case 0xaf: ELSEWHERE(String(op, 4, 0)); break;
 	case 0xa8: v = EAX & F8(); LOGIC(v, 8); break;
 	case 0xa9: v = EAX & F32(); LOGIC(v, 32); break;
 
@@ -1558,10 +1611,10 @@ more:
 	    v = Shift(reg, modrm >= 0xc0 ? x86.r[modrm & 7] : R32(a), v, 32);
 	    if (modrm >= 0xc0) x86.r[modrm & 7] = v; else W32(a, v);
 	    break;
-	case 0xc2: v = F16(); a = Pop(); ESP += v; cur = a; goto returned;
-	case 0xc3: cur = Pop();
+	case 0xc2: v = F16(); a = Pop(); ESP += v; at = a; goto returned;
+	case 0xc3: at = Pop();
 	returned:
-	    if (cur == X86_RETURN)
+	    if (at == X86_RETURN)
 		goto done;
 	    if (--x86.left <= 0) goto stuck;
 	    break;
@@ -1576,13 +1629,13 @@ more:
 	case 0xcc: X86_Fault(X86_BREAK, x86.eip); goto stuck;
 
 	case 0xd8: case 0xd9: case 0xda: case 0xdb: case 0xdc: case 0xdd: case 0xde: case 0xdf:
-	    Float(op); break;
+	    ELSEWHERE(Float(op)); break;
 
-	case 0xe2: v = FS8(); if (--ECX) JUMP(cur + v); break;
-	case 0xe3: v = FS8(); if (!ECX) JUMP(cur + v); break;
-	case 0xe9: v = F32(); JUMP(cur + v); break;
-	case 0xeb: v = FS8(); JUMP(cur + v); break;
-	case 0xe8: v = F32(); a = cur + v; goto call;
+	case 0xe2: v = FS8(); if (--ECX) JUMP(at + v); break;
+	case 0xe3: v = FS8(); if (!ECX) JUMP(at + v); break;
+	case 0xe9: v = F32(); JUMP(at + v); break;
+	case 0xeb: v = FS8(); JUMP(at + v); break;
+	case 0xe8: v = F32(); a = at + v; goto call;
 
 	case 0xd7: S8(0, R8(x86.r[3] + (EAX & 255))); break;
 	case 0xf5: x86.cf ^= 1; break;
@@ -1590,8 +1643,8 @@ more:
 	case 0xf9: x86.cf = 1; break;
 	case 0xfc: x86.df = 0; break;
 	case 0xfd: x86.df = 1; break;
-	case 0xf6: Group3(F8(), 8); break;
-	case 0xf7: Group3(F8(), 32); break;
+	case 0xf6: modrm = F8(); ELSEWHERE(Group3(modrm, 8)); break;
+	case 0xf7: modrm = F8(); ELSEWHERE(Group3(modrm, 32)); break;
 	case 0xfe: modrm = F8(); reg = (int)(modrm >> 3) & 7;
 	    if (reg > 1) goto bad;
 	    {
@@ -1615,7 +1668,7 @@ more:
 	    a = v;
 	    if (reg == 2) goto call;
 	    if (reg == 4) {
-		if (a < X86_OUT) { cur = Pop(); goto outside; }
+		if (a < X86_OUT) { at = Pop(); goto outside; }
 		JUMP(a);
 		break;
 	    }
@@ -1627,19 +1680,19 @@ more:
 	continue;
     call:
 	if (a >= X86_OUT) {
-	    Push(cur);
+	    Push(at);
 	    JUMP(a);
 	    continue;
 	}
     outside: {
 	    /* (the engine finds the arguments where a function would) */
-	    const uint32_t back = cur;
+	    const uint32_t back = at;
 	    Push(back);
 	    x86.eip = back;
 	    v = X86_Outside(a >> 2);
 	    ESP += 4 + v;
-	    cur = back;
-	    if (cur == X86_RETURN)
+	    at = back;
+	    if (at == X86_RETURN)
 		goto done;
 	    if (x86.left <= 0 || x86.fault)
 		goto stuck;
@@ -1656,7 +1709,7 @@ stuck:
 	    x86.left = 1000;
 	    goto more;
 	}
-	x86.eip = cur;
+	x86.eip = at;
 	x86_parked = true;
 	x86_park = x86;
 	return;
@@ -1664,8 +1717,15 @@ stuck:
     if (!x86.fault)
 	X86_Fault(X86_STUCK, x86.eip);
 done:
-    x86.eip = cur;
+    x86.eip = at;
 }
+
+#undef F8
+#undef F16
+#undef F32
+#undef FS8
+#undef Address
+#undef ELSEWHERE
 
 /* So many jumps in one call and it goes round in circles.  (The most a call
  * takes in Half-Life's own levels is 700000.) */
