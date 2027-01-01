@@ -544,15 +544,19 @@ void H2_PR_ExecuteProgram (h2_func_t fnum)
 		{
 			H2_PR_RunError("NULL function");
 		}
+		if ((unsigned)a->function >= (unsigned)h2_progs->numfunctions)
+		{
+			H2_PR_RunError("no function %d", (int)a->function);
+		}
 		newf = &h2_pr_functions[a->function];
 		if (newf->first_statement < 0)
 		{ /* Built-in function */
-			int i = -newf->first_statement;
-			if (i >= h2_pr_numbuiltins)
+			const int i = newf->first_statement;
+			if (i <= -h2_pr_numbuiltins)
 			{
 				H2_PR_RunError("Bad builtin call number %d", i);
 			}
-			h2_pr_builtins[i]();
+			h2_pr_builtins[-i]();
 			break;
 		}
 		/* Normal function */

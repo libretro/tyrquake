@@ -48,6 +48,12 @@ extern particle_t *active_particles, **r_over_particles;
 static h2_particle_t *h2_particles, *h2_active_particles, *h2_free_particles;
 static particle_t *h2_drops;
 
+/* Any number below @many, which is 0 for a box that has no size */
+static int Some(int many)
+{
+	return Q_rand() % (many ? many : 1);
+}
+
 static h2_particle_t *AllocParticle (void)
 {
 	h2_particle_t	*p = h2_free_particles;
@@ -292,7 +298,7 @@ void H2_R_ParticleExplosion2 (vec3_t org, int colorStart, int colorLength)
 			return;
 
 		p->die = cl.time + 0.3;
-		p->draw.color = colorStart + (colorMod % colorLength);
+		p->draw.color = colorStart + colorMod % (colorLength ? colorLength : 1);
 		colorMod++;
 
 		p->type = h2_pt_blob;
@@ -1055,9 +1061,9 @@ void H2_R_RainEffect (vec3_t org, vec3_t e_size, int x_dir, int y_dir, int color
 		p->type = h2_pt_rain;
 
 		holdint = e_size[0];
-		p->draw.org[0] = org[0] + (Q_rand() % holdint);
+		p->draw.org[0] = org[0] + Some(holdint);
 		holdint = e_size[1];
-		p->draw.org[1] = org[1] + (Q_rand() % holdint);
+		p->draw.org[1] = org[1] + Some(holdint);
 		p->draw.org[2] = org[2];
 	}
 }
@@ -1107,9 +1113,9 @@ void H2_R_SnowEffect (vec3_t org1, vec3_t org2, int flags, vec3_t alldir, int co
 		p->type = h2_pt_snow;
 
 		holdint = org2[0] - org1[0];
-		p->draw.org[0] = org1[0] + (Q_rand() % holdint);
+		p->draw.org[0] = org1[0] + Some(holdint);
 		holdint = org2[1] - org1[1];
-		p->draw.org[1] = org1[1] + (Q_rand() % holdint);
+		p->draw.org[1] = org1[1] + Some(holdint);
 		p->draw.org[2] = org2[2];
 
 		j = 50;
@@ -1118,9 +1124,9 @@ void H2_R_SnowEffect (vec3_t org1, vec3_t org2, int flags, vec3_t alldir, int co
 		while (l->contents != CONTENTS_EMPTY && j)
 		{	/* Make sure it doesn't start in a solid */
 			holdint = org2[0] - org1[0];
-			p->draw.org[0] = org1[0] + (Q_rand() % holdint);
+			p->draw.org[0] = org1[0] + Some(holdint);
 			holdint = org2[1] - org1[1];
-			p->draw.org[1] = org1[1] + (Q_rand() % holdint);
+			p->draw.org[1] = org1[1] + Some(holdint);
 			j--;	/* No infinite loops */
 			l = Mod_PointInLeaf (cl.worldmodel, p->draw.org);
 		}
@@ -1158,7 +1164,7 @@ void H2_R_ColoredParticleExplosion (vec3_t org, int color, int radius, int count
 			p->type = h2_pt_c_explode;
 			for (j = 0; j < 3; j++)
 			{
-				p->draw.org[j] = org[j] + ((Q_rand() % (radius * 2)) - radius);
+				p->draw.org[j] = org[j] + (Some(radius * 2) - radius);
 				p->vel[j] = (Q_rand() & 511) - 256;
 			}
 		}
@@ -1167,7 +1173,7 @@ void H2_R_ColoredParticleExplosion (vec3_t org, int color, int radius, int count
 			p->type = h2_pt_c_explode2;
 			for (j = 0; j < 3; j++)
 			{
-				p->draw.org[j] = org[j] + ((Q_rand() % (radius * 2)) - radius);
+				p->draw.org[j] = org[j] + (Some(radius * 2) - radius);
 				p->vel[j] = (Q_rand() & 511) - 256;
 			}
 		}
