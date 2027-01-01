@@ -136,7 +136,8 @@ typedef struct gpu_tri_s {
     unsigned frac_step;
     float normal_step[3];
     unsigned model;
-    float way[2];		/* an upscaler's: see d_polyset_bend */
+    float way[6];		/* an upscaler's (d_polyset_bend): how far
+				 * across and down; the same by x, and by y */
 } gpu_tri_t;
 
 /* and what it is a part of.  Where things are is where in the texels. */
@@ -257,6 +258,10 @@ void GpuMotion_Begin(const float *jitter, float sharp);
 void GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
 		      const float *origin, gpu_pose_t *pose);
 #define GpuMotion_Level() (gpu_walls.motion = 0)
+/* How much further this point of what is drawn came than all of it did, which
+ * was there: in the view, across and down in pixels times z, and z.  Call it
+ * after GpuMotion_Entity. */
+void GpuMotion_Bend(const float *now, const float *was, float *way);
 /* Small things, by how many pixels further back they were than what stands
  * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over. */
 int GpuMotion_Way(float x, float y);

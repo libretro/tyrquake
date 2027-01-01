@@ -396,30 +396,106 @@ static void D_DrawSubdiv(void)
 
 
 polyset_bend_t d_polyset_bend;
-static float polyset_way[2];
+static float polyset_way[6];
 
-/* How much further the middle of a triangle came than the model that it is of,
- * because that has another shape than in the last view: in pixels, back */
-static void D_PolysetBend(const mtriangle_t *tri)
+/* How far each vertex of a triangle came more than the model that it is of,
+ * because that has another shape than in the last view.  In the view: across
+ * and down in pixels times z, and z */
+static void D_PolysetBends(const mtriangle_t *tri, float by[3][3])
 {
    const polyset_bend_t *b = &d_polyset_bend;
-   float by[3] = { 0.0f, 0.0f, 0.0f }, to[3], zi;
    int i, k;
 
    for (i = 0; i < 3; i++)
    {
       const int v = tri->vertindex[i];
+      float d[3];
 
+      if (b->by)
+      {
+         VectorCopy(b->by[v], by[i]);
+         continue;
+      }
       for (k = 0; k < 3; k++)
-         by[k] += b->was[0][v].v[k] - b->now[0][v].v[k]
+         d[k] = b->was[0][v].v[k] - b->now[0][v].v[k]
             + b->was_blend * (b->was[1][v].v[k] - b->was[0][v].v[k])
             - b->now_blend * (b->now[1][v].v[k] - b->now[0][v].v[k]);
+      for (k = 0; k < 3; k++)
+         by[i][k] = DotProduct(b->to[k], d);
    }
+}
+
+/* The same of the triangle that is drawn, which is a part of another */
+static void D_PolysetCutBends(const int *const p[3], float by[3][3])
+{
+   const mtriangle_t *cut = d_polyset_bend.cut;
+   const auxvert_t *aux   = (const auxvert_t *)d_polyset_bend.cut_at;
+   const float *a = aux[cut->vertindex[0]].fv;
+   float of[3][3], e[3], f[3], at[3], ee, ef, ff, det;
+   int i, k;
+
+   D_PolysetBends(cut, of);
+   VectorSubtract(aux[cut->vertindex[1]].fv, a, e);
+   VectorSubtract(aux[cut->vertindex[2]].fv, a, f);
+   ee  = DotProduct(e, e);
+   ef  = DotProduct(e, f);
+   ff  = DotProduct(f, f);
+   det = ee * ff - ef * ef;
+   det = det > 1e-9f ? 1.0f / det : 0.0f;
    for (i = 0; i < 3; i++)
-      to[i] = DotProduct(b->to[i], by) / 3.0f;
-   zi = ((float)r_p0[5] + (float)r_p1[5] + (float)r_p2[5]) / 3.0f / ziscale;
-   polyset_way[0] = (to[0] - ((r_p0[0] + r_p1[0] + r_p2[0]) / 3.0f - xcenter) * to[2]) * zi;
-   polyset_way[1] = (to[1] - ((r_p0[1] + r_p1[1] + r_p2[1]) / 3.0f - ycenter) * to[2]) * zi;
+   {
+      const float z = ziscale / (p[i][5] > 1 ? (float)p[i][5] : 1.0f);
+      float s, t;
+
+      at[0] = (p[i][0] - aliasxcenter) / aliasxscale * z - a[0];
+      at[1] = (p[i][1] - aliasycenter) / aliasyscale * z - a[1];
+      at[2] = z - a[2];
+      s = qclamp((ff * DotProduct(at, e) - ef * DotProduct(at, f)) * det, 0.0f, 1.0f);
+      t = qclamp((ee * DotProduct(at, f) - ef * DotProduct(at, e)) * det, 0.0f, 1.0f);
+      for (k = 0; k < 3; k++)
+         by[i][k] = of[0][k] + s * (of[1][k] - of[0][k]) + t * (of[2][k] - of[0][k]);
+   }
+}
+
+/* How many pixels back that is for each pixel of it: polyset_way */
+static void D_PolysetBend(const mtriangle_t *tri)
+{
+   const int *const p[3] = { r_p0, r_p1, r_p2 };
+   const float ax = (float)(r_p1[0] - r_p0[0]), ay = (float)(r_p1[1] - r_p0[1]);
+   const float bx = (float)(r_p2[0] - r_p0[0]), by = (float)(r_p2[1] - r_p0[1]);
+   const float area = ax * by - ay * bx;
+   float of[3][3], way[3][2];
+   int i, k;
+
+   if (d_polyset_bend.of == r_affinetridesc.pfinalverts)
+      D_PolysetBends(tri, of);
+   else
+      D_PolysetCutBends(p, of);
+   for (i = 0; i < 3; i++)
+   {
+      float zi = (float)p[i][5] / ziscale;
+
+      /* (as far from the eye as it was) */
+      zi /= qmax(1.0f + zi * of[i][2], 0.2f);
+      way[i][0] = (of[i][0] - (p[i][0] - xcenter) * of[i][2]) * zi;
+      way[i][1] = (of[i][1] - (p[i][1] - ycenter) * of[i][2]) * zi;
+   }
+   for (k = 0; k < 2; k++)
+   {
+      const float a = way[1][k] - way[0][k], b = way[2][k] - way[0][k];
+      float gx = 0.0f, gy = 0.0f;
+
+      if (area > 16.0f || area < -16.0f)
+      {
+         gx = (a * by - b * ay) / area;
+         gy = (b * ax - a * bx) / area;
+         polyset_way[k] = way[0][k] - gx * r_p0[0] - gy * r_p0[1];
+      }
+      else        /* (of a few pixels) */
+         polyset_way[k] = (way[0][k] + way[1][k] + way[2][k]) / 3.0f;
+      polyset_way[2 + k] = gx;
+      polyset_way[4 + k] = gy;
+   }
 }
 
 /*
@@ -436,11 +512,11 @@ static void D_DrawNonSubdiv(void)
    finalvert_t *pfv = r_affinetridesc.pfinalverts;
    mtriangle_t *ptri = r_affinetridesc.ptriangles;
    int lnumtriangles = r_affinetridesc.numtriangles;
-   /* (not those that were cut at the edge of the view: they have vertices of
-    * their own) */
-   const qboolean bends = d_polyset_bend.of && d_polyset_bend.of == pfv;
+   /* (one that was cut at the edge of the view has vertices of its own) */
+   const qboolean bends = d_polyset_bend.of
+      && (d_polyset_bend.cut || d_polyset_bend.of == pfv);
 
-   polyset_way[0] = polyset_way[1] = 0.0f;
+   memset(polyset_way, 0, sizeof(polyset_way));
    for (i = 0; i < lnumtriangles; i++, ptri++)
    {
       finalvert_t *index0 = pfv + ptri->vertindex[0];
@@ -1902,8 +1978,7 @@ static void D_PolysetHandTriangle(void)
    t.normal_step[1] = r_nystepx;
    t.normal_step[2] = r_nzstepx;
    t.model          = 0;
-   t.way[0]         = polyset_way[0];
-   t.way[1]         = polyset_way[1];
+   memcpy(t.way, polyset_way, sizeof(t.way));
    if (GpuRows_Tri((high + 1) * (wide / GPU_ROW_PIECE + 2), &t))
       return;
    polyset_rows = false;

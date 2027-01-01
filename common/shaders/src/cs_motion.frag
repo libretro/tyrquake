@@ -35,10 +35,12 @@ void main()
             if (key != 0u && (key >> 17) == z) {
                 /* Of a model, whose triangle has a way of its own too */
                 uint t = data[pc.b.w + 3073u]
-                    + (data[data[pc.b.w + 3072u] + (key & 0x1ffffu) * 9u + 1u] >> 8) * 10u;
+                    + (data[data[pc.b.w + 3072u] + (key & 0x1ffffu) * 9u + 1u] >> 8) * 14u;
                 uint of = data[data[pc.b.w + 3074u] + data[t + 7u] * 24u];
                 if ((of >> 24) == ((view >> 8) & 255u))
-                    way += uintBitsToFloat(uvec2(data[t + 8u], data[t + 9u]));
+                    way += uintBitsToFloat(uvec2(data[t + 8u], data[t + 9u]))
+                         + uintBitsToFloat(uvec2(data[t + 10u], data[t + 11u])) * here.x
+                         + uintBitsToFloat(uvec2(data[t + 12u], data[t + 13u])) * here.y;
             }
         }
     }

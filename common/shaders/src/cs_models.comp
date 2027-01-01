@@ -64,7 +64,7 @@ void main()
 
     uint me     = pc.a.x + id;
     uint r      = pc.b.x + me * 9u;
-    uint t      = pc.b.y + (data[r + 1u] >> 8) * 10u;
+    uint t      = pc.b.y + (data[r + 1u] >> 8) * 14u;
     uint m      = pc.b.z + data[t + 7u] * 24u;
     uint uv     = data[r];
     int  count  = int(data[r + 1u] & 255u);

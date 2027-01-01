@@ -1560,6 +1560,7 @@ static double motions[GPU_MOTIONS][3][4];	/* the world now to then */
 static float ways[GPU_MOTIONS][2];		/* and so many pixels more */
 static struct { unsigned frame; short x, y; unsigned char step, motion; } way_known[512];
 static unsigned num_motions, motion_frame;
+static int ways_from;		/* from this one on they are of particles; 0: none */
 static eye_t eye_was;
 static const model_t *eye_level;	/* NULL: there was no view */
 static gpu_pose_t held_was;	/* what rides with the eye */
@@ -1574,6 +1575,7 @@ GpuMotion_Begin(const float *jitter, float sharp)
     gpu_walls.jitter[0] = jitter[0];
     gpu_walls.jitter[1] = jitter[1];
     num_motions         = 2;
+    ways_from           = 0;
     motion_frame++;
     if (cache_seen > (unsigned)sc_size / 10 * 7)
 	walls_sharp *= 1.2f;
@@ -1664,15 +1666,49 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
     e->motion = gpu_walls.motion = num_motions++ << 24;
 }
 
+void
+GpuMotion_Bend(const float *now, const float *was, float *way)
+{
+    const unsigned n = gpu_walls.motion >> 24;
+    float d[3];
+    int i;
+
+    way[0] = way[1] = way[2] = 0.0f;
+    if (eye_level != cl.worldmodel)
+	return;
+    if (n == 1) {		/* seen from the eye, then and now */
+	VectorSubtract(was, eye_was.origin, d);
+	way[0] = DotProduct(d, eye_was.vright);
+	way[1] = DotProduct(d, eye_was.vup);
+	way[2] = DotProduct(d, eye_was.vpn);
+	VectorSubtract(now, r_origin, d);
+	way[0] -= DotProduct(d, vright);
+	way[1] -= DotProduct(d, vup);
+	way[2] -= DotProduct(d, vpn);
+    } else {
+	for (i = 0; i < 3; i++) {
+	    const double *m = motions[n][i];
+
+	    d[i] = (float)(was[i] - (n ? m[0] * now[0] + m[1] * now[1] + m[2] * now[2] + m[3]
+				     : now[i]));
+	}
+	way[0] = DotProduct(d, vright);
+	way[1] = DotProduct(d, vup);
+	way[2] = DotProduct(d, vpn);
+    }
+    way[0] *= xscale;
+    way[1] *= -yscale;
+}
+
 int
 GpuMotion_Way(float x, float y)
 {
     const float far_off = qmax((float)fabs(x), (float)fabs(y));
-    int step = far_off < 3.0f ? 1 : far_off < 8.0f ? 2 : far_off < 20.0f ? 4 : 8;
+    const int step = far_off < 3.0f ? 1 : far_off < 8.0f ? 2 : far_off < 20.0f ? 4 : 8;
 
     if (!gpu_walls.moves || far_off < 0.25f || !(far_off < 2000.0f))
 	return 0;
-    for (; step <= 64; step *= 2) {	/* halves of a pixel */
+    {				/* (steps of halves of a pixel) */
 	const int qx = (int)floor(x * 2.0f / step + 0.5f);
 	const int qy = (int)floor(y * 2.0f / step + 0.5f);
 	unsigned i = ((unsigned)qx * 73u + (unsigned)qy * 1031u + (unsigned)step) & 511;
@@ -1680,8 +1716,23 @@ GpuMotion_Way(float x, float y)
 	for (; way_known[i].frame == motion_frame; i = (i + 1) & 511)
 	    if (way_known[i].x == qx && way_known[i].y == qy && way_known[i].step == step)
 		return way_known[i].motion;
-	if (num_motions == GPU_MOTIONS)
-	    continue;			/* one that is about the same */
+	if (num_motions == GPU_MOTIONS) {
+	    /* One that is about the same */
+	    float least = x * x + y * y;
+	    int best = 0, n;
+
+	    for (n = ways_from; n && n < GPU_MOTIONS; n++) {
+		const float dx = ways[n][0] - x, dy = ways[n][1] - y;
+
+		if (dx * dx + dy * dy < least) {
+		    least = dx * dx + dy * dy;
+		    best  = n;
+		}
+	    }
+	    return best;
+	}
+	if (!ways_from)
+	    ways_from = (int)num_motions;
 	way_known[i].frame  = motion_frame;
 	way_known[i].x      = (short)qx;
 	way_known[i].y      = (short)qy;
@@ -1694,7 +1745,6 @@ GpuMotion_Way(float x, float y)
 	ways[num_motions][1] = qy * step * 0.5f;
 	return (int)num_motions++;
     }
-    return 0;
 }
 
 /* A pixel at x and y of the view, and 1/z, is a point of the world times 1/z;

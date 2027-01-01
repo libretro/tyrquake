@@ -99,6 +99,10 @@ extern int d_polyset_over;	/* of ALIAS_MIX */
  * NULL for one that has not. */
 typedef struct polyset_bend_s {
     const void *of;
+    const mtriangle_t *cut;	/* the one that what is drawn is a part of, */
+    const void *cut_at;		/* and where in the view its vertices are,
+				 * auxvert_t */
+    const float (*by)[3];	/* each vertex' own way (GpuMotion_Bend), or: */
     const trivertx_t *now[2], *was[2];
     float now_blend, was_blend;
     float to[3][3];

@@ -175,7 +175,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   one's number in the picture's bits 8 to 15, by which `cs_motion.frag` finds
   out where it was (`GpuMotion_*`); `tools/motion_same.py` holds that against
   the rasteriser's motion.  A triangle of a model in another pose has a way of
-  its own on top (`d_polyset_bend`), and particles share numbers by the way
+  its own on top (`d_polyset_bend`; Half-Life's by the bones of the last view,
+  `R_StudioKeep`, which the rasteriser goes by as well), and particles share numbers by the way
   they go (`GpuMotion_Way`).  Its size stays the core option's.  How much
   sharper the textures are to be (`hw_sharpness`) is the rasteriser's samplers'
   to see to, and here the mip level's, for as long as the surface cache and

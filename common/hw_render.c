@@ -1695,6 +1695,24 @@ static void hw_motion_forget(void)
     memset(hw_motion_tab, 0, sizeof(hw_motion_tab));
 }
 
+/* The last view's matrix with this one's jitter, which then cancels in the
+ * difference between the two */
+static void hw_prev_jittered(float *r)
+{
+    const float jx = hw_view.jitter[0] * 2.0f / (float)hw_rt_w;
+    const float jy = (hw_dev->y_up ? -1.0f : 1.0f)
+                   * hw_view.jitter[1] * 2.0f / (float)hw_rt_h;
+    int i;
+
+    for (i = 0; i < 4; i++)
+    {
+        r[i * 4 + 0] = hw_prev_viewproj[i * 4 + 0] + jx * hw_prev_viewproj[i * 4 + 3];
+        r[i * 4 + 1] = hw_prev_viewproj[i * 4 + 1] + jy * hw_prev_viewproj[i * 4 + 3];
+        r[i * 4 + 2] = hw_prev_viewproj[i * 4 + 2];
+        r[i * 4 + 3] = hw_prev_viewproj[i * 4 + 3];
+    }
+}
+
 /* Motion constants for what is drawn with mvp.  place takes its vertices
  * to the world and d the world now to the world then, each NULL for the
  * identity; stays: it is where it was on the screen. */
@@ -3370,6 +3388,8 @@ static void hw_near_triangle(unsigned a, unsigned b, unsigned c)
                 cut.pos[k] += (to->pos[k] - cut.pos[k]) * f;
             for (k = 0; k < 2; k++)
                 cut.st[k] += (to->st[k] - cut.st[k]) * f;
+            for (k = 0; k < 2; k++)
+                cut.lm[k] += (to->lm[k] - cut.lm[k]) * f;
             for (k = 0; k < 4; k++)
                 cut.color[k] = (byte)(cut.color[k] + (to->color[k] - cut.color[k]) * f);
             at[n++] = hw_num_verts;
@@ -3587,7 +3607,9 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     unsigned first = hw_num_indices, base = hw_num_verts, num = 0;
     const float least = ALIAS_Z_CLIP_PLANE;
     const float eye = DotProduct(r_origin, vpn);
-    float nearest = least, farthest = -1e9f;
+    float nearest = least, farthest = -1e9f, then[16];
+    const qboolean moves = mesh->moves && hw_reproject_ok
+                        && hw_num_consts < HW_MAX_CONSTS;
     hw_vertex_t *out;
     unsigned *idx;
     int i, k;
@@ -3612,6 +3634,8 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     if (mine || !hw_near_room((unsigned)mesh->numverts, (unsigned)mesh->numindices))
         nearest = least;
     out = nearest < least ? hw_near : &hw_frame.verts[base];
+    if (moves)
+        hw_prev_jittered(then);
     for (i = 0; i < mesh->numverts; i++)
     {
         const studiovert_t *v = &mesh->verts[i];
@@ -3639,6 +3663,17 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
                    hwk_set(pos[0], pos[1], pos[2]),
                    (v->s + 0.5f) / (float)mesh->width,
                    (v->t + 0.5f) / (float)mesh->height, color);
+        if (moves)      /* (its lightmap is a white one: there is room) */
+        {
+            const float *m = v->was[0] * then[3] + v->was[1] * then[7]
+                           + v->was[2] * then[11] + then[15] > 1.0f ? then : hw_viewproj;
+            const float *p = m == then ? v->was : pos;
+            const float w  = p[0] * m[3] + p[1] * m[7] + p[2] * m[11] + m[15];
+
+            for (k = 0; k < 2 && w > 0.01f; k++)
+                out[i].lm[k] = (p[0] * m[k] + p[1] * m[4 + k] + p[2] * m[8 + k]
+                                + m[12 + k]) / w;
+        }
     }
     if (nearest < least)
         hw_near_begin((unsigned)mesh->numverts, least);
@@ -3674,8 +3709,20 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     }
     if (!num)
         return;
+    if (moves)
+    {
+        /* (one for all that do so in this view) */
+        static unsigned view, own;
+        if (view != hw_view_count)
+        {
+            hw_motion_new(hw_viewproj, NULL, NULL, false, &own)->params[2] = 1.0f;
+            view = hw_view_count;
+        }
+        hw_draw_motion = own;
+    }
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
                 r->tex, hw_tex_white, hw_consts_world, first, num, HW_DRAW_SCISSOR);
+    hw_draw_motion = HW_NO_MOTION;
 }
 
 void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)

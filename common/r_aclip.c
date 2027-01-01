@@ -351,7 +351,10 @@ R_AliasClipTriangle(mtriangle_t *ptri, finalvert_t *pfinalverts, auxvert_t *paux
          }
          r_affinetridesc.ptriangles   = mtri_fan;
          r_affinetridesc.numtriangles = ntri;
+         d_polyset_bend.cut    = ptri;	/* (an upscaler is told its way) */
+         d_polyset_bend.cut_at = pauxverts;
          D_PolysetDraw();
+         d_polyset_bend.cut = NULL;
       }
    }
    /* Clean up global pointer to stack before returning */

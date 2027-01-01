@@ -144,6 +144,7 @@ typedef struct {
     vec3_t pos;
     float s, t;			/* in texels */
     int light;			/* a row of the colormap, in 8.8 */
+    vec3_t was;			/* where it was, if the mesh has that */
 } studiovert_t;
 
 typedef struct studiomesh_s {
@@ -153,6 +154,7 @@ typedef struct studiomesh_s {
     int numverts;
     const int *indices;
     int numindices;
+    int moves;			/* the vertices have where they were */
 } studiomesh_t;
 
 typedef struct {
@@ -162,7 +164,9 @@ typedef struct {
     vec3_t vright, vup;		/* for chrome */
 } studiolight_t;
 
+/* @was: the bones of the last view, or NULL */
 void Studio_Meshes(const studio_t *st, const studiopose_t *pose, bonemat_t *bones,
+		   bonemat_t *was,
 		   const studiolight_t *light,
 		   void (*draw)(const studiomesh_t *mesh, void *arg), void *arg);
 

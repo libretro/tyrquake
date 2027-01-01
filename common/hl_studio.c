@@ -806,10 +806,10 @@ Studio_Light(const studiolight_t *light, const vec3_t n, int flags)
 
 void
 Studio_Meshes(const studio_t *st, const studiopose_t *pose, bonemat_t *bones,
-	      const studiolight_t *light,
+	      bonemat_t *was, const studiolight_t *light,
 	      void (*draw)(const studiomesh_t *mesh, void *arg), void *arg)
 {
-    static vec3_t points[STUDIO_VERTS], normals[STUDIO_VERTS];
+    static vec3_t points[STUDIO_VERTS], normals[STUDIO_VERTS], before[STUDIO_VERTS];
     static studiovert_t corners[STUDIO_CORNERS];
     static int indices[STUDIO_INDICES];
     const studiohdr_t *hdr = st->hdr;
@@ -836,6 +836,9 @@ Studio_Meshes(const studio_t *st, const studiopose_t *pose, bonemat_t *bones,
 
 	for (j = 0; j < m->numverts; j++)
 	    VectorTransformBone(v[j], bones[vb[j]], points[j]);
+	if (was)
+	    for (j = 0; j < m->numverts; j++)
+		VectorTransformBone(v[j], was[vb[j]], before[j]);
 	for (j = 0; j < m->numnorms; j++) {
 	    bonemat_t *b = &bones[nb[j]];
 	    normals[j][0] = DotProduct(n[j], (*b)[0]);
@@ -871,6 +874,8 @@ Studio_Meshes(const studio_t *st, const studiopose_t *pose, bonemat_t *bones,
 		    int pi = (unsigned short)cmd[0] < m->numverts ? cmd[0] : 0;
 		    int ni = (unsigned short)cmd[1] < m->numnorms ? cmd[1] : 0;
 		    VectorCopy(points[pi], c->pos);
+		    if (was)
+			VectorCopy(before[pi], c->was);
 		    if (tex->flags & STUDIO_CHROME) {
 			c->s = (DotProduct(normals[ni], light->vright) + 1) * 0.5f
 			    * tex->width;
@@ -900,6 +905,7 @@ Studio_Meshes(const studio_t *st, const studiopose_t *pose, bonemat_t *bones,
 	    out.width = tex->width;
 	    out.height = tex->height;
 	    out.flags = tex->flags;
+	    out.moves = was != NULL;
 	    out.verts = corners;
 	    out.indices = indices;
 	    draw(&out, arg);

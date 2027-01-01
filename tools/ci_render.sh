@@ -1925,6 +1925,39 @@ for level in "e1m1 5" "e1m4 5" "e1m8 8"; do
     state_ok $? "run-ahead, played at random, ${level}"
     rm -f "${DATA}"/id1/rp[0-9]*.cfg
 done
+# For an upscaler: the gun goes with the view that turns, and what of it moves
+# when it fires does so where nothing else moves.
+hl_moves() {        # <how> <commands> <frames>
+    for h in disabled enabled; do
+        SIZE=640x480 HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 hl_run "${CORE}" open.iso \
+            "moves_${h}" "scr_conspeed 9999\nmap hltest2\n${W50}${W10}test_gun\nwait\nwait\n$2" \
+            --frames 90 --near 1 --dump "$3" ${UP} ${VK} --opt tyrquake_compute_rendering=${h}
+    done
+    bad=""
+    for n in $(echo "$3" | tr , ' '); do
+        m="${OUT}/play/moves"
+        if [ "$1" = turns ]; then
+            python3 tools/motion_same.py "${m}_enabled_000${n}.mv" "${m}_disabled_000${n}.mv" \
+                640 3 all > "${OUT}/log" 2>&1 || bad="${bad} ${n}"
+        else
+            python3 - "${m}_enabled_000${n}.mv" "${m}_disabled_000${n}.mv" \
+                > "${OUT}/log" 2>&1 <<'EOF' || bad="${bad} ${n}"
+import struct, sys
+found = []
+for name in sys.argv[1:]:
+    d = struct.unpack("<%df" % (640 * 400 * 2), open(name, "rb").read()[:640 * 400 * 8])
+    found.append(sum(abs(d[i]) + abs(d[i + 1]) > 0.5 for i in range(0, len(d), 2)))
+print("pixels that moved:", found)
+sys.exit(not (min(found) > 1000 and max(found) < 1.5 * min(found)))
+EOF
+        fi
+    done
+    [ -z "${bad}" ]
+    hl_ok $? "motion, a gun that $1${bad:+:}${bad}"
+    rm -f "${OUT}"/play/moves_*
+}
+hl_moves turns "+left\nwait\nwait\nwait\ntest_shoot\n" 66,70,80
+hl_moves fires "wait\nwait\ntest_shoot\n" 67,70
 HLSHOOT="scr_conspeed 9999\nmap hltest2\n${W50}test_gun\nwait\nwait\nwait\nwait\ntest_shoot\n${W50}+left\n${W10}test_shoot\n"
 { hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 202 --hashes "${OUT}/played.hash" \
   && hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 200 --hashes "${OUT}/ahead.hash" --run-ahead 1 \

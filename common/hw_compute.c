@@ -48,7 +48,7 @@ hw_cs_t *hw_cs;
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
 #define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u + 16u)
 #define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
-#define CS_MODELS  (CS_TRIS + GPU_TRIS * 40u)
+#define CS_MODELS  (CS_TRIS + GPU_TRIS * 56u)
 #define CS_OVERS   (CS_MODELS + GPU_MODELS * 96u)
 #define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u - 16u)
 #define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */

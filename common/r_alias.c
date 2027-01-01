@@ -1467,6 +1467,7 @@ R_AliasMoves(const entity_t *e, aliashdr_t *pahdr, const finalvert_t *verts)
    }
    bend->now_blend = now.blend;
    bend->was_blend = pose.blend;
+   bend->by        = NULL;
    bend->of        = verts;
 }
 

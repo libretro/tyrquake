@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hl_client.h"
 #include "hl_studio.h"
 #include "hw_entity.h"
+#include "hw_render.h"
 #include "r_local.h"
 #include "rhi.h"
 
@@ -101,6 +102,61 @@ R_StudioAttachment(const entity_t *e, int num, vec3_t org)
     return true;
 }
 
+/* The bones of the last two views, for an upscaler, which is told how each
+ * part of a model went: of as many as there is room for. */
+#define BONES_KEPT  2048
+#define MODELS_KEPT 128
+typedef struct kept_s {
+    unsigned view;
+    int nummodels, numbones;
+    struct {
+	int id, first, count;
+	const model_t *model;
+    } of[MODELS_KEPT];
+    bonemat_t bones[BONES_KEPT];
+} kept_t;
+static kept_t studio_kept[2];
+static float studio_ways[STUDIO_CORNERS][3];
+
+/* Keeps the bones, and gives those that it had in the last view, or NULL */
+static bonemat_t *
+R_StudioKeep(const entity_t *e, int count, bonemat_t *bones)
+{
+    const int id = e == &cl.viewent ? -1 : e->motion_id;
+    const unsigned view = (unsigned)r_framecount;
+    kept_t *now = &studio_kept[view & 1], *was = &studio_kept[~view & 1];
+    int i, k;
+
+    if (!hw_upscale_active || !id)
+	return NULL;
+    if (now->view != view) {
+	now->view      = view;
+	now->nummodels = now->numbones = 0;
+    }
+    if (now->nummodels < MODELS_KEPT && now->numbones + count <= BONES_KEPT) {
+	k = now->nummodels++;
+	now->of[k].id    = id;
+	now->of[k].model = e->model;
+	now->of[k].first = now->numbones;
+	now->of[k].count = count;
+	memcpy(now->bones[now->numbones], bones, count * sizeof(*bones));
+	now->numbones += count;
+    }
+    if (was->view != view - 1)
+	return NULL;
+    for (i = 0; i < was->nummodels; i++) {
+	bonemat_t *b = &was->bones[was->of[i].first];
+	float leap = 0.0f;
+
+	if (was->of[i].id != id || was->of[i].model != e->model || was->of[i].count != count)
+	    continue;
+	for (k = 0; k < 3; k++)
+	    leap += (float)fabs(b[0][k][3] - bones[0][k][3]);
+	return leap > 96.0f && id != -1 ? NULL : b;
+    }
+    return NULL;
+}
+
 static void
 R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 {
@@ -130,6 +186,8 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	auxvert_t *av = &studio_aux[i];
 	vec3_t d;
 
+	if (mesh->moves && gpu_walls.moves)
+	    GpuMotion_Bend(v->pos, v->was, studio_ways[i]);
 	VectorSubtract(v->pos, r_origin, d);
 	av->fv[0] = DotProduct(d, vright);
 	av->fv[1] = -DotProduct(d, vup);	/* (down the screen) */
@@ -163,6 +221,10 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	d_polyset_over = D_MixStart(e->look);
 	d_polyset_holes = d_polyset_holes == ALIAS_HOLES ? ALIAS_MIX_HOLES : ALIAS_MIX;
     }
+    if (mesh->moves && gpu_walls.moves) {
+	d_polyset_bend.by = (const float (*)[3])studio_ways;
+	d_polyset_bend.of = studio_final;
+    }
     r_affinetridesc.numtriangles = 1;
     for (i = 0; i + 2 < mesh->numindices; i += 3) {
 	const int *t = &mesh->indices[i];
@@ -188,6 +250,7 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	r_affinetridesc.numtriangles = batch;
 	D_PolysetDraw();
     }
+    d_polyset_bend.of = NULL;
     d_polyset_holes = 0;
     d_polyset_own = false;
     r_aliasnear = ALIAS_Z_CLIP_PLANE;
@@ -264,6 +327,7 @@ R_DrawStudioModel(entity_t *e)
 	GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, x, y, z, e->origin,
 			 NULL);
     }
-    Studio_Meshes(st, &e->look->pose, studio_bones, &light,
+    Studio_Meshes(st, &e->look->pose, studio_bones,
+		  R_StudioKeep(e, st->hdr->numbones, studio_bones), &light,
 		  g_rhi_hw_raster ? R_StudioMeshHW : R_StudioMeshSW, e);
 }
