@@ -338,6 +338,11 @@ static void Host_Map_f(void)
    svs.serverflags = 0;	/* haven't completed an episode yet */
    strlcpy(name, Cmd_Argv(1), sizeof(name));
 
+   if (HL_Playable() && !COM_FileExists(va("maps/%s.bsp", name)))
+   {
+      Con_Printf("Couldn't spawn server maps/%s.bsp\n", name);
+      return;
+   }
    if (HL_StartMap(name) || H2_StartMap(name))
       return;
    SV_SpawnServer(name);

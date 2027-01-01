@@ -58,6 +58,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "sound.h"
 #include "bgmusic.h"
 #include "keys.h"
+#include "menu.h"
 #include "input.h"
 
 #include "client.h"
@@ -778,11 +779,10 @@ void retro_set_video_refresh(retro_video_refresh_t cb)
    video_cb = cb;
 }
 
-extern void M_Game_StartNewGame(void);
 
 void retro_reset(void)
 {
-   M_Game_StartNewGame();
+   M_Restart();
 }
 
 /* The keyboard as the frontend last said it is.  Its keys come as events
@@ -1970,13 +1970,18 @@ size_t retro_get_memory_size(unsigned id)
 void retro_cheat_reset(void)
 {}
 
+static void cheat_run(void *code)
+{
+   Cmd_ExecuteString((const char *)code, src_command);
+}
+
 void retro_cheat_set(unsigned index, bool enabled, const char *code)
 {
    (void)index;
    (void)enabled;
 
    if (code)
-      Cmd_ExecuteString(code, src_command);
+      Host_Guarded(cheat_run, (void *)code);
 }
 
 /*

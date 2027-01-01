@@ -506,6 +506,7 @@ M_Main_Key(int key)
 /* SINGLE PLAYER MENU */
 
 int m_singleplayer_cursor;
+static qboolean m_h2begun;	/* one was, from the menu: */
 static qboolean m_h2mission;	/* the game that is begun is the mission pack's */
 
 #define	SINGLEPLAYER_ITEMS	(hexen2_portals ? 4 : 3)
@@ -675,6 +676,7 @@ M_H2New_Key(int key)
 	}
 	key_dest = key_game;
 	m_state = m_none;
+	m_h2begun = true;
 	Cbuf_AddText("disconnect\n_cl_playerclass %d\nskill %d\nmap %s\n",
 		     m_h2class_cursor + 1, m_h2skill_cursor, m_h2mission ? "keep1" : "demo1");
 	break;
@@ -3436,7 +3438,26 @@ M_NetStart_Change(int dir)
     }
 }
 
-void M_Game_StartNewGame(void)
+/* The frontend's Restart: a new game for one, as hard as the last */
+void
+M_Restart(void)
+{
+    const char *halflife = COM_HalfLifeStart(false);
+
+    key_dest = key_game;
+    m_state = m_none;
+    Cbuf_AddText("disconnect\nlisten 0\nmaxplayers 1\n");
+    if (halflife)
+	Cbuf_AddText("map \"%s\"\n", halflife);
+    else if (hexen2_game)
+	Cbuf_AddText("map %s\n", m_h2begun ? (m_h2mission ? "keep1" : "demo1")
+		     : hexen2_portals ? "keep1" : "demo1");
+    else
+	Cbuf_AddText("map start\n");
+}
+
+static void
+M_Game_StartNewGame(void)
 {
    if (sv.active)
       Cbuf_AddText("disconnect\n");

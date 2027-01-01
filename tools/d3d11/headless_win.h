@@ -447,7 +447,11 @@ int main(int argc, char **argv)
       return 1;
    }
    for (hld_frame = 0; hld_frame < hld_frames; hld_frame++)
+   {
+      if (!hld_still_there())
+         return 1;
       hld_run();
+   }
    if (hld_hashes)
       fclose(hld_hashes);
    hld_unload();

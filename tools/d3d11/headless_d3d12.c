@@ -492,7 +492,9 @@ static int hld_start(void)
       hld_behind = atoi(getenv("HL_BUSY_FENCE"));
    hld_table((void *)hld_fence->lpVtbl, &hld_fheld, sizeof(hld_fheld));
    hld_if.interface_type    = RETRO_HW_RENDER_INTERFACE_D3D12;
-   hld_if.interface_version = RETRO_HW_RENDER_INTERFACE_D3D12_VERSION;
+   /* (what was agreed on with the core holds for its next device) */
+   if (!hld_if.interface_version)
+      hld_if.interface_version = RETRO_HW_RENDER_INTERFACE_D3D12_VERSION;
    hld_if.device            = hld_dev;
    hld_if.queue             = hld_queue;
    hld_if.required_state    = HLD_STATE;
@@ -513,6 +515,8 @@ static void hld_stop(void)
    if (hr != S_OK)
       hld_error("the device was lost (0x%lx)", (unsigned long)hr);
    hld_table((void *)hld_dev->lpVtbl, &hld_real, sizeof(hld_real));
+   hld_table((void *)hld_queue->lpVtbl, &hld_qreal, sizeof(hld_qreal));
+   hld_table((void *)hld_fence->lpVtbl, &hld_freal, sizeof(hld_freal));
    ID3D12GraphicsCommandList_Release(hld_list);
    ID3D12CommandAllocator_Release(hld_alloc);
    ID3D12Fence_Release(hld_fence);

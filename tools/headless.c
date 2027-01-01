@@ -72,6 +72,11 @@
  * and on, one every GAP frames from frame N, whether they are refused or
  * not.  --state-times prints what they cost.
  *
+ * --lose N takes the context away every N frames, device and all, and
+ * gives the core a new one, as a frontend does when it goes to full screen
+ * and back.  What the core shows is to be what it would have been.
+ * --reset N is the frontend's Restart, before frame N.
+ *
  * HL_UPSCALE_RESIZE=N with --upscale asks for another size every N frames.
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
@@ -138,6 +143,7 @@ static struct {
    size_t (*serialize_size)(void);
    bool (*serialize)(void *, size_t);
    bool (*unserialize)(const void *, size_t);
+   void (*reset)(void);
 } core;
 
 #define MAX_OPTS 64
@@ -807,6 +813,22 @@ static int vk_setup(int validation)
    vk_if.unlock_queue = vk_unlock_queue;
    vk_if.set_signal_semaphore = vk_set_signal_semaphore;
    return 1;
+}
+
+static void vk_teardown(void)
+{
+   vkDestroyCommandPool(vk_dev, vk_pool, NULL);
+   vkDestroyDevice(vk_dev, NULL);
+   if (vk_dbg)
+   {
+      PFN_vkDestroyDebugUtilsMessengerEXT f = (PFN_vkDestroyDebugUtilsMessengerEXT)
+         vkGetInstanceProcAddr(vk_inst, "vkDestroyDebugUtilsMessengerEXT");
+      if (f) f(vk_inst, vk_dbg, NULL);
+      vk_dbg = VK_NULL_HANDLE;
+   }
+   vkDestroyInstance(vk_inst, NULL);
+   vk_img_valid = 0;
+   vk_nsems     = 0;
 }
 
 static uint32_t find_mem(uint32_t bits, VkMemoryPropertyFlags want)
@@ -1634,7 +1656,7 @@ int main(int argc, char **argv)
 {
    const char *before[8];
    int before_count = 0, sockets;
-   int run_ahead = 0, state_check = 0, state_times = 0, refused = 0, k;
+   int lose = 0, reset_at = -1, run_ahead = 0, state_check = 0, state_times = 0, refused = 0, k;
    int save_at = -1, load_at = -1;
    const char *save_path = NULL, *load_path = NULL;
    char each_prefix[512] = "";
@@ -1690,6 +1712,8 @@ int main(int argc, char **argv)
       else if (!strcmp(argv[i], "--run-ahead") && i + 1 < argc) run_ahead = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--state-check") && i + 1 < argc) state_check = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--state-times")) state_times = 1;
+      else if (!strcmp(argv[i], "--reset") && i + 1 < argc) reset_at = atoi(argv[++i]);
+      else if (!strcmp(argv[i], "--lose") && i + 1 < argc) lose = atoi(argv[++i]);
       else if (!strcmp(argv[i], "--load-each") && i + 1 < argc)
          sscanf(argv[++i], "%d:%511[^:]:%d:%d", &each_at, each_prefix, &each_count, &each_gap);
       else if (!strcmp(argv[i], "--hashes") && i + 1 < argc) hash_file = fopen(argv[++i], "w");
@@ -1738,7 +1762,7 @@ int main(int argc, char **argv)
    SYM(init); SYM(deinit); SYM(run); SYM(load_game); SYM(unload_game);
    SYM(set_environment); SYM(set_video_refresh); SYM(set_audio_sample);
    SYM(set_audio_sample_batch); SYM(set_input_poll); SYM(set_input_state);
-   SYM(get_system_av_info); SYM(serialize_size); SYM(serialize); SYM(unserialize);
+   SYM(get_system_av_info); SYM(serialize_size); SYM(serialize); SYM(unserialize); SYM(reset);
 
    if (want_vulkan && !vk_setup(validation))
    {
@@ -1812,6 +1836,23 @@ int main(int argc, char **argv)
    for (frame_no = 0; frame_no < frames; frame_no++)
    {
       frame_no_for_fence = frame_no;
+      if (lose && hw_active && frame_no && !(frame_no % lose) && (want_vulkan || want_gl))
+      {
+         if (want_vulkan)
+            vkDeviceWaitIdle(vk_dev);
+         if (hw.context_destroy)
+            hw.context_destroy();
+         if (want_vulkan)
+            vk_teardown();
+         else
+         {
+            eglMakeCurrent(egl_dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
+            eglDestroyContext(egl_dpy, egl_ctx);
+         }
+         if (want_vulkan ? !vk_setup(validation) : !gl_setup(want_gl == 2))
+            return 1;
+         hw.context_reset();
+      }
       if (frame_no == load_at)
       {
          /* its last eight bytes are ours: the frame it was saved after */
@@ -1836,6 +1877,8 @@ int main(int argc, char **argv)
             each_ok++;
          free(p);
       }
+      if (frame_no == reset_at)
+         core.reset();
       tick      = frame_no + tick_ahead;
       av_enable = run_ahead || !leads_to_dump() ? 2 : 3;
       in_run    = 1;
@@ -1962,17 +2005,7 @@ int main(int argc, char **argv)
    }
 #endif
    if (want_vulkan)
-   {
-      vkDestroyCommandPool(vk_dev, vk_pool, NULL);
-      vkDestroyDevice(vk_dev, NULL);
-      if (vk_dbg)
-      {
-         PFN_vkDestroyDebugUtilsMessengerEXT f = (PFN_vkDestroyDebugUtilsMessengerEXT)
-            vkGetInstanceProcAddr(vk_inst, "vkDestroyDebugUtilsMessengerEXT");
-         if (f) f(vk_inst, vk_dbg, NULL);
-      }
-      vkDestroyInstance(vk_inst, NULL);
-   }
+      vk_teardown();
    if (vk_validation_errors)
       return 3;
    if (refused || state_bad)

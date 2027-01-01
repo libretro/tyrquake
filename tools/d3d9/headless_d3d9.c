@@ -324,6 +324,18 @@ static int hld_start(void)
    return 1;
 }
 
+static void hld_stop(void)
+{
+   if (FAILED(IDirect3DDevice9_TestCooperativeLevel(hld_dev)))
+      hld_error("the device was lost");
+   hld_dev->lpVtbl = &hld_real;
+   if (IDirect3DDevice9_Release(hld_dev))
+      hld_error("the core kept something of the device's");
+   printf("d3d9: %u draws, %u instanced, %u arithmetic instructions in a pixel shader at most, %d errors\n",
+         hld_draws, hld_instanced, hld_most_alu, hld_errors);
+   IDirect3D9_Release(hld_d3d);
+}
+
 /* --- the frontend ------------------------------------------------------ */
 
 static void hld_run(void) { hld_core.run(); }
@@ -615,17 +627,15 @@ int main(int argc, char **argv)
       return 1;
    }
    for (hld_frame = 0; hld_frame < hld_frames; hld_frame++)
+   {
+      if (!hld_still_there())
+         return 1;
       hld_run();
+   }
    if (hld_hashes)
       fclose(hld_hashes);
    hld_unload();
-   if (FAILED(IDirect3DDevice9_TestCooperativeLevel(hld_dev)))
-      hld_error("the device was lost");
-   hld_dev->lpVtbl = &hld_real;
-   if (IDirect3DDevice9_Release(hld_dev))
-      hld_error("the core kept something of the device's");
-   printf("d3d9: %u draws, %u instanced, %u arithmetic instructions in a pixel shader at most, %d errors\n",
-         hld_draws, hld_instanced, hld_most_alu, hld_errors);
+   hld_stop();
    if (hld_errors)
       return 3;
    if (hld_expect && !hld_seen)

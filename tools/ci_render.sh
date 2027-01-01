@@ -2395,6 +2395,29 @@ on_metal turns "metal"
 on_d3d9 turns "d3d9"
 on_d3d11 turns "d3d11"
 on_d3d12 turns "d3d12"
+# The frontend's Restart begins a new game for one, whichever game it is.
+restart() {         # <name> <content> <game directory> <a level> <the first level>
+    status=0
+    for how in "map $4" "map $5"; do
+        rm -rf "${OUT}/save"; mkdir -p "${OUT}/save/$3"
+        printf 'scr_conspeed 9999\nr_drawviewmodel 0\n%s\n' "${how}" > "${OUT}/save/$3/autoexec.cfg"
+        again="--frames 161 --dump 160 --out ${OUT}/again"
+        [ "${how}" = "map $4" ] || again="--frames 121 --dump 120 --out ${OUT}/first"
+        [ "${how}" != "map $4" ] || again="${again} --reset 40"
+        "${HL}" "${CORE}" "$2" --quiet --save "${OUT}/save" --opt tyrquake_renderer=software \
+            --opt tyrquake_resolution=320x240 --near 1 ${again} > "${OUT}/log" 2>&1 || status=1
+    done
+    python3 tools/frames_near.py "${OUT}/again_00160.ppm" "${OUT}/first_00120.ppm" 5 \
+        >> "${OUT}/log" 2>&1 || status=1
+    rm -f "${OUT}/again_00160.ppm" "${OUT}/first_00120.ppm"
+    if [ ${status} = 0 ]; then echo "ok    restarted, $1"
+    else echo "FAIL  restarted, $1"; tail -n 5 "${OUT}/log"; fail=1; fi
+}
+: > "${DATA}/id1/autoexec.cfg"
+restart quake       "${DATA}/id1/pak0.pak"        id1   e1m3    start
+restart "hexen ii"  "${OUT}/h2/data1/pak0.pak"    data1 test2   demo1
+restart "half-life" "${OUT}/play/open.iso"          valve hltest2 hltest1
+
 rm -rf "${OUT}/turns" "${OUT}/play" "${OUT}/h2"
 
 # The heap and the cache with too little of them (see the test).
@@ -2790,6 +2813,37 @@ else
     echo "FAIL  link cable (the test does not build)"
     fail=1
 fi
+
+# The device goes away every so often, as when a frontend goes to full screen,
+# and the core is given another: nothing of that is seen.
+lose_it() {         # <name> <arguments...>
+    what="$1"; shift
+    status=0
+    for lost in 0 37; do
+        rm -rf "${OUT}/save"; mkdir -p "${OUT}/save"
+        "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet --save "${OUT}/save" \
+            --opt tyrquake_resolution=320x240 --frames 150 --lose ${lost} \
+            --hashes "${OUT}/lost${lost}.hash" "$@" > "${OUT}/log" 2>&1 || status=1
+    done
+    [ -s "${OUT}/lost0.hash" ] && cmp "${OUT}/lost0.hash" "${OUT}/lost37.hash" >> "${OUT}/log" 2>&1 || status=1
+    rm -f "${OUT}"/lost*.hash
+    if [ ${status} = 0 ]; then echo "ok    another device during play, ${what}"
+    else echo "FAIL  another device during play, ${what}"; tail -n 5 "${OUT}/log"; fail=1; fi
+}
+printf 'playdemo demo1\n' > "${DATA}/id1/autoexec.cfg"
+lose_it "vulkan rasteriser" ${VK}
+lose_it "vulkan compute"    ${VK} --opt tyrquake_compute_rendering=enabled
+lose_it "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+lose_it "opengl, arb2"      --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=arb2
+lose_it "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
+on_d3d9  lose_it "d3d9"
+on_d3d11 lose_it "d3d11"
+on_d3d12 lose_it "d3d12"
+lose_dx12_compute() {
+    lose_it "d3d12 compute" "$@" --opt tyrquake_compute_rendering=enabled \
+        --expect "direct3d12 compute"
+}
+on_d3d12 lose_dx12_compute
 
 # No clock on the wall anywhere in the core's own sources.
 if grep -n -E '\b(time|clock|gettimeofday|clock_gettime|GetTickCount|timeGetTime|QueryPerformanceCounter|get_time_usec|get_perf_counter)\(' \

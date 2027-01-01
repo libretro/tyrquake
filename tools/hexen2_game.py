@@ -515,6 +515,8 @@ def main():
     pal = have["gfx/palette.lmp"]
     files = {"progs.dat": program(), "maps/test1.bsp": level(have["maps/e1m1.bsp"], 1),
              "maps/test2.bsp": level(have["maps/e1m1.bsp"], 2), "gfx.wad": have["gfx.wad"],
+             # (where a new game begins)
+             "maps/demo1.bsp": level(have["maps/e1m1.bsp"], 1),
              "maps/test3.bsp": level(have["maps/e1m1.bsp"], 3), "models/shell.mdl": box(80.0),
              "maps/test4.bsp": level(have["maps/e1m1.bsp"], 4),
              "gfx/palette.lmp": pal, "gfx/colormap.lmp": have["gfx/colormap.lmp"][:16384] + b"\1",

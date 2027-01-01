@@ -2,8 +2,12 @@
  * headless_before.h: --before for the frontends of Direct3D 9, 11 and 12, as
  * tools/headless.c has it.  Other games are played first, each put away
  * again, on the one device and in the one copy of the core; what is written
- * and counted is of the last game alone.
+ * and counted is of the last game alone.  And --lose: the device goes away
+ * every so many frames, and the core is given another.
  */
+static int  hld_start(void);
+static void hld_stop(void);
+static int  hld_lose;
 static const char *hld_before[8], *hld_before_opt;
 static int hld_befores, hld_before_playing;
 static char hld_before_save[1024];
@@ -22,6 +26,8 @@ static int hld_before_arg(const char *a, const char *b)
 {
    if (!strcmp(a, "--before-opt"))
       hld_before_opt = b;
+   else if (!strcmp(a, "--lose"))
+      hld_lose = atoi(b);
    else if (!strcmp(a, "--before") && hld_befores < 8)
       hld_before[hld_befores++] = b;
    else
@@ -42,6 +48,24 @@ static bool hld_load(const char *content)
       return false;
    if (hld_hw_active && hld_hw.context_reset)
       hld_hw.context_reset();
+   return true;
+}
+
+/* Before a frame: is it time for another device?  False without one. */
+static bool hld_still_there(void)
+{
+   if (!hld_lose || !hld_hw_active || !hld_frame || hld_frame % hld_lose)
+      return true;
+   if (hld_hw.context_destroy)
+      hld_hw.context_destroy();
+   hld_shown = NULL;
+#ifdef HLD_CORE_VALUE
+   HLD_CORE_VALUE = 0;
+#endif
+   hld_stop();
+   if (!hld_start())
+      return false;
+   hld_hw.context_reset();
    return true;
 }
 

@@ -202,7 +202,9 @@ static int hld_start(void)
    hld_dev->lpVtbl = &hld_dheld;
    hld_ctx->lpVtbl = &hld_cheld;
    hld_if.interface_type      = RETRO_HW_RENDER_INTERFACE_D3D11;
-   hld_if.interface_version   = RETRO_HW_RENDER_INTERFACE_D3D11_VERSION;
+   /* (what was agreed on with the core holds for its next device) */
+   if (!hld_if.interface_version)
+      hld_if.interface_version = RETRO_HW_RENDER_INTERFACE_D3D11_VERSION;
    hld_if.device              = hld_dev;
    hld_if.context             = hld_ctx;
    hld_if.featureLevel        = got;
