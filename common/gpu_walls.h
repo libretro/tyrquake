@@ -210,6 +210,12 @@ typedef struct gpu_walls_s {
     /* The GPU draws the view of this frame */
     qboolean on;
     qboolean warp;		/* and has the view ripple */
+    /* An upscaler takes the picture: the view is off its place by @jitter
+     * pixels, and what is drawn moves as @motion says, which goes into the
+     * flags of a surface or a model (GpuMotion_*) */
+    qboolean moves;
+    unsigned motion;
+    float jitter[2];
 } gpu_walls_t;
 
 extern gpu_walls_t gpu_walls;
@@ -227,6 +233,20 @@ void GpuWalls_Cut(void);
 void GpuWalls_Forget(void);
 /* What was in this memory is about to be gone, or another */
 void GpuWalls_Gone(const void *data, int size);
+
+/* For an upscaler: which way everything in the view went since the last one.
+ * A frame begins, whose view is off by so much; what is drawn from here on is
+ * of this entity, whose axes and origin these are (an id of -1 rides with the
+ * eye); it is the level's again.  At the end of a frame the motions are
+ * written for cs_motion.frag: 12 floats each, GPU_MOTIONS of them at most.
+ * False: there is no last view to tell it by. */
+#define GPU_MOTIONS 256
+void GpuMotion_Begin(const float *jitter);
+void GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
+		      const float *origin);
+#define GpuMotion_Level() (gpu_walls.motion = 0)
+qboolean GpuMotion_End(float *out);
+void GpuMotion_Lost(void);	/* no view this time */
 
 /* A surface with the globals D_DrawSpans goes by.  False: draw it here. */
 qboolean GpuWalls_Surface(const espan_t *spans, struct surfcache_s *cache,

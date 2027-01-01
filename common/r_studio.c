@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "halflife.h"
 #include "d_local.h"
+#include "gpu_walls.h"
 #include "hl_api.h"
 #include "hl_client.h"
 #include "hl_studio.h"
@@ -256,6 +257,12 @@ R_DrawStudioModel(entity_t *e)
 
     R_StudioPose(e, st, studio_bones);
     r_amodels_drawn++;
+    if (gpu_walls.moves) {
+	vec3_t x, y, z;
+	AngleVectors(e->angles, x, y, z);
+	VectorInverse(y);
+	GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, x, y, z, e->origin);
+    }
     Studio_Meshes(st, &e->look->pose, studio_bones, &light,
 		  g_rhi_hw_raster ? R_StudioMeshHW : R_StudioMeshSW, e);
 }

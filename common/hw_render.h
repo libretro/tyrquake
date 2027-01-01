@@ -236,6 +236,13 @@ typedef struct hw_cs_s {
 /* NULL: the devices rasterise */
 extern hw_cs_t *hw_cs;
 
+/* The size of its picture is the core option's and no upscaler's; but one
+ * that takes such a picture (hw_upscale_active) gets it with the depth, by
+ * cs_depth, and with the motion of each pixel, by cs_motion.  Whether it does,
+ * a device asks with what was asked of it. */
+struct retro_hw_upscaler_request;
+qboolean hw_cs_upscaled(const struct retro_hw_upscaler_request *rq, int w, int h);
+
 extern const hw_device_t hw_device_vulkan;
 extern const hw_device_t hw_device_d3d9;
 extern const hw_device_t hw_device_d3d11;
@@ -259,6 +266,9 @@ typedef struct hw_view_s {
 } hw_view_t;
 
 extern hw_view_t hw_view;
+
+/* The next of the offsets that a view goes through */
+void hw_jitter_next(void);
 
 /* Set by a device while its context comes up: whether it takes the posed
  * pipelines.  Without them models are blended and lit on the CPU. */

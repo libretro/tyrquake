@@ -170,7 +170,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   (`hw_compute.c`, on Vulkan and Direct3D 12) is compared against it pixel
   for pixel; a threaded or GPU path that changes the software image is a
   defect.  Its shaders do the software renderer's own arithmetic, whole
-  steps between the same points.
+  steps between the same points.  For an upscaler its view is moved by a part
+  of a pixel (`R_CenterView`), and what it draws of an entity carries that
+  one's number in the picture's bits 8 to 15, by which `cs_motion.frag` finds
+  out where it was (`GpuMotion_*`); `tools/motion_same.py` holds that against
+  the rasteriser's motion.  Its size stays the core option's.
 - **The compute renderer fills the view on the GPU** (`gpu_walls.c`,
   `cs_spans.comp`): the CPU finds out what is seen where and hands over the
   spans.  Whatever still draws over the view on the CPU, or reads it or its

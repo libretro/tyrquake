@@ -48,7 +48,7 @@ struct retro_core_option_definition option_defs_us[] = {
    {
       "tyrquake_compute_rendering",
       "Compute rendering (restart)",
-      "Vulkan and Direct3D 12. On: the software rasteriser's look, run in compute shaders. Off: polygons drawn by the graphics pipeline with a depth buffer. Requires a restart.",
+      "Vulkan and Direct3D 12. On: the software rasteriser's look, run in compute shaders. Off: polygons drawn by the graphics pipeline with a depth buffer. An upscaler takes the picture at the Internal Resolution. Requires a restart.",
       {
          { "disabled", "Disabled" },
          { "enabled",  "Enabled"  },

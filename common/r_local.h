@@ -165,6 +165,7 @@ extern void R_EdgeCodeStart(void);
 extern void R_EdgeCodeEnd(void);
 
 extern void R_RotateBmodel(const entity_t *e);
+void R_CenterView(void);
 extern float entity_rotation[3][3];	/* what it left: the axes of the entity */
 
 /* !!! if this is changed, it must be changed in asm_draw.h too !!! */

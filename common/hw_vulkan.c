@@ -28,6 +28,8 @@
 #include "shaders/generated/spv/cs_models_cs.h"
 #include "shaders/generated/spv/cs_final_vs.h"
 #include "shaders/generated/spv/cs_final_fs.h"
+#include "shaders/generated/spv/cs_depth_fs.h"
+#include "shaders/generated/spv/cs_motion_fs.h"
 #include "shaders/generated/spv/hw_vs.h"
 #include "shaders/generated/spv/hw_model_vs.h"
 #include "shaders/generated/spv/hw_particle_vs.h"
@@ -167,8 +169,8 @@ static vk_tex_t         vk_tex[HW_MAX_TEXTURES];
 static vk_buffer_t      vk_vbs[VK_MAX_VBS];
 
 /* The compute renderer's (hw_cs_t) */
-static VkPipeline            vk_cs_pipe[HW_CS_COUNT], vk_cs_final;
-static VkShaderModule        vk_cs_mod[HW_CS_COUNT], vk_cs_vs, vk_cs_fs;
+static VkPipeline            vk_cs_pipe[HW_CS_COUNT], vk_cs_final, vk_cs_depth, vk_cs_motion;
+static VkShaderModule        vk_cs_mod[HW_CS_COUNT], vk_cs_vs, vk_cs_fs[3];
 static VkDescriptorSetLayout vk_cs_set_layout;
 static VkPipelineLayout      vk_cs_layout;
 static VkDescriptorPool      vk_cs_pool;
@@ -901,7 +903,7 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     }
 
     /* The upscaler: whether it takes this frame, and at what size. */
-    if (vk_up && vk_up->get_request && !hw_cs)
+    if (vk_up && vk_up->get_request)
     {
         struct retro_hw_upscaler_request rq;
         memset(&rq, 0, sizeof(rq));
@@ -909,7 +911,10 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             && rq.render_width  >= 16 && rq.render_width  <= 8192
             && rq.render_height >= 16 && rq.render_height <= 8192)
         {
-            hw_upscale_active = true;
+            hw_upscale_active = !hw_cs || hw_cs_upscaled(&rq, *pw, *ph);
+        }
+        if (hw_upscale_active && !hw_cs)
+        {
             *pw = (int)rq.render_width;
             *ph = (int)rq.render_height;
         }
@@ -1168,7 +1173,8 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (hw_cs)
     {
         vkf.CmdSetScissor(s->cmd, 0, 1, &full);
-        vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_final);
+        vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                            hw_upscale_active ? vk_cs_depth : vk_cs_final);
         vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_layout,
                                   0, 1, &vk_cs_set[s - vk_slots], 0, NULL);
         vkf.CmdPushConstants(s->cmd, vk_cs_layout, VK_CS_STAGES, 0,
@@ -1227,7 +1233,17 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     vkf.CmdEndRenderPass(s->cmd);
 
     /* Motion vectors for the upscaler, from depth and the two views. */
-    if (hw_upscale_active && hw_view.valid && num_consts < HW_MAX_CONSTS)
+    if (hw_cs && hw_upscale_active && hw_view.valid)
+    {
+        rp.renderPass      = vk_mv_pass;
+        rp.framebuffer     = s->mv_fb;
+        rp.clearValueCount = 1;
+        vkf.CmdBeginRenderPass(s->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+        vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_motion);
+        vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
+        vkf.CmdEndRenderPass(s->cmd);
+    }
+    else if (hw_upscale_active && hw_view.valid && num_consts < HW_MAX_CONSTS)
     {
         hw_consts_t mvc;
         uint32_t dyn = (uint32_t)(num_consts * vk_ubo_stride);
@@ -1318,6 +1334,11 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         in->jitter_y     = hw_view.jitter[1];
         in->mv_scale_x   = (float)vk_w;
         in->mv_scale_y   = (float)vk_h;
+        if (hw_cs)
+        {
+            in->flags     |= RETRO_HW_UPSCALER_DEPTH_INVERTED;
+            in->mv_scale_x = in->mv_scale_y = 1.0f;
+        }
         vk_up->set_inputs(vk_up->handle, in);
     }
 
@@ -1575,6 +1596,7 @@ static qboolean vk_render_passes(void)
 static qboolean vk_cs_create(void)
 {
     static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
+    static const hw_pipe_desc_t depth_desc = { 0, 1, 1, 0, 0, 0 };
     VkDescriptorSetLayoutBinding    b[3];
     VkDescriptorSetLayoutCreateInfo lci;
     VkPipelineLayoutCreateInfo      plci;
@@ -1673,9 +1695,14 @@ static qboolean vk_cs_create(void)
             return false;
     }
     vk_cs_vs    = vk_module(spv_cs_final_vs, spv_cs_final_vs_size);
-    vk_cs_fs    = vk_module(spv_cs_final_fs, spv_cs_final_fs_size);
-    vk_cs_final = vk_pipeline(vk_cs_vs, vk_cs_fs, &final_desc, vk_pass, false, vk_cs_layout);
-    return vk_cs_final != VK_NULL_HANDLE;
+    vk_cs_fs[0] = vk_module(spv_cs_final_fs, spv_cs_final_fs_size);
+    vk_cs_fs[1] = vk_module(spv_cs_depth_fs, spv_cs_depth_fs_size);
+    vk_cs_fs[2] = vk_module(spv_cs_motion_fs, spv_cs_motion_fs_size);
+    vk_cs_final  = vk_pipeline(vk_cs_vs, vk_cs_fs[0], &final_desc, vk_pass, false, vk_cs_layout);
+    vk_cs_depth  = vk_pipeline(vk_cs_vs, vk_cs_fs[1], &depth_desc, vk_pass, false, vk_cs_layout);
+    vk_cs_motion = vk_pipeline(vk_cs_vs, vk_cs_fs[2], &final_desc, vk_mv_pass, false,
+                               vk_cs_layout);
+    return vk_cs_final && vk_cs_depth && vk_cs_motion;
 }
 
 static void vk_cs_destroy(void)
@@ -1692,13 +1719,20 @@ static void vk_cs_destroy(void)
         vk_cs_mod[i]  = VK_NULL_HANDLE;
     }
     if (vk_cs_final)      vkf.DestroyPipeline(vk_dev, vk_cs_final, NULL);
+    if (vk_cs_depth)      vkf.DestroyPipeline(vk_dev, vk_cs_depth, NULL);
+    if (vk_cs_motion)     vkf.DestroyPipeline(vk_dev, vk_cs_motion, NULL);
     if (vk_cs_vs)         vkf.DestroyShaderModule(vk_dev, vk_cs_vs, NULL);
-    if (vk_cs_fs)         vkf.DestroyShaderModule(vk_dev, vk_cs_fs, NULL);
+    for (i = 0; i < 3; i++)
+    {
+        if (vk_cs_fs[i])
+            vkf.DestroyShaderModule(vk_dev, vk_cs_fs[i], NULL);
+        vk_cs_fs[i] = VK_NULL_HANDLE;
+    }
     if (vk_cs_pool)       vkf.DestroyDescriptorPool(vk_dev, vk_cs_pool, NULL);
     if (vk_cs_layout)     vkf.DestroyPipelineLayout(vk_dev, vk_cs_layout, NULL);
     if (vk_cs_set_layout) vkf.DestroyDescriptorSetLayout(vk_dev, vk_cs_set_layout, NULL);
-    vk_cs_final      = VK_NULL_HANDLE;
-    vk_cs_vs         = vk_cs_fs = VK_NULL_HANDLE;
+    vk_cs_final      = vk_cs_depth = vk_cs_motion = VK_NULL_HANDLE;
+    vk_cs_vs         = VK_NULL_HANDLE;
     vk_cs_pool       = VK_NULL_HANDLE;
     vk_cs_layout     = VK_NULL_HANDLE;
     vk_cs_set_layout = VK_NULL_HANDLE;

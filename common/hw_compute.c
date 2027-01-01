@@ -27,6 +27,7 @@
 #include "rhi.h"
 
 extern retro_video_refresh_t video_cb;
+extern retro_log_printf_t log_cb;
 extern bool did_flip;
 extern int sc_size;
 
@@ -45,10 +46,11 @@ hw_cs_t *hw_cs;
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
 #define CS_TEXELS_SIZE (8u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
-#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT)
+#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u)
 #define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
 #define CS_MODELS  (CS_TRIS + GPU_TRIS * 32u)
 #define CS_OVERS   (CS_MODELS + GPU_MODELS * 96u)
+#define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u)
 #define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */
 #define CS_PIXELS_COUNT ((HW_CS_DATA_SIZE - CS_PIXELS) / 8u)
 
@@ -69,6 +71,7 @@ static unsigned cs_gen;
 static int cs_width, cs_height;
 static qboolean cs_in_frame;
 static qboolean cs_forgot;	/* the view has no models yet */
+static qboolean cs_seen;	/* the GPU drew the view, to its end */
 static unsigned cs_view;		/* where it is now: 0, or CS_VIEW */
 static hw_cs_t cs;
 static hw_cs_job_t cs_jobs[CS_JOBS];
@@ -257,6 +260,8 @@ Cs_BeginFrame(void)
     unsigned gen;
 
     cs_in_frame = false;
+    cs_seen     = false;
+    hw_upscale_active = false;
     if (!cs_dev)
 	return;
     if (w != cs_width || h != cs_height) {
@@ -302,6 +307,30 @@ Cs_BeginFrame(void)
     f.drop         = Cs_Drop;
     f.more_texels  = CS_MORE_SIZE;
     GpuWalls_Begin(&f);
+    if (hw_upscale_active) {
+	hw_jitter_next();
+	GpuMotion_Begin(hw_view.jitter);
+    }
+}
+
+qboolean
+hw_cs_upscaled(const struct retro_hw_upscaler_request *rq, int w, int h)
+{
+    static unsigned told;
+    const unsigned wide = (unsigned)w, high = (unsigned)h;
+    /* (without a range it takes what it asks for) */
+    const unsigned lw = rq->max_render_width  ? rq->min_render_width  : rq->render_width;
+    const unsigned lh = rq->max_render_height ? rq->min_render_height : rq->render_height;
+    const unsigned mw = rq->max_render_width  ? rq->max_render_width  : rq->render_width;
+    const unsigned mh = rq->max_render_height ? rq->max_render_height : rq->render_height;
+    const qboolean takes = wide >= lw && wide <= mw && high >= lh && high <= mh;
+
+    if (!takes && told != (lw ^ (mh << 16)) && log_cb)
+	log_cb(RETRO_LOG_INFO, "The upscaler takes pictures of %ux%u to %ux%u: "
+	       "\"Internal resolution\" has to be in between for compute rendering\n",
+	       lw, lh, mw, mh);
+    told = takes ? 0 : lw ^ (mh << 16);
+    return takes;
 }
 
 static void
@@ -315,6 +344,7 @@ Cs_DrawView(const refdef_t *rd)
     R_RenderView();
     GpuPixels_End();
     GpuWalls_Cut();
+    cs_seen = gpu_walls.on;
     if (gpu_walls.warp)
 	Cs_Warp();
     GpuLayer_ViewDone();
@@ -355,6 +385,11 @@ Cs_EndFrame(void)
 	return;
     cs_in_frame = false;
     GpuWalls_Cut();
+    hw_view.valid = cs_seen && gpu_walls.on && gpu_walls.moves && !gpu_layer.whole;
+    if (hw_view.valid)
+	hw_view.reset = !GpuMotion_End((float *)(cs.data + CS_MOTIONS));
+    else
+	GpuMotion_Lost();
     GpuWalls_End();
 
     memcpy(cs.data + CS_PALETTE, d_8to24table_shifted, 1024);
@@ -378,7 +413,7 @@ Cs_EndFrame(void)
     cs.final_push[4] = vid.width;
     cs.final_push[5] = CS_LAYER_AT;
     cs.final_push[6] = cs_view;
-    cs.final_push[7] = 0;
+    cs.final_push[7] = CS_MOTIONS / 4u;
 
     cs_dev->frame_end(NULL, 0, 0, 0, 0, whole);
     if (video_cb)

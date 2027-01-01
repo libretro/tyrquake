@@ -158,7 +158,9 @@ GpuWalls_Begin(const gpu_frame_t *frame)
     gpu_walls.num_queued = gpu_walls.num_overs = 0;
     gpu_walls.num_rows = gpu_walls.num_tris = gpu_walls.num_models = 0;
     gpu_walls.rows_queued = 0;
-    gpu_walls.warp = false;
+    gpu_walls.warp = gpu_walls.moves = false;
+    gpu_walls.motion = 0;
+    gpu_walls.jitter[0] = gpu_walls.jitter[1] = 0.0f;
     gpu_walls.on = !walls_rest && pixels_z && vid.colormap;
     if (walls_rest)
 	walls_rest--;
@@ -392,7 +394,7 @@ Walls_Liquid(const espan_t *spans, unsigned how, unsigned flags, unsigned table)
 	Walls_Gradients(s);
 	s->texels = at;
 	s->width  = how;
-	s->flags  = GPU_WALL_TURB | flags;
+	s->flags  = GPU_WALL_TURB | flags | gpu_walls.motion;
 	s->table  = table;
 	if (Walls_Spans(spans))
 	    return true;
@@ -494,7 +496,7 @@ Walls_Block(const espan_t *spans, surfcache_t *cache, unsigned flags, int over,
     Walls_Gradients(s);
     s->texels    = at;
     s->width     = cache->width;
-    s->flags     = flags;
+    s->flags     = flags | gpu_walls.motion;
     s->over      = (unsigned)over;
     s->table     = table;
     s->look      = look;
@@ -734,7 +736,8 @@ GpuWalls_Sprite(const sspan_t *spans, int height, int over)
     s->width  = (unsigned)cachewidth;
     s->flags  = GPU_WALL_SPRITE | (r_spritelook.mode == SPRITE_SOLID ? 0 : GPU_WALL_GLASS)
 	| (r_spritelook.mode == SPRITE_ADD ? GPU_WALL_ADDS : 0)
-	| (r_spritelook.mode >= SPRITE_COVER ? GPU_WALL_COVER : 0);
+	| (r_spritelook.mode >= SPRITE_COVER ? GPU_WALL_COVER : 0)
+	| gpu_walls.motion;
     s->over   = (unsigned)over;
     s->table  = table;
     s->look   = (unsigned)r_spritelook.alpha | (unsigned)r_spritelook.color[0] << 8
@@ -1522,4 +1525,167 @@ GpuWalls_Give(void)
 	GpuLayer_ViewDone();
     gpu_walls.warp = false;
     gpu_walls.num_pieces = gpu_walls.num_surfs = 0;
+}
+
+/* Motion, for an upscaler.  What moved is known by its motion_id: where it
+ * was in the last view is here, and how it came from there to where it is.
+ * The first two motions are of what stands in the level and of what rides
+ * with the eye. */
+typedef struct entity_was_s {
+    int id;			/* 0: free */
+    unsigned frame, motion;
+    float axes[3][3], origin[3];
+} entity_was_t;
+#define ENTITIES_WAS 1024
+#define ENTITY_PROBE 8
+#define ENTITY_LEAP  96.0f	/* further in a frame is no movement */
+
+typedef struct eye_s {
+    float origin[3], vpn[3], vright[3], vup[3];
+    float xcenter, ycenter, xscale, yscale;
+} eye_t;
+
+static entity_was_t entities_was[ENTITIES_WAS];
+static double motions[GPU_MOTIONS][3][4];	/* the world now to then */
+static unsigned num_motions, motion_frame;
+static eye_t eye_was;
+static const model_t *eye_level;	/* NULL: there was no view */
+
+void
+GpuMotion_Begin(const float *jitter)
+{
+    if (!gpu_walls.on)
+	return;
+    gpu_walls.moves     = true;
+    gpu_walls.jitter[0] = jitter[0];
+    gpu_walls.jitter[1] = jitter[1];
+    num_motions         = 2;
+    motion_frame++;
+}
+
+void
+GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
+		 const float *origin)
+{
+    const unsigned hash = ((unsigned)id * 2654435761u) % ENTITIES_WAS;
+    entity_was_t *e = NULL, was;
+    float leap = 0.0f;
+    int i, j;
+
+    gpu_walls.motion = id == -1 ? 1u << 24 : 0;
+    if (!gpu_walls.moves || id <= 0)
+	return;
+    for (i = 0; i < ENTITY_PROBE; i++) {
+	entity_was_t *s = &entities_was[(hash + (unsigned)i) % ENTITIES_WAS];
+
+	if (s->id == id) {
+	    e = s;
+	    break;
+	}
+	if (!e && (!s->id || motion_frame - s->frame > 1))
+	    e = s;
+    }
+    if (!e)
+	return;
+    if (e->id == id && e->frame == motion_frame) {
+	gpu_walls.motion = e->motion;	/* another part of it */
+	return;
+    }
+    was       = *e;
+    e->id     = id;
+    e->frame  = motion_frame;
+    e->motion = 0;
+    for (i = 0; i < 3; i++) {
+	e->axes[0][i] = x[i];
+	e->axes[1][i] = y[i];
+	e->axes[2][i] = z[i];
+	e->origin[i]  = origin[i];
+	leap += (float)fabs(was.origin[i] - origin[i]);
+    }
+    if (was.id != id || motion_frame - was.frame != 1 || leap > ENTITY_LEAP
+	|| num_motions == GPU_MOTIONS
+	|| (leap == 0.0f && !memcmp(was.axes, e->axes, sizeof(was.axes))))
+	return;
+    /* Along its axes now is along its axes then */
+    for (i = 0; i < 3; i++) {
+	double *row = motions[num_motions][i];
+
+	row[3] = was.origin[i];
+	for (j = 0; j < 3; j++) {
+	    row[j]  = (double)was.axes[0][i] * e->axes[0][j]
+		+ (double)was.axes[1][i] * e->axes[1][j]
+		+ (double)was.axes[2][i] * e->axes[2][j];
+	    row[3] -= row[j] * origin[j];
+	}
+    }
+    e->motion = gpu_walls.motion = num_motions++ << 24;
+}
+
+/* A pixel at x and y of the view, and 1/z, is a point of the world times 1/z;
+ * it goes to where it was, and through the last view to a pixel there, which
+ * is off its place by as much as this one. */
+qboolean
+GpuMotion_End(float *out)
+{
+    const double jx = gpu_walls.jitter[0], jy = gpu_walls.jitter[1];
+    const qboolean known = eye_level == cl.worldmodel;
+    const eye_t last = eye_was;
+    double now[3][4];
+    eye_t *e = &eye_was;
+    unsigned n;
+    int i, j, k;
+
+    eye_level = cl.worldmodel;
+    VectorCopy(r_origin, e->origin);
+    VectorCopy(base_vpn, e->vpn);
+    VectorCopy(base_vright, e->vright);
+    VectorCopy(base_vup, e->vup);
+    e->xcenter = xcenter - gpu_walls.jitter[0];
+    e->ycenter = ycenter - gpu_walls.jitter[1];
+    e->xscale  = xscale;
+    e->yscale  = yscale;
+
+    memset(motions[0], 0, 2 * sizeof(motions[0]));
+    for (i = 0; i < 3; i++) {
+	motions[0][i][i] = 1.0;
+	now[i][0] = e->vright[i] / (double)xscale;
+	now[i][1] = -e->vup[i] / (double)yscale;
+	now[i][2] = e->vpn[i] - now[i][0] * xcenter - now[i][1] * ycenter;
+	now[i][3] = e->origin[i];
+    }
+    for (n = 0; n < num_motions; n++, out += 12) {
+	double was[3][4], in[3][4];
+
+	if (n == 1 || !known) {
+	    for (i = 0; i < 12; i++)
+		out[i] = i % 5 == 0 ? 1.0f : 0.0f;
+	    continue;
+	}
+	for (i = 0; i < 3; i++) {
+	    for (j = 0; j < 4; j++)
+		was[i][j] = motions[n][i][0] * now[0][j] + motions[n][i][1] * now[1][j]
+		    + motions[n][i][2] * now[2][j];
+	    was[i][3] += motions[n][i][3] - last.origin[i];
+	}
+	memset(in, 0, sizeof(in));
+	for (j = 0; j < 4; j++)
+	    for (k = 0; k < 3; k++) {
+		in[0][j] += was[k][j] * last.vright[k] * last.xscale;
+		in[1][j] -= was[k][j] * last.vup[k] * last.yscale;
+		in[2][j] += was[k][j] * last.vpn[k];
+	    }
+	for (j = 0; j < 4; j++) {
+	    out[j]     = (float)(in[0][j] + (last.xcenter + jx) * in[2][j]);
+	    out[4 + j] = (float)(in[1][j] + (last.ycenter + jy) * in[2][j]);
+	    out[8 + j] = (float)in[2][j];
+	}
+    }
+    return known;
+}
+
+/* No view was shown, so the next has none before it */
+void
+GpuMotion_Lost(void)
+{
+    eye_level = NULL;
 }

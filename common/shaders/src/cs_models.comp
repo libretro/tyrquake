@@ -118,14 +118,14 @@ void main()
                 uint green = min(((a >> 8) & 255u) + ((b >> 8) & 255u), 255u) >> 2;
                 uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
                 frame[pix] = texel(data[m + 19u] + red * 4096u + green * 64u + blue)
-                           | (was & 0xffff0000u);
+                           | (was & 0xffffff00u);
                 continue;
             }
             if ((flags & TINT) != 0u)
                 lc = texel(data[m + 21u] + c * 256u + there);
             else if ((flags & ODD) == 0u || (c & 1u) != 0u)
                 lc = texel(data[m + 21u] + lc * 256u + there);
-            frame[pix] = lc | (uint(z) << 16);
+            frame[pix] = lc | ((flags >> 24) << 8) | (uint(z) << 16);
             continue;
         }
         if (pc.a.w == 1u) {
@@ -172,6 +172,6 @@ void main()
                 c = texel(data[m + 19u] + red * 4096u + green * 64u + blue);
             }
         }
-        frame[pix] = c | (uint(z) << 16);
+        frame[pix] = c | ((flags >> 24) << 8) | (uint(z) << 16);
     }
 }

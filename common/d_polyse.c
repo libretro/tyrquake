@@ -1574,6 +1574,7 @@ static qboolean D_PolysetLook(void)
          if (r_lightdither.value != 0.0f)
             m->flags |= GPU_MODEL_DITHER;
       }
+      m->flags |= gpu_walls.motion;
       return GpuRows_Model(&look);
    }
    if (r_lightdither.value != 0.0f)
@@ -1602,6 +1603,7 @@ static qboolean D_PolysetLook(void)
          look.specular = specular_lut;
       }
    }
+   m->flags |= gpu_walls.motion;
    return GpuRows_Model(&look);
 }
 

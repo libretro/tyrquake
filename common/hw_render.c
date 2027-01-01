@@ -4162,6 +4162,20 @@ static void hw_shutdown(void)
     g_rhi_hw_raster = false;
 }
 
+void hw_jitter_next(void)
+{
+    /* Halton (2, 3), a cycle of 16. */
+    unsigned i = (hw_jitter_index++ & 15) + 1, n;
+    float f = 0.5f, x = 0.0f, y = 0.0f;
+    for (n = i; n; n >>= 1, f *= 0.5f)
+        if (n & 1)
+            x += f;
+    for (n = i, f = 1.0f / 3.0f; n; n /= 3, f /= 3.0f)
+        y += f * (float)(n % 3);
+    hw_view.jitter[0] = x - 0.5f;
+    hw_view.jitter[1] = y - 0.5f;
+}
+
 static void hw_begin_frame(void)
 {
     hw_in_frame      = false;
@@ -4190,16 +4204,7 @@ static void hw_begin_frame(void)
         return;
     if (hw_upscale_active)
     {
-        /* Halton (2, 3), a cycle of 16. */
-        unsigned i = (hw_jitter_index++ & 15) + 1, n;
-        float f = 0.5f, x = 0.0f, y = 0.0f;
-        for (n = i; n; n >>= 1, f *= 0.5f)
-            if (n & 1)
-                x += f;
-        for (n = i, f = 1.0f / 3.0f; n; n /= 3, f /= 3.0f)
-            y += f * (float)(n % 3);
-        hw_view.jitter[0] = x - 0.5f;
-        hw_view.jitter[1] = y - 0.5f;
+        hw_jitter_next();
     }
     hw_in_frame = true;
     if (!hw_sync())

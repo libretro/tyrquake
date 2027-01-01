@@ -325,6 +325,7 @@ R_SetupFrame(void)
 
 	r_viewchanged = false;
     }
+    R_CenterView();
 /* start off with just the four screen edge clip planes */
     R_TransformFrustum();
 

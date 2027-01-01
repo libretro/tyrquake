@@ -1505,6 +1505,15 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
+   if (gpu_walls.moves)
+   {
+      vec3_t left;
+
+      VectorCopy(alias_right, left);
+      VectorInverse(left);
+      GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, alias_forward,
+            left, alias_up, r_entorigin);
+   }
    own = R_AliasOwnLight(e, &light);
    R_AliasSetupLighting(&light, e->origin);
    if (own)

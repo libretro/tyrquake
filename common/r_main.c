@@ -595,6 +595,18 @@ R_SetVrect(const vrect_t *pvrectin, vrect_t *pvrect, int lineadj)
 }
 
 
+/* An upscaler has each frame's view a part of a pixel off its place */
+void
+R_CenterView(void)
+{
+    xcenter = ((float)r_refdef.vrect.width * XCENTERING) +
+	r_refdef.vrect.x - 0.5 + gpu_walls.jitter[0];
+    aliasxcenter = xcenter * r_aliasuvscale;
+    ycenter = ((float)r_refdef.vrect.height * YCENTERING) +
+	r_refdef.vrect.y - 0.5 + gpu_walls.jitter[1];
+    aliasycenter = ycenter * r_aliasuvscale;
+}
+
 /*
 ===============
 R_ViewChanged
@@ -681,12 +693,7 @@ R_ViewChanged(vrect_t *pvrect, int lineadj, float aspect)
 /* the polygon rasterization will never render in the first row or column */
 /* but will definately render in the [range] row and column, so adjust the */
 /* buffer origin to get an exact edge to edge fill */
-    xcenter = ((float)r_refdef.vrect.width * XCENTERING) +
-	r_refdef.vrect.x - 0.5;
-    aliasxcenter = xcenter * r_aliasuvscale;
-    ycenter = ((float)r_refdef.vrect.height * YCENTERING) +
-	r_refdef.vrect.y - 0.5;
-    aliasycenter = ycenter * r_aliasuvscale;
+    R_CenterView();
 
     xscale = r_refdef.vrect.width / r_refdef.horizontalFieldOfView;
     aliasxscale = xscale * r_aliasuvscale;
@@ -1132,6 +1139,8 @@ R_DrawEntitiesOnList(void)
 	case mod_sprite:
 	    VectorCopy(e->origin, r_entorigin);
 	    VectorSubtract(r_origin, r_entorigin, modelorg);
+	    if (gpu_walls.moves)
+		GpuMotion_Entity(e->motion_id, vright, vup, vpn, r_entorigin);
 	    R_DrawSprite(e);
 	    break;
 
@@ -1210,6 +1219,7 @@ R_DrawEntitiesOnList(void)
 	    break;
 	}
     }
+    GpuMotion_Level();
 #ifdef HAVE_HALFLIFE
     if (HL_Active())
 	R_DrawBeams();

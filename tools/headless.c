@@ -187,7 +187,10 @@ static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
    t = getenv("HL_UPSCALE_RESIZE");
    up_ask = t && atoi(t) > 0 ? up_w - (unsigned)(frame_no / atoi(t) % 5) * 32 : up_w;
    rq->render_width = up_ask; rq->render_height = up_h;
-   rq->min_render_width = 16; rq->min_render_height = 16;
+   /* HL_UPSCALE_LEAST=N: it takes no picture smaller than that, and a core
+    * that keeps a size of its own has to do without it */
+   t = getenv("HL_UPSCALE_LEAST");
+   rq->min_render_width = rq->min_render_height = t && atoi(t) > 16 ? (unsigned)atoi(t) : 16;
    rq->max_render_width = 8192; rq->max_render_height = 8192;
    return true;
 }
@@ -2076,15 +2079,16 @@ int main(int argc, char **argv)
          fprintf(stderr, "the core never asked whether the GPU was done\n");
          return 9;
       }
-      if (up_w && (up_bad || !up_calls))
+      if (up_w && (up_bad || !up_calls == !getenv("HL_UPSCALE_LEAST")))
       {
          fprintf(stderr, "upscaler: %u calls, %u refused\n", up_calls, up_bad);
          return 5;
       }
       /* The resolution option is the upscaler's to decide while it
-       * takes the frames, and is hidden then. */
+       * takes the frames, and is hidden then; but the compute renderer's
+       * picture is as large as the option says. */
       if (!getenv("HL_UPSCALE_TOGGLE") && !getenv("HL_STUCK_SYNC")
-            && resolution_option_at_end == (up_w && up_calls ? 1 : 0))
+            && resolution_option_at_end == (up_w && up_calls && !strstr(expect_backend, "compute") ? 1 : 0))
       {
          fprintf(stderr, "resolution option %s with the upscaler %s\n",
                resolution_option_at_end ? "shown" : "hidden", up_w ? "on" : "off");

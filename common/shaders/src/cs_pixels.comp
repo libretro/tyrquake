@@ -35,7 +35,7 @@ void main()
     uint at    = pc.a.w + ((uv >> 16) & 2047u) * pc.a.z + (uv & 2047u);
     uint was   = frame[at];
     uint there = was & 255u, color = what & 255u, how = (what >> 8) & 7u;
-    uint depth = was & 0xffff0000u;
+    uint depth = was & 0xffffff00u;
 
     if ((what >> 16) < (was >> 16))
         return;

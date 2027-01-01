@@ -28,6 +28,8 @@
 #include "shaders/generated/dxil/cs_models_cs.h"
 #include "shaders/generated/dxil/cs_final_vs.h"
 #include "shaders/generated/dxil/cs_final_fs.h"
+#include "shaders/generated/dxil/cs_depth_fs.h"
+#include "shaders/generated/dxil/cs_motion_fs.h"
 #include "shaders/generated/dxil/hw_vs.h"
 #include "shaders/generated/dxil/hw_model_vs.h"
 #include "shaders/generated/dxil/hw_particle_vs.h"
@@ -116,7 +118,8 @@ static ID3D12Resource     *d12_vbs[D12_MAX_VBS];
 static unsigned            d12_vb_bytes[D12_MAX_VBS];
 /* The compute renderer's (hw_cs_t) */
 static ID3D12RootSignature *d12_cs_rootsig;
-static ID3D12PipelineState *d12_cs_pso[HW_CS_COUNT], *d12_cs_final;
+static ID3D12PipelineState *d12_cs_pso[HW_CS_COUNT], *d12_cs_final, *d12_cs_depth,
+                           *d12_cs_motion;
 static ID3D12Resource      *d12_cs_frame, *d12_cs_texels;
 
 #define D12_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
@@ -628,7 +631,7 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         return false;
     d12_ring++;
 
-    if (d12_up && d12_up->get_request && !hw_cs)
+    if (d12_up && d12_up->get_request)
     {
         struct retro_hw_upscaler_request rq;
         memset(&rq, 0, sizeof(rq));
@@ -636,7 +639,10 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             && rq.render_width  >= 16 && rq.render_width  <= 8192
             && rq.render_height >= 16 && rq.render_height <= 8192)
         {
-            hw_upscale_active = true;
+            hw_upscale_active = !hw_cs || hw_cs_upscaled(&rq, *pw, *ph);
+        }
+        if (hw_upscale_active && !hw_cs)
+        {
             *pw = (int)rq.render_width;
             *ph = (int)rq.render_height;
         }
@@ -849,7 +855,8 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (hw_cs)
     {
         ID3D12GraphicsCommandList_SetGraphicsRootSignature(l, d12_cs_rootsig);
-        ID3D12GraphicsCommandList_SetPipelineState(l, d12_cs_final);
+        ID3D12GraphicsCommandList_SetPipelineState(l, hw_upscale_active ? d12_cs_depth
+                                                                        : d12_cs_final);
         ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[0]);
         ID3D12GraphicsCommandList_SetGraphicsRoot32BitConstants(l, 0, 8, hw_cs->final_push, 0);
         ID3D12GraphicsCommandList_SetGraphicsRootShaderResourceView(l, 2,
@@ -931,7 +938,17 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 
     /* Motion vectors for the upscaler, from depth and the two views. */
-    if (mv_pass)
+    if (mv_pass && hw_cs)
+    {
+        d12_transition(s->mv, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_RENDER_TARGET);
+        ID3D12GraphicsCommandList_OMSetRenderTargets(l, 1, &mv_rtv, FALSE, NULL);
+        ID3D12GraphicsCommandList_SetPipelineState(l, d12_cs_motion);
+        ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+        d12_transition(s->mv, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    else if (mv_pass)
     {
         hw_consts_t mvc;
         memset(&mvc, 0, sizeof(mvc));
@@ -1013,6 +1030,11 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         in->jitter_y     = hw_view.jitter[1];
         in->mv_scale_x   = (float)d12_w;
         in->mv_scale_y   = -(float)d12_h;   /* the shader's +Y is up */
+        if (hw_cs)
+        {
+            in->flags     |= RETRO_HW_UPSCALER_DEPTH_INVERTED;
+            in->mv_scale_x = in->mv_scale_y = 1.0f;
+        }
         d12_up->set_inputs(d12_up->handle, in);
     }
 
@@ -1064,6 +1086,8 @@ static void d12_resources_destroy(void)
     for (i = 0; i < HW_CS_COUNT; i++)
         D12_RELEASE(d12_cs_pso[i]);
     D12_RELEASE(d12_cs_final);
+    D12_RELEASE(d12_cs_depth);
+    D12_RELEASE(d12_cs_motion);
     D12_RELEASE(d12_cs_rootsig);
     D12_RELEASE(d12_cs_frame);
     D12_RELEASE(d12_cs_texels);
@@ -1257,6 +1281,7 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
 static qboolean d12_cs_create(void)
 {
     static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
+    static const hw_pipe_desc_t depth_desc = { 0, 1, 1, 0, 0, 0 };
     static const void *const code[HW_CS_COUNT] = {
         dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_warp_cs, dxil_cs_models_cs
     };
@@ -1286,7 +1311,13 @@ static qboolean d12_cs_create(void)
     d12_cs_final = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_final_fs,
                                 sizeof(dxil_cs_final_fs), &final_desc,
                                 DXGI_FORMAT_R8G8B8A8_UNORM, false, true, d12_cs_rootsig);
-    return d12_cs_final != NULL;
+    d12_cs_depth = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_depth_fs,
+                                sizeof(dxil_cs_depth_fs), &depth_desc,
+                                DXGI_FORMAT_R8G8B8A8_UNORM, false, true, d12_cs_rootsig);
+    d12_cs_motion = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_motion_fs,
+                                 sizeof(dxil_cs_motion_fs), &final_desc,
+                                 DXGI_FORMAT_R16G16_FLOAT, false, false, d12_cs_rootsig);
+    return d12_cs_final && d12_cs_depth && d12_cs_motion;
 }
 
 static qboolean d12_resources_create(void)

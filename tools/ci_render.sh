@@ -76,6 +76,14 @@ run "vulkan rasteriser"                 "" ${VK} --expect "vulkan rasteriser"
 # The test frontend reads the upscaler's inputs as RetroArch does, at the
 # video callback: a structure that lived on the core's stack is gone.
 run "vulkan rasteriser, upscaler"       "" ${VK} ${UP} --expect "vulkan rasteriser"
+# The compute renderer's picture is as large as the core option says, for an
+# upscaler that takes such a one.
+CS_UP="${VK} --opt tyrquake_compute_rendering=enabled --opt tyrquake_resolution=640x480"
+run "vulkan compute, upscaler"          "" ${CS_UP} ${UP} --expect "vulkan compute"
+run "vulkan compute, upscaler switched" "HL_UPSCALE_TOGGLE=7" \
+    ${CS_UP} ${UP} --expect "vulkan compute"
+run "vulkan compute, too small for the upscaler" "HL_UPSCALE_LEAST=700" \
+    ${CS_UP} ${UP} --expect "vulkan compute"
 # The upscaler switched on and off during play: targets handed to the
 # frontend must outlive the change of size.
 run "vulkan rasteriser, upscaler switched" "HL_UPSCALE_TOGGLE=7" \
@@ -604,6 +612,29 @@ for f in 305 310; do
     fi
 done
 
+# The compute renderer's are the rasteriser's, of a demo whose camera moves.
+motion_same() {     # <what> <frames> <the rasteriser's> <the compute renderer's>
+    for f in $2; do
+        python3 tools/motion_same.py "$4_00${f}.mv" "$3_00${f}.mv" 640 > "${OUT}/log" 2>&1
+        if [ $? -eq 0 ]; then
+            echo "ok    motion, as the rasteriser has it, $1, frame ${f}"
+        else
+            echo "FAIL  motion, as the rasteriser has it, $1, frame ${f}"
+            cat "${OUT}/log"
+            fail=1
+        fi
+    done
+}
+for how in disabled enabled; do
+    rm -rf "${OUT}/save"
+    HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+        --save "${OUT}/save" ${UP} ${VK} --opt tyrquake_resolution=640x480 \
+        --opt tyrquake_compute_rendering=${how} --frames 401 --near 2 --dump 150,220,400 \
+        --out "${OUT}/way_${how}" > /dev/null 2>&1
+done
+motion_same vulkan "150 220 400" "${OUT}/way_disabled" "${OUT}/way_enabled"
+rm -f "${OUT}"/way_*
+
 # The same of Direct3D 12, whose upscaler is another; and its sizes.
 dx12_motion() {
     # (each level's textures go while a frame in flight still reads them)
@@ -627,6 +658,16 @@ dx12_motion() {
         fi
     done
     rm -f "${OUT}"/dx_*
+    for how in disabled enabled; do
+        rm -rf "${OUT}/save"
+        want="direct3d12"
+        [ ${how} = enabled ] && want="direct3d12 compute"
+        run "motion, d3d12, compute ${how}" "HL_SHOW_MOTION_RAW=1" ${UP} "$@" \
+            --opt tyrquake_resolution=640x480 --opt tyrquake_compute_rendering=${how} \
+            --frames 401 --near 2 --dump 150,220,400 --out "${OUT}/way_${how}" --expect "${want}"
+    done
+    motion_same d3d12 "150 220 400" "${OUT}/way_disabled" "${OUT}/way_enabled"
+    rm -f "${OUT}"/way_*
 }
 on_d3d12 dx12_motion
 

@@ -148,6 +148,11 @@ static void D_CalcGradients(msurface_t *pface)
 }
 
 
+#define D_SurfMoves(e) do { \
+	if (gpu_walls.moves) \
+	    GpuMotion_Entity((e)->motion_id, entity_rotation[0], \
+		entity_rotation[1], entity_rotation[2], (e)->origin); } while (0)
+
 /*
 ==============
 D_DrawSurfaces
@@ -162,6 +167,7 @@ void D_DrawSurfaces(void)
    vec3_t local_modelorg;
    const entity_t *e = &r_worldentity;
 
+   GpuMotion_Level();
    TransformVector(modelorg, transformed_modelorg);
    VectorCopy(transformed_modelorg, world_transformed_modelorg);
 
@@ -317,6 +323,7 @@ void D_DrawSurfaces(void)
             TransformVector(local_modelorg, transformed_modelorg);
 
             R_RotateBmodel(e);	/* FIXME: don't mess with the frustum, make entity passed in */
+            D_SurfMoves(e);
          }
 
          D_CalcGradients(pface);
@@ -357,6 +364,7 @@ void D_DrawSurfaces(void)
              * TODO: speed up
              */
             e = &r_worldentity;
+            GpuMotion_Level();
             VectorCopy(world_transformed_modelorg,
                   transformed_modelorg);
             VectorCopy(base_vpn, vpn);
@@ -379,6 +387,7 @@ void D_DrawSurfaces(void)
 
             R_RotateBmodel(e);	/* FIXME: don't mess with the frustum, */
             /* make entity passed in */
+            D_SurfMoves(e);
          }
 
          pface = (msurface_t*)s->data;
@@ -427,6 +436,7 @@ void D_DrawSurfaces(void)
             /* FIXME: we don't want to do this every time! */
             /* TODO: speed up */
             e = &r_worldentity;
+            GpuMotion_Level();
             VectorCopy(world_transformed_modelorg,
                   transformed_modelorg);
             VectorCopy(base_vpn, vpn);

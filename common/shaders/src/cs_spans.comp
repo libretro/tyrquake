@@ -150,6 +150,7 @@ void main()
     uint f     = pc.b.y + data[p + 2u] * 20u;
     uint len   = data[p + 1u];
     uint flags = data[f + 16u];
+    uint moves = (flags >> 24) << 8;  /* whose motion (cs_motion.frag) */
     int  u     = int(data[p] & 0xffffu), v = int(data[p] >> 16);
     int  count = int(len & 0xffffu);
     int  x     = int(len >> 16) * 64;
@@ -168,7 +169,7 @@ void main()
             uint was = frame[row + i];
             if (c != 0u)
                 frame[row + i] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
-                                           c, was & 255u) | (was & 0xffff0000u);
+                                           c, was & 255u) | (was & 0xffffff00u);
         }
         return;
     }
@@ -179,7 +180,7 @@ void main()
             uint was = frame[row + i];
             if (data[f + 9u] >= was >> 16)
                 frame[row + i] = texel(data[f + 18u] + data[f + 14u] * 256u + (was & 255u))
-                               | (was & 0xffff0000u);
+                               | (was & 0xffffff00u);
         }
         return;
     }
@@ -219,7 +220,7 @@ void main()
                         ivec2 at = clamp((here.xy + step * k) >> 16, ivec2(0), most);
                         int   z  = izi + (i + k - x) * zi_step;
                         frame[row + i + k] = texel(from + uint(at.y * (most.x + 1) + at.x))
-                                           | nearest(close, zsky, zu, i + k, z);
+                                           | moves | nearest(close, zsky, zu, i + k, z);
                     }
                 }
                 dir = ahead;
@@ -244,7 +245,7 @@ void main()
                 uint  c  = texel(base + at.w * 256u + at.z);
                 if (c == 0u)
                     c = texel(base + 128u + at.y * 256u + at.x);
-                frame[row + x + i] = c | nearest(close, zsky, zu, x + i, izi);
+                frame[row + x + i] = c | moves | nearest(close, zsky, zu, x + i, izi);
             }
             st = next;
             x += run;
@@ -265,7 +266,7 @@ void main()
 
     if ((flags & PLAIN) != 0u) {
         for (i = x; i < end; i++, izi += zi_step)
-            frame[row + i] = base | nearest(close, zfirst, gz.y, i, izi);
+            frame[row + i] = base | moves | nearest(close, zfirst, gz.y, i, izi);
         return;
     }
 
@@ -331,10 +332,10 @@ void main()
                     by_over += much - 1u;
                 }
                 if ((flags & GLASS) == 0u)
-                    frame[at] = c | (uint(izi >> 16) << 16);
+                    frame[at] = c | moves | (uint(izi >> 16) << 16);
                 else
                     frame[at] = laid_over(pc.b.w + by_over * 512u, data[f + 18u],
-                                          c, was & 255u) | (was & 0xffff0000u);
+                                          c, was & 255u) | (was & 0xffffff00u);
             }
             here = next;
             x   += run;
@@ -394,12 +395,12 @@ void main()
                 if ((flags & TAB) != 0u) {
                     if ((izi >> 16) >= int(frame[at] >> 16))
                         frame[at] = texel(data[f + 18u] + c * 256u + (frame[at] & 255u))
-                                  | (frame[at] & 0xffff0000u);
+                                  | (frame[at] & 0xffffff00u);
                 } else if (!ztest)
-                    frame[at] = c | nearest(close, zfirst, gz.y, x + i, izi);
+                    frame[at] = c | moves | nearest(close, zfirst, gz.y, x + i, izi);
                 else if ((izi >> 16) >= int(frame[at] >> 16)
                          && (alpha >= 255u || bayer((u + x + i) & 3, v & 3) < alpha))
-                    frame[at] = c | (frame[at] & 0xffff0000u);
+                    frame[at] = c | (frame[at] & 0xffffff00u);
             }
         } else if (over) {
             for (i = 0; i < run; i++, st += by, izi += zi_step) {
@@ -410,10 +411,10 @@ void main()
                 if ((izi >> 16) < int(was >> 16) || c == 255u)
                     continue;
                 if ((flags & FENCE) != 0u)
-                    frame[at] = c | (uint(izi >> 16) << 16);
+                    frame[at] = c | moves | (uint(izi >> 16) << 16);
                 else
                     frame[at] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
-                                          c, was & 255u) | (was & 0xffff0000u);
+                                          c, was & 255u) | (was & 0xffffff00u);
             }
         } else {
             int odd = (u + run) & 1;
@@ -424,7 +425,7 @@ void main()
                     at -= ivec2(notEqual(at, ivec2(0)));
                 }
                 frame[row + x + i] = texel(base + uint(at.x + at.y * int(width)))
-                                   | nearest(close, zfirst, gz.y, x + i, izi);
+                                   | moves | nearest(close, zfirst, gz.y, x + i, izi);
             }
         }
         st = next;
