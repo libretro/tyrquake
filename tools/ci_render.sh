@@ -703,6 +703,27 @@ for at in "370 560 60 0 180 0" "300 1250 -120 -25 200 0" "950 530 -200 60 0 0"; 
         done
     done
 done
+# What of an entity is in the very plane of a wall is behind it or before it as
+# in software, here behind; and translucent water is over what lies on it.
+in_plane() {         # <name> <arguments...>
+    what="$1"; shift
+    args="--frames 61 --near 2 --dump 60"
+    same=1
+    half_run quake id1/pak0.pak plane "r_drawviewmodel 0\nmap hltest\n${W10}${W10}${W10}god\nnoclip\nsetpos 480 -240 90 0 180 0\n" ${args} --expect "${what%%,*}" "$@" \
+        && { [ "${what}" != software ] || cp "${OUT}/half/plane_00060.ppm" "${OUT}/half/plane.ppm"; } \
+        && python3 tools/frames_near.py "${OUT}/half/plane.ppm" "${OUT}/half/plane_00060.ppm" 2 24 120,60,80,120 > "${OUT}/log" 2>&1 \
+        && same=0
+    if [ ${same} = 0 ] && [ "${what}" != software ]; then
+        half_run quake id1/pak0.pak plane "r_drawviewmodel 0\nr_liquidblend 1\nr_wateralpha 0.5\nr_waterwarp 0\nmap hltest\n${W10}${W10}${W10}god\nnoclip\nsetpos 30 1210 -360 -40 0 0\n" ${args} --expect "${what%%,*}" "$@" \
+            && python3 tools/told_check.py whole "${OUT}/half/plane_00060.ppm" > "${OUT}/log" 2>&1 || same=1
+    fi
+    if [ ${same} = 0 ]; then echo "ok    what is in the plane of a wall, ${what}"
+    else echo "FAIL  what is in the plane of a wall, ${what}"; tail -n 5 "${OUT}/log"; fail=1; fi
+}
+in_plane software            --opt tyrquake_renderer=software
+in_plane "vulkan rasteriser" ${VK}
+in_plane "opengl, core"      --glcore --opt tyrquake_renderer=opengl
+in_plane "opengl, fixed"     --gl --opt tyrquake_renderer=opengl --opt tyrquake_gl_mode=fixed
 if half_run hl valve/maps/hltest.bsp walk "+forward\n" --frames 200 --dump 60,190 --state-check 20 \
    && ! cmp -s "${OUT}/half/walk_00060.ppm" "${OUT}/half/walk_00190.ppm" \
    && [ -s "${OUT}/half/walk_00190.ppm" ]; then

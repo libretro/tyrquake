@@ -275,7 +275,7 @@ static void R_RecursiveClipBPoly(const entity_t *e, bedge_t *pedges, mnode_t *pn
 
    /* A face in the very plane of a wall of a Half-Life level's (a sign) is
     * before it, on the side that it looks to */
-   if (!psideedges[0] && e->model->onwall) {
+   if (!psideedges[0] && e->model->onwall && e->model->halflife) {
       for (ptedge = psideedges[1]; ptedge; ptedge = ptedge->pnext)
          if (DotProduct(ptedge->v[0]->position, tplane.normal) - tplane.dist < -0.01f)
             break;

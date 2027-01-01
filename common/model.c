@@ -2588,19 +2588,71 @@ Mod_HideLiquidSides(model_t *mod)
          s->flags |= SURF_HIDDEN;
 }
 
-/* Entities of Half-Life's levels may have a face in the very plane of one of
- * the level's own, before which it is: a sign on a wall */
+/* Whether software draws a face of an entity before a wall in its very plane.
+ * A part in that plane goes behind it (R_RecursiveClipBPoly), which is before
+ * a wall that looks that way; but for an entity whose box is all on one side
+ * of the plane, where the box is counts.  In Half-Life's levels it always is
+ * before the wall: such are its signs. */
+static qboolean Mod_IsBeforeWall(const model_t *mod, const dmodel_t *bm,
+                                 const msurface_t *s, const int *same)
+{
+   const int plane = same[s->plane - mod->planes];
+   const qboolean back = (s->flags & SURF_PLANEBACK) != 0;
+   const mnode_t *node = mod->nodes;
+   vec3_t mins, maxs;
+
+   if (mod->halflife)
+      return true;
+   VectorCopy(bm->mins, mins);
+   VectorCopy(bm->maxs, maxs);
+   while (node->contents >= 0) {
+      const int side = BOX_ON_PLANE_SIDE(mins, maxs, node->plane);
+
+      if (side == 3)
+         break;
+      if (same[node->plane - mod->planes] == plane)
+         return (side == 2) == back;
+      node = node->children[side == 2];
+   }
+   return back;
+}
+
+/* Entities may have a face in the very plane of one of the level's own */
 static void Mod_MarkOnWalls(model_t *mod)
 {
    const dmodel_t *world = mod->submodels;
    const int mark = Hunk_LowMark();
-   int *first = (int *)Hunk_Alloc((mod->numplanes + world->numfaces) * sizeof(int));
-   int *next = first + mod->numplanes;
-   int i, j, k;
+   int *first = (int *)Hunk_Alloc((3 * mod->numplanes + world->numfaces) * sizeof(int));
+   int *same = first + mod->numplanes, *chain = same + mod->numplanes;
+   int *next = chain + mod->numplanes;
+   int i, j, k, heads[256];
 
+   /* (Quake's levels have a model's planes for each: the first of those that
+    * are the same stands for them) */
+   memset(heads, 0, sizeof(heads));
+   for (i = 0; i < mod->numplanes; i++) {
+      const mplane_t *p = &mod->planes[i];
+      const float dist = p->dist + 0.0f;     /* (no -0) */
+      unsigned bits;
+      int *head;
+
+      memcpy(&bits, &dist, sizeof(bits));
+      head = &heads[((bits >> 8) ^ (bits >> 16)) & 255];
+      for (k = *head; k; k = chain[k - 1])
+         if (mod->planes[k - 1].dist == p->dist
+               && mod->planes[k - 1].normal[0] == p->normal[0]
+               && mod->planes[k - 1].normal[1] == p->normal[1]
+               && mod->planes[k - 1].normal[2] == p->normal[2])
+            break;
+      same[i] = k ? k - 1 : i;
+      if (!k) {
+         chain[i] = *head;
+         *head = i + 1;
+      }
+   }
    /* (the faces of each plane, counted from one) */
    for (i = 0; i < world->numfaces; i++) {
-      const int plane = (int)(mod->surfaces[world->firstface + i].plane - mod->planes);
+      const int plane = same[mod->surfaces[world->firstface + i].plane - mod->planes];
 
       next[i] = first[plane];
       first[plane] = i + 1;
@@ -2609,7 +2661,7 @@ static void Mod_MarkOnWalls(model_t *mod)
       for (j = 0; j < mod->submodels[i].numfaces; j++) {
          msurface_t *s = &mod->surfaces[mod->submodels[i].firstface + j];
 
-         for (k = first[s->plane - mod->planes]; k; k = next[k - 1]) {
+         for (k = first[same[s->plane - mod->planes]]; k; k = next[k - 1]) {
             const msurface_t *w = &mod->surfaces[world->firstface + k - 1];
             int axis, over = 0;
 
@@ -2618,6 +2670,8 @@ static void Mod_MarkOnWalls(model_t *mod)
                      - qmax(s->mins[axis], w->mins[axis]) > 1;
             if (over >= 2 && !((s->flags ^ w->flags) & SURF_PLANEBACK)) {
                s->flags |= SURF_ONWALL;
+               if (Mod_IsBeforeWall(mod, &mod->submodels[i], s, same))
+                  s->flags |= SURF_BEFORE;
                break;
             }
          }
@@ -2784,7 +2838,7 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
          /**/
          /* set up the submodels (FIXME: this is confusing) */
          /**/
-         if (mod->halflife && mod->numsubmodels > 1)
+         if (mod->numsubmodels > 1)
             Mod_MarkOnWalls(mod);
          for (i = 0; i < mod->numsubmodels; i++) {
             bm = &mod->submodels[i];

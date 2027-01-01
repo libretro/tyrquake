@@ -54,6 +54,11 @@ elif what == 'swell':       # the box has grown, towards who looks: it is wider
                    for a, b in ((90, 137), (182, 230)))
     print('by %.1f and %.1f' % (left, right))
     ok = left > 2 and right > 2
+elif what == 'whole':       # water with no holes in it
+    holes = sum(max(pics[0][(y * W + x) * 3:(y * W + x) * 3 + 3]) < 4
+                for y in range(85, 135) for x in range(10, 310))
+    print('%d black' % holes)
+    ok = holes < 300
 elif what == 'sign':        # (the wall is much like it)
     seen = len(differ(*pics, 2, 70, 32, 150))
     print('%d of 2400 of the sign' % seen)

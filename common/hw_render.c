@@ -1978,6 +1978,15 @@ static unsigned hw_near_liquid(const hw_cut_t *poly, int n, const float *eye,
     return hw_num_indices - first;
 }
 
+/* What is in one plane with something else, a few steps nearer in depth */
+static void hw_step_nearer(float *mvp, int steps)
+{
+    int i;
+
+    for (i = 0; steps && i < 4; i++)
+        mvp[i * 4 + 2] -= mvp[i * 4 + 3] * 1e-6f * steps;
+}
+
 /* Draws indices already in the frame as the texture's kind of surface.
  * set is of moving lights, or -1. */
 static void hw_draw_surfaces(texture_t *t, int flags, int page, int set, int vb,
@@ -2013,6 +2022,8 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set, int vb,
             hw_consts_t *c = hw_new_consts(&ci);
             memcpy(c, HW_CONSTS(consts), HW_CONSTS_BASE);
             c->params[0] = alpha;
+            /* (over what is in its very plane, such as ice or a shore) */
+            hw_step_nearer(c->mvp, 2);
             if (hw_blend_count_add(vb, r->tex, ci, first, n))
                 return;
         }
@@ -2360,16 +2371,12 @@ static void hw_brush_place(const entity_t *e, float *model, vec3_t org)
     model[15] = 1.0f;
 }
 
-/* The matrix of such an entity.  Half-Life's levels have signs in the very
- * plane of a wall: such an entity is a little nearer in depth. */
-static void hw_brush_mvp(float *mvp, const entity_t *e, const float *model)
+/* The matrix of such an entity, or of its faces that are in the very plane of
+ * a wall: a little nearer (1) or further (-1) in depth than that is. */
+static void hw_brush_mvp(float *mvp, const float *model, int nearer)
 {
-    int i;
-
     hw_mat_mul(mvp, hw_viewproj, model);
-    if (e->model->onwall)
-        for (i = 0; i < 4; i++)
-            mvp[i * 4 + 2] -= mvp[i * 4 + 3] * 1e-6f;
+    hw_step_nearer(mvp, nearer);
 }
 
 static void hw_draw_glass(const entity_t *e)
@@ -2455,7 +2462,7 @@ static void hw_draw_glass(const entity_t *e)
             unsigned ci;
             hw_consts_t *c = hw_new_consts(&ci);
             hw_brush_place(e, model, org);
-            hw_brush_mvp(c->mvp, e, model);
+            hw_brush_mvp(c->mvp, model, e->model->onwall);
             hw_draw_model_decals(m, org, ci, true);
             break;
         }
@@ -2519,7 +2526,7 @@ static void hw_draw_brush_entity(entity_t *e)
     unsigned ci;
     vec3_t org;
     float model[16], mvp[16];
-    int i;
+    int i, k;
 
     if (!hm || !hm->surfs)
         return;
@@ -2550,22 +2557,30 @@ static void hw_draw_brush_entity(entity_t *e)
         R_PushDlights(m->nodes + m->hulls[0].firstclipnode);
 
     hw_drawframe++;
-    hw_brush_mvp(mvp, e, model);
-    c = hw_new_consts(&ci);
-    memcpy(c->mvp, mvp, sizeof(c->mvp));
-    c->eye_time[0] = org[0];
-    c->eye_time[1] = org[1];
-    c->eye_time[2] = org[2];
-    for (i = 0; i < m->nummodelsurfaces; i++)
-    {
-        msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
-        if (!(s->flags & SURF_HIDDEN) && (!e->look || !hw_draw_belt(hm, s, e, org, ci)))
-            hw_mark_surface(hm, s, e, org);
-    }
+    hw_brush_mvp(mvp, model, 0);
     hw_draw_motion = hw_motion_consts(e->motion_id, model, mvp, model, false, NULL);
-    hw_light_set_consts(mvp);
-    hw_liquids_of(m, org, mvp);
-    hw_flush_chains(ci);
+    /* (a wall's plane is what few have a face in, and it comes last) */
+    for (k = 0; k < (m->onwall ? 3 : 1); k++)
+    {
+        static const int which[3] = { 0, SURF_ONWALL, SURF_ONWALL | SURF_BEFORE };
+
+        hw_brush_mvp(mvp, model, k == 2 ? 1 : -k);
+        c = hw_new_consts(&ci);
+        memcpy(c->mvp, mvp, sizeof(c->mvp));
+        c->eye_time[0] = org[0];
+        c->eye_time[1] = org[1];
+        c->eye_time[2] = org[2];
+        for (i = 0; i < m->nummodelsurfaces; i++)
+        {
+            msurface_t *s = &m->surfaces[m->firstmodelsurface + i];
+            if (   (s->flags & (SURF_ONWALL | SURF_BEFORE)) == which[k] && !(s->flags & SURF_HIDDEN)
+                && (!e->look || !hw_draw_belt(hm, s, e, org, ci)))
+                hw_mark_surface(hm, s, e, org);
+        }
+        hw_light_set_consts(mvp);
+        hw_liquids_of(m, org, mvp);
+        hw_flush_chains(ci);
+    }
     hw_draw_model_decals(m, org, ci, false);
     hw_draw_motion = HW_NO_MOTION;
 }
