@@ -92,6 +92,8 @@ static struct {
 #endif
 
 #define VK_MAX_SLOTS    8
+/* a texture with levels: one set for each filter and sharpness, and as tex1 */
+#define VK_TEX_SETS     (1 + HW_FILTER_COUNT * HW_SHARP)
 #define VK_MAX_VBS      16
 #define VK_STAGING_SIZE (hw_cs ? HW_CS_DATA_SIZE : 16u * 1024u * 1024u)
 #define VK_MAX_EXTRA    64
@@ -109,7 +111,7 @@ typedef struct {
     VkImageView     view;
     /* as tex0 and as tex1, and as tex0 with the filters after the first
      * where there are levels */
-    VkDescriptorSet set[1 + HW_FILTER_COUNT];
+    VkDescriptorSet set[VK_TEX_SETS];
     int             w, h, levels;
     unsigned char   used, inited[8];
 } vk_tex_t;
@@ -154,7 +156,7 @@ static VkRenderPass     vk_pass, vk_pass_on, vk_mv_pass;   /* _on: goes on with 
 static VkDescriptorSetLayout vk_layout_ubo, vk_layout_tex[2];
 static VkPipelineLayout vk_pipe_layout;
 static VkDescriptorPool vk_desc_pool;
-static VkSampler        vk_sampler[HW_SAMPLER_COUNT];
+static VkSampler        vk_sampler[HW_SAMPLER_LEVEL(HW_FILTER_COUNT * HW_SHARP)];
 static VkPipeline       vk_pipes[HW_PIPE_COUNT], vk_mv_pipe;
 static VkPipeline       vk_motion_pipe[HW_IN_COUNT];   /* entities that moved, by HW_IN_* */
 static VkShaderModule   vk_vs[HW_IN_COUNT], vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
@@ -288,7 +290,7 @@ static void vk_tex_free(vk_tex_t *t)
 {
     if (t->set[0])
         vkf.FreeDescriptorSets(vk_dev, vk_desc_pool,
-                               t->levels > 1 ? 1 + HW_FILTER_COUNT : 2, t->set);
+                               t->levels > 1 ? VK_TEX_SETS : 2, t->set);
     if (t->view)
         vkf.DestroyImageView(vk_dev, t->view, NULL);
     if (t->image)
@@ -362,7 +364,7 @@ static int hwvk_tex_create(int w, int h, int levels, unsigned flags)
     int i;
     vk_tex_t *t;
     VkDescriptorSetAllocateInfo ai;
-    VkDescriptorSetLayout layouts[1 + HW_FILTER_COUNT];
+    VkDescriptorSetLayout layouts[VK_TEX_SETS];
 
     if (!vk_cur || levels > 8)
         return -1;
@@ -384,9 +386,9 @@ static int hwvk_tex_create(int w, int h, int levels, unsigned flags)
     memset(&ai, 0, sizeof(ai));
     ai.sType              = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
     ai.descriptorPool     = vk_desc_pool;
-    ai.descriptorSetCount = levels > 1 ? 1 + HW_FILTER_COUNT : 2;
+    ai.descriptorSetCount = levels > 1 ? VK_TEX_SETS : 2;
     ai.pSetLayouts        = layouts;
-    for (i = 0; i < 1 + HW_FILTER_COUNT; i++)
+    for (i = 0; i < VK_TEX_SETS; i++)
         layouts[i] = vk_layout_tex[i == 1];
     if (vkf.AllocateDescriptorSets(vk_dev, &ai, t->set) != VK_SUCCESS)
     {
@@ -903,6 +905,7 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
     }
 
     /* The upscaler: whether it takes this frame, and at what size. */
+    hw_sharpness(0.0f);
     if (vk_up && vk_up->get_request)
     {
         struct retro_hw_upscaler_request rq;
@@ -912,6 +915,7 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             && rq.render_height >= 16 && rq.render_height <= 8192)
         {
             hw_upscale_active = !hw_cs || hw_cs_upscaled(&rq, *pw, *ph);
+            hw_sharpness(hw_upscale_active ? rq.mip_bias : 0.0f);
         }
         if (hw_upscale_active && !hw_cs)
         {
@@ -1133,6 +1137,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     unsigned i;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
     unsigned cur_consts = ~0u;
+    int level;
 
     (void)num_verts;
     (void)num_indices;
@@ -1181,6 +1186,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                              sizeof(hw_cs->final_push), hw_cs->final_push);
         vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
     }
+    level = hw_level_filter + hw_view.sharper * HW_FILTER_COUNT;
     if (num_draws)
         vkf.CmdBindIndexBuffer(s->cmd, s->indices.buf, 0, VK_INDEX_TYPE_UINT32);
 
@@ -1218,8 +1224,8 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         {
             vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
                                       vk_pipe_layout, 1, 1, &vk_tex[d->tex0].set[
-                                          vk_tex[d->tex0].levels > 1 && hw_level_filter
-                                          ? 1 + hw_level_filter : 0], 0, NULL);
+                                          vk_tex[d->tex0].levels > 1 && level
+                                          ? 1 + level : 0], 0, NULL);
             cur_t0 = d->tex0;
         }
         if (d->tex1 != cur_t1)
@@ -1815,11 +1821,11 @@ static qboolean vk_resources_create(void)
     sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     sizes[0].descriptorCount = VK_MAX_SLOTS;
     sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    sizes[1].descriptorCount = HW_MAX_TEXTURES * (1 + HW_FILTER_COUNT) + VK_MAX_SLOTS;
+    sizes[1].descriptorCount = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS;
     memset(&dpci, 0, sizeof(dpci));
     dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets       = HW_MAX_TEXTURES * (1 + HW_FILTER_COUNT) + VK_MAX_SLOTS * 2;
+    dpci.maxSets       = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS * 2;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes    = sizes;
     if (vkf.CreateDescriptorPool(vk_dev, &dpci, NULL, &vk_desc_pool) != VK_SUCCESS)
@@ -1834,14 +1840,16 @@ static qboolean vk_resources_create(void)
     sci.maxLod       = 16.0f;
     if (vkf.CreateSampler(vk_dev, &sci, NULL, &vk_sampler[0]) != VK_SUCCESS)
         return false;
-    for (i = 0; i < HW_FILTER_COUNT; i++)
+    for (i = 0; i < HW_FILTER_COUNT * HW_SHARP; i++)
     {
+        sci.mipLodBias = HW_SHARP_BIAS(i / HW_FILTER_COUNT);
         sci.magFilter = sci.minFilter = (i & HW_FILTER_LINEAR) ? VK_FILTER_LINEAR
                                                                : VK_FILTER_NEAREST;
         sci.maxLod    = (i & HW_FILTER_NO_MIPS) ? 0.0f : 16.0f;
         if (vkf.CreateSampler(vk_dev, &sci, NULL, &vk_sampler[HW_SAMPLER_LEVEL(i)]) != VK_SUCCESS)
             return false;
     }
+    sci.mipLodBias   = 0.0f;
     sci.maxLod       = 16.0f;
     sci.magFilter    = VK_FILTER_LINEAR;
     sci.minFilter    = VK_FILTER_LINEAR;
@@ -2010,7 +2018,7 @@ static void vk_resources_destroy(void)
     if (vk_pass) vkf.DestroyRenderPass(vk_dev, vk_pass, NULL);
     if (vk_pass_on) vkf.DestroyRenderPass(vk_dev, vk_pass_on, NULL);
     if (vk_mv_pass) vkf.DestroyRenderPass(vk_dev, vk_mv_pass, NULL);
-    for (i = 0; i < HW_SAMPLER_COUNT; i++)
+    for (i = 0; i < HW_SAMPLER_LEVEL(HW_FILTER_COUNT * HW_SHARP); i++)
         if (vk_sampler[i])
             vkf.DestroySampler(vk_dev, vk_sampler[i], NULL);
     if (vk_desc_pool) vkf.DestroyDescriptorPool(vk_dev, vk_desc_pool, NULL);

@@ -90,6 +90,21 @@ void D_DrawParticle(particle_t *pparticle)
    else if (pix > d_pix_max)
       pix = d_pix_max;
 
+   if (gpu_walls.moves && gpu_walls.on
+         && GpuPixels_Room(pix * (pix << d_y_aspect_shift), GPU_PIXEL_DRAW))
+   {
+      /* (an upscaler is told which way it goes) */
+      const float by   = -r_particle_step * zi;
+      const float deep = DotProduct(pparticle->vel, r_ppn);
+      const int way    = GpuMotion_Way(
+            (DotProduct(pparticle->vel, r_pright) - (u - xcenter) * deep) * by,
+            (-DotProduct(pparticle->vel, r_pup) - (v - ycenter) * deep) * by);
+
+      for (count = 0; count < pix << d_y_aspect_shift; count++)
+         for (i = 0; i < pix; i++)
+            GpuPixels_Put(u + i, v + count, GPU_PIXEL_DRAW | color, izi, way);
+      return;
+   }
    if (gpu_walls.on)
       GpuPixels_Begin(u, v, u + pix, v + (pix << d_y_aspect_shift));
    pz = d_pzbuffer + (d_zwidth * v) + u;

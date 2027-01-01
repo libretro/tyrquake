@@ -92,6 +92,20 @@ void D_DrawFenceSpans(espan_t *pspans);
 struct hl_look_s;
 extern int d_polyset_holes;
 extern int d_polyset_over;	/* of ALIAS_MIX */
+
+/* For an upscaler, a model that has another shape than in the last view: the
+ * poses it is and was between, and what takes the way of a vertex, in their
+ * units, to pixels times z, and to z.  @of: the vertices it is drawn from, or
+ * NULL for one that has not. */
+typedef struct polyset_bend_s {
+    const void *of;
+    const trivertx_t *now[2], *was[2];
+    float now_blend, was_blend;
+    float to[3][3];
+} polyset_bend_t;
+extern polyset_bend_t d_polyset_bend;
+extern float ziscale;	/* (r_alias.c) */
+extern float r_particle_step;	/* seconds that they last went (r_part.c) */
 int  D_MixStart(const struct hl_look_s *look);
 byte D_MixOver(byte texel, byte there);
 extern qboolean d_polyset_own;

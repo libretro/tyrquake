@@ -104,7 +104,7 @@ typedef struct gpu_pixel_s {
     unsigned what;		/* the colour, what to do, and the depth << 16 */
 } gpu_pixel_t;
 /* What to do: where nothing is nearer, */
-#define GPU_PIXEL_DRAW   0u		/* it is drawn */
+#define GPU_PIXEL_DRAW   0u		/* it is drawn, and goes the way @over */
 #define GPU_PIXEL_DARKEN (1u << 8)	/* what is there is darkened */
 #define GPU_PIXEL_TINT   (2u << 8)	/* r_tinttab has what becomes of it */
 #define GPU_PIXEL_OVER   (3u << 8)	/* r_overtab does */
@@ -136,6 +136,7 @@ typedef struct gpu_tri_s {
     unsigned frac_step;
     float normal_step[3];
     unsigned model;
+    float way[2];		/* an upscaler's: see d_polyset_bend */
 } gpu_tri_t;
 
 /* and what it is a part of.  Where things are is where in the texels. */
@@ -216,6 +217,9 @@ typedef struct gpu_walls_s {
     qboolean moves;
     unsigned motion;
     float jitter[2];
+    /* How much smaller a texture's level is taken for the size of what comes
+     * out of it: 1, or less */
+    float sharp;
 } gpu_walls_t;
 
 extern gpu_walls_t gpu_walls;
@@ -241,12 +245,24 @@ void GpuWalls_Gone(const void *data, int size);
  * written for cs_motion.frag: 12 floats each, GPU_MOTIONS of them at most.
  * False: there is no last view to tell it by. */
 #define GPU_MOTIONS 256
-void GpuMotion_Begin(const float *jitter);
+/* A model whose shape changes has moved as well: the two poses it stands
+ * between (where in it they are), and how far it is from the first.  Comes
+ * back as it was in the last view. */
+typedef struct gpu_pose_s {
+    const void *model;
+    int pose[2];
+    float blend;
+} gpu_pose_t;
+void GpuMotion_Begin(const float *jitter, float sharp);
 void GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
-		      const float *origin);
+		      const float *origin, gpu_pose_t *pose);
 #define GpuMotion_Level() (gpu_walls.motion = 0)
+/* Small things, by how many pixels further back they were than what stands
+ * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over. */
+int GpuMotion_Way(float x, float y);
 qboolean GpuMotion_End(float *out);
 void GpuMotion_Lost(void);	/* no view this time */
+void GpuMotion_Forget(void);	/* other models may be where they were */
 
 /* A surface with the globals D_DrawSpans goes by.  False: draw it here. */
 qboolean GpuWalls_Surface(const espan_t *spans, struct surfcache_s *cache,

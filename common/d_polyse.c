@@ -395,6 +395,33 @@ static void D_DrawSubdiv(void)
 }
 
 
+polyset_bend_t d_polyset_bend;
+static float polyset_way[2];
+
+/* How much further the middle of a triangle came than the model that it is of,
+ * because that has another shape than in the last view: in pixels, back */
+static void D_PolysetBend(const mtriangle_t *tri)
+{
+   const polyset_bend_t *b = &d_polyset_bend;
+   float by[3] = { 0.0f, 0.0f, 0.0f }, to[3], zi;
+   int i, k;
+
+   for (i = 0; i < 3; i++)
+   {
+      const int v = tri->vertindex[i];
+
+      for (k = 0; k < 3; k++)
+         by[k] += b->was[0][v].v[k] - b->now[0][v].v[k]
+            + b->was_blend * (b->was[1][v].v[k] - b->was[0][v].v[k])
+            - b->now_blend * (b->now[1][v].v[k] - b->now[0][v].v[k]);
+   }
+   for (i = 0; i < 3; i++)
+      to[i] = DotProduct(b->to[i], by) / 3.0f;
+   zi = ((float)r_p0[5] + (float)r_p1[5] + (float)r_p2[5]) / 3.0f / ziscale;
+   polyset_way[0] = (to[0] - ((r_p0[0] + r_p1[0] + r_p2[0]) / 3.0f - xcenter) * to[2]) * zi;
+   polyset_way[1] = (to[1] - ((r_p0[1] + r_p1[1] + r_p2[1]) / 3.0f - ycenter) * to[2]) * zi;
+}
+
 /*
 ================
 D_DrawNonSubdiv
@@ -409,7 +436,11 @@ static void D_DrawNonSubdiv(void)
    finalvert_t *pfv = r_affinetridesc.pfinalverts;
    mtriangle_t *ptri = r_affinetridesc.ptriangles;
    int lnumtriangles = r_affinetridesc.numtriangles;
+   /* (not those that were cut at the edge of the view: they have vertices of
+    * their own) */
+   const qboolean bends = d_polyset_bend.of && d_polyset_bend.of == pfv;
 
+   polyset_way[0] = polyset_way[1] = 0.0f;
    for (i = 0; i < lnumtriangles; i++, ptri++)
    {
       finalvert_t *index0 = pfv + ptri->vertindex[0];
@@ -444,6 +475,9 @@ static void D_DrawNonSubdiv(void)
       r_p2[3] = index2->v[3];
       r_p2[4] = index2->v[4];
       r_p2[5] = index2->v[5];
+
+      if (bends)
+         D_PolysetBend(ptri);
 
       if (r_phongshading.value) {
          r_n0[0] = index0->n[0]; r_n0[1] = index0->n[1]; r_n0[2] = index0->n[2];
@@ -1868,6 +1902,8 @@ static void D_PolysetHandTriangle(void)
    t.normal_step[1] = r_nystepx;
    t.normal_step[2] = r_nzstepx;
    t.model          = 0;
+   t.way[0]         = polyset_way[0];
+   t.way[1]         = polyset_way[1];
    if (GpuRows_Tri((high + 1) * (wide / GPU_ROW_PIECE + 2), &t))
       return;
    polyset_rows = false;

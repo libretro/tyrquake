@@ -192,6 +192,9 @@ static bool up_get_request(void *h, struct retro_hw_upscaler_request *rq)
    t = getenv("HL_UPSCALE_LEAST");
    rq->min_render_width = rq->min_render_height = t && atoi(t) > 16 ? (unsigned)atoi(t) : 16;
    rq->max_render_width = 8192; rq->max_render_height = 8192;
+   /* HL_UPSCALE_BIAS: 0 for a frontend that asks for no sharper textures */
+   t = getenv("HL_UPSCALE_BIAS");
+   rq->mip_bias = t ? (float)atof(t) : -2.0f;
    return true;
 }
 /* As the frontend does, only the pointer is kept here; what it points

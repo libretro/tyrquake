@@ -40,10 +40,15 @@ int ubasestep, errorterm, erroradjustup, erroradjustdown;
 D_MipLevelForScale
 =============
 */
+#define SHARP_TEXELS (1u << 20)	/* sent in a frame */
 static int D_MipLevelForScale(float scale)
 {
    int lmiplevel;
 
+   /* (an upscaler makes more of a texture than there are pixels here; not
+    * where a frame has enough that is new already) */
+   if (gpu_walls.moves && gpu_walls.texels_used < SHARP_TEXELS)
+      scale /= gpu_walls.sharp;
    if (scale >= d_scalemip[0])
       lmiplevel = 0;
    else if (scale >= d_scalemip[1])
@@ -151,7 +156,7 @@ static void D_CalcGradients(msurface_t *pface)
 #define D_SurfMoves(e) do { \
 	if (gpu_walls.moves) \
 	    GpuMotion_Entity((e)->motion_id, entity_rotation[0], \
-		entity_rotation[1], entity_rotation[2], (e)->origin); } while (0)
+		entity_rotation[1], entity_rotation[2], (e)->origin, NULL); } while (0)
 
 /*
 ==============

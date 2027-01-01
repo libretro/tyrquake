@@ -260,12 +260,21 @@ void hw_render_context_lost(void);
  * device needs to write motion vectors. */
 typedef struct hw_view_s {
     float jitter[2];       /* in pixels of the rendered image */
+    float sharp;           /* 1, or how much smaller a level of a texture is
+                            * to be than fits these pixels (hw_sharpness) */
+    int   sharper;         /* the same: this many of HW_SHARP's */
     float reproject[16];   /* this frame's clip space to last frame's */
     qboolean valid;        /* a 3D view was drawn this frame */
     qboolean reset;        /* history is not usable (new level, cut) */
 } hw_view_t;
 
 extern hw_view_t hw_view;
+
+/* The bias of an upscaler's request (mip_bias), 0 for none.  A device has a
+ * sampler for each of these, HW_SHARP_BIAS(0) is none. */
+#define HW_SHARP 4
+#define HW_SHARP_BIAS(i) ((i) ? -0.5f - 0.5f * (float)(i) : 0.0f)
+void hw_sharpness(float bias);
 
 /* The next of the offsets that a view goes through */
 void hw_jitter_next(void);

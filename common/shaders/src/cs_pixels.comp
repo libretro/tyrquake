@@ -41,6 +41,9 @@ void main()
         return;
     if (how == 0u || (what & 2048u) != 0u)
         depth = what & 0xffff0000u;
+    /* (which has the way that a particle goes: cs_motion.frag) */
+    if (how == 0u)
+        depth |= (((uv >> 11) & 31u) | ((uv >> 27) << 5)) << 8;
     if (how == 1u)
         color = (data[pc.b.x + (there >> 2)] >> ((there & 3u) * 8u)) & 255u;
     else if (how == 2u)

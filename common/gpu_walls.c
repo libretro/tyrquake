@@ -28,6 +28,11 @@ static unsigned walls_rest;
 
 extern surfcache_t *sc_base;
 extern int sc_size;
+
+/* Textures are as sharp as an upscaler would have them for as long as what is
+ * seen of them fits the surface cache, and a frame does not build too many. */
+static float walls_sharp = 1.0f;
+static unsigned cache_seen;
 extern byte palmap2[64][64][64];
 extern unsigned d_8to24table[256];
 extern surfcache_t *pcurrentcache;
@@ -161,6 +166,7 @@ GpuWalls_Begin(const gpu_frame_t *frame)
     gpu_walls.warp = gpu_walls.moves = false;
     gpu_walls.motion = 0;
     gpu_walls.jitter[0] = gpu_walls.jitter[1] = 0.0f;
+    gpu_walls.sharp = 1.0f;
     gpu_walls.on = !walls_rest && pixels_z && vid.colormap;
     if (walls_rest)
 	walls_rest--;
@@ -232,6 +238,7 @@ GpuWalls_Picture(void)
 void
 GpuWalls_Forget(void)
 {
+    GpuMotion_Forget();
     if (!++walls_copy)
 	walls_copy = 1;
     num_more = more_used = 0;
@@ -502,6 +509,8 @@ Walls_Block(const espan_t *spans, surfcache_t *cache, unsigned flags, int over,
     s->look      = look;
     if (!Walls_Spans(spans))
 	goto full;
+    if (cache->gpu_frame != walls_frame)
+	cache_seen += (unsigned)cache->size;
     cache->gpu_frame = walls_frame;
     return true;
 full:
@@ -1535,6 +1544,7 @@ typedef struct entity_was_s {
     int id;			/* 0: free */
     unsigned frame, motion;
     float axes[3][3], origin[3];
+    gpu_pose_t pose;
 } entity_was_t;
 #define ENTITIES_WAS 1024
 #define ENTITY_PROBE 8
@@ -1547,12 +1557,16 @@ typedef struct eye_s {
 
 static entity_was_t entities_was[ENTITIES_WAS];
 static double motions[GPU_MOTIONS][3][4];	/* the world now to then */
+static float ways[GPU_MOTIONS][2];		/* and so many pixels more */
+static struct { unsigned frame; short x, y; unsigned char step, motion; } way_known[512];
 static unsigned num_motions, motion_frame;
 static eye_t eye_was;
 static const model_t *eye_level;	/* NULL: there was no view */
+static gpu_pose_t held_was;	/* what rides with the eye */
+static unsigned held_frame;
 
 void
-GpuMotion_Begin(const float *jitter)
+GpuMotion_Begin(const float *jitter, float sharp)
 {
     if (!gpu_walls.on)
 	return;
@@ -1561,19 +1575,39 @@ GpuMotion_Begin(const float *jitter)
     gpu_walls.jitter[1] = jitter[1];
     num_motions         = 2;
     motion_frame++;
+    if (cache_seen > (unsigned)sc_size / 10 * 7)
+	walls_sharp *= 1.2f;
+    else if (cache_seen < (unsigned)sc_size / 10 * 4)
+	walls_sharp /= 1.2f;
+    walls_sharp     = qclamp(walls_sharp, sharp, 1.0f);
+    gpu_walls.sharp = walls_sharp;
+    cache_seen      = 0;
 }
 
 void
 GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
-		 const float *origin)
+		 const float *origin, gpu_pose_t *pose)
 {
     const unsigned hash = ((unsigned)id * 2654435761u) % ENTITIES_WAS;
     entity_was_t *e = NULL, was;
     float leap = 0.0f;
+    gpu_pose_t now;
     int i, j;
 
     gpu_walls.motion = id == -1 ? 1u << 24 : 0;
-    if (!gpu_walls.moves || id <= 0)
+    if (!gpu_walls.moves)
+	return;
+    memset(&now, 0, sizeof(now));
+    if (pose)
+	now = *pose;
+    if (id == -1) {
+	if (pose && held_was.model == now.model && motion_frame - held_frame <= 1)
+	    *pose = held_was;
+	if (held_frame != motion_frame)
+	    held_was = now;
+	held_frame = motion_frame;
+    }
+    if (id <= 0)
 	return;
     for (i = 0; i < ENTITY_PROBE; i++) {
 	entity_was_t *s = &entities_was[(hash + (unsigned)i) % ENTITIES_WAS];
@@ -1595,6 +1629,7 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
     e->id     = id;
     e->frame  = motion_frame;
     e->motion = 0;
+    e->pose   = now;
     for (i = 0; i < 3; i++) {
 	e->axes[0][i] = x[i];
 	e->axes[1][i] = y[i];
@@ -1603,9 +1638,16 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
 	leap += (float)fabs(was.origin[i] - origin[i]);
     }
     if (was.id != id || motion_frame - was.frame != 1 || leap > ENTITY_LEAP
-	|| num_motions == GPU_MOTIONS
-	|| (leap == 0.0f && !memcmp(was.axes, e->axes, sizeof(was.axes))))
+	|| num_motions == GPU_MOTIONS)
 	return;
+    if (was.pose.model != now.model)
+	was.pose = now;		/* another in its place */
+    if (leap == 0.0f && !memcmp(was.axes, e->axes, sizeof(was.axes))
+	&& was.pose.pose[0] == now.pose[0] && was.pose.pose[1] == now.pose[1]
+	&& (was.pose.blend == now.blend || now.pose[0] == now.pose[1]))
+	return;
+    if (pose)
+	*pose = was.pose;
     /* Along its axes now is along its axes then */
     for (i = 0; i < 3; i++) {
 	double *row = motions[num_motions][i];
@@ -1618,7 +1660,41 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
 	    row[3] -= row[j] * origin[j];
 	}
     }
+    ways[num_motions][0] = ways[num_motions][1] = 0.0f;
     e->motion = gpu_walls.motion = num_motions++ << 24;
+}
+
+int
+GpuMotion_Way(float x, float y)
+{
+    const float far_off = qmax((float)fabs(x), (float)fabs(y));
+    int step = far_off < 3.0f ? 1 : far_off < 8.0f ? 2 : far_off < 20.0f ? 4 : 8;
+
+    if (!gpu_walls.moves || far_off < 0.25f || !(far_off < 2000.0f))
+	return 0;
+    for (; step <= 64; step *= 2) {	/* halves of a pixel */
+	const int qx = (int)floor(x * 2.0f / step + 0.5f);
+	const int qy = (int)floor(y * 2.0f / step + 0.5f);
+	unsigned i = ((unsigned)qx * 73u + (unsigned)qy * 1031u + (unsigned)step) & 511;
+
+	for (; way_known[i].frame == motion_frame; i = (i + 1) & 511)
+	    if (way_known[i].x == qx && way_known[i].y == qy && way_known[i].step == step)
+		return way_known[i].motion;
+	if (num_motions == GPU_MOTIONS)
+	    continue;			/* one that is about the same */
+	way_known[i].frame  = motion_frame;
+	way_known[i].x      = (short)qx;
+	way_known[i].y      = (short)qy;
+	way_known[i].step   = (unsigned char)step;
+	way_known[i].motion = (unsigned char)num_motions;
+	memset(motions[num_motions], 0, sizeof(motions[0]));
+	motions[num_motions][0][0] = motions[num_motions][1][1] = 1.0;
+	motions[num_motions][2][2] = 1.0;
+	ways[num_motions][0] = qx * step * 0.5f;
+	ways[num_motions][1] = qy * step * 0.5f;
+	return (int)num_motions++;
+    }
+    return 0;
 }
 
 /* A pixel at x and y of the view, and 1/z, is a point of the world times 1/z;
@@ -1646,6 +1722,7 @@ GpuMotion_End(float *out)
     e->yscale  = yscale;
 
     memset(motions[0], 0, 2 * sizeof(motions[0]));
+    memset(ways[0], 0, 2 * sizeof(ways[0]));
     for (i = 0; i < 3; i++) {
 	motions[0][i][i] = 1.0;
 	now[i][0] = e->vright[i] / (double)xscale;
@@ -1675,8 +1752,8 @@ GpuMotion_End(float *out)
 		in[2][j] += was[k][j] * last.vpn[k];
 	    }
 	for (j = 0; j < 4; j++) {
-	    out[j]     = (float)(in[0][j] + (last.xcenter + jx) * in[2][j]);
-	    out[4 + j] = (float)(in[1][j] + (last.ycenter + jy) * in[2][j]);
+	    out[j]     = (float)(in[0][j] + (last.xcenter + jx + ways[n][0]) * in[2][j]);
+	    out[4 + j] = (float)(in[1][j] + (last.ycenter + jy + ways[n][1]) * in[2][j]);
 	    out[8 + j] = (float)in[2][j];
 	}
     }
@@ -1687,5 +1764,13 @@ GpuMotion_End(float *out)
 void
 GpuMotion_Lost(void)
 {
+    eye_level = NULL;
+}
+
+void
+GpuMotion_Forget(void)
+{
+    memset(entities_was, 0, sizeof(entities_was));
+    memset(&held_was, 0, sizeof(held_was));
     eye_level = NULL;
 }

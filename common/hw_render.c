@@ -4162,6 +4162,12 @@ static void hw_shutdown(void)
     g_rhi_hw_raster = false;
 }
 
+void hw_sharpness(float bias)
+{
+    hw_view.sharper = bias > -0.75f ? 0 : bias > -1.25f ? 1 : bias > -1.75f ? 2 : 3;
+    hw_view.sharp   = (float)pow(2.0, HW_SHARP_BIAS(hw_view.sharper));
+}
+
 void hw_jitter_next(void)
 {
     /* Halton (2, 3), a cycle of 16. */

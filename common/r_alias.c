@@ -1425,6 +1425,51 @@ nolerp:
    return 0.0f;
 }
 
+static const trivertx_t *alias_poses[2];	/* (R_AliasSetupFrame's) */
+static float alias_blend;
+
+/* For an upscaler: where the model was, and what shape it had */
+static void
+R_AliasMoves(const entity_t *e, aliashdr_t *pahdr, const finalvert_t *verts)
+{
+   polyset_bend_t *bend = &d_polyset_bend;
+   float scale[3], origin[3];
+   gpu_pose_t pose, now;
+   vec3_t left;
+   int i;
+
+   VectorCopy(alias_right, left);
+   VectorInverse(left);
+   now.model = e->model;
+   now.blend = alias_blend;
+   for (i = 0; i < 2; i++)
+      now.pose[i] = (int)((const byte *)alias_poses[i] - (const byte *)pahdr);
+   pose = now;
+   GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, alias_forward,
+         left, alias_up, r_entorigin, &pose);
+   if (pose.pose[0] == now.pose[0] && pose.pose[1] == now.pose[1]
+         && (pose.blend == now.blend || now.pose[0] == now.pose[1]))
+      return;
+
+   R_AliasScale(e, pahdr, scale, origin);
+   for (i = 0; i < 3; i++)
+   {
+      const float *axis = i == 0 ? alias_forward : i == 1 ? left : alias_up;
+
+      bend->to[0][i] = DotProduct(axis, vright) * scale[i] * aliasxscale;
+      bend->to[1][i] = -DotProduct(axis, vup) * scale[i] * aliasyscale;
+      bend->to[2][i] = DotProduct(axis, vpn) * scale[i];
+   }
+   for (i = 0; i < 2; i++)
+   {
+      bend->now[i] = alias_poses[i];
+      bend->was[i] = (const trivertx_t *)((const byte *)pahdr + pose.pose[i]);
+   }
+   bend->now_blend = now.blend;
+   bend->was_blend = pose.blend;
+   bend->of        = verts;
+}
+
 /*
 =================
 R_AliasSetupFrame
@@ -1435,9 +1480,10 @@ set r_apverts
 void
 R_AliasSetupFrame(entity_t *e, aliashdr_t *pahdr)
 {
-   const trivertx_t *poses[2];
+   const trivertx_t **poses = alias_poses;
    float blend = R_AliasPoses(e, pahdr, poses);
 
+   alias_blend = blend;
    if (poses[0] == poses[1])
       r_apverts = (trivertx_t *)poses[0];
    else
@@ -1505,20 +1551,14 @@ void R_AliasDrawModel(entity_t *e, alight_t *plighting)
 
    R_AliasSetupSkin(e, pahdr);
    R_AliasSetUpTransform(e, pahdr, e->trivial_accept);
-   if (gpu_walls.moves)
-   {
-      vec3_t left;
-
-      VectorCopy(alias_right, left);
-      VectorInverse(left);
-      GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, alias_forward,
-            left, alias_up, r_entorigin);
-   }
    own = R_AliasOwnLight(e, &light);
    R_AliasSetupLighting(&light, e->origin);
    if (own)
       r_plightvec[0] = r_plightvec[1] = r_plightvec[2] = 0;
    R_AliasSetupFrame(e, pahdr);
+   d_polyset_bend.of = NULL;
+   if (gpu_walls.moves)
+      R_AliasMoves(e, pahdr, pfinalverts);
 
    if (!e->colormap)
    {

@@ -634,6 +634,57 @@ for how in disabled enabled; do
 done
 motion_same vulkan "150 220 400" "${OUT}/way_disabled" "${OUT}/way_enabled"
 rm -f "${OUT}"/way_*
+# And where the zombies' arms and the sparks were, which few pixels are of.
+for raw in "" 1; do
+    rm -rf "${OUT}/save"
+    env ${raw:+HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1} "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" \
+        --quiet --save "${OUT}/save" ${MOVING} --opt tyrquake_compute_rendering=enabled \
+        --dump 304,305,309,310 --out "${OUT}/arms${raw}" > /dev/null 2>&1
+done
+for f in 305 310; do
+    if python3 tools/motion_check.py "${OUT}/arms_00$((f-1)).ppm" "${OUT}/arms_00${f}.ppm" \
+           "${OUT}/arms1_00${f}.mv" 3000 > "${OUT}/log" 2>&1; then
+        echo "ok    motion, where things were, compute, frame ${f}"
+    else
+        echo "FAIL  motion, where things were, compute, frame ${f}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+done
+rm -f "${OUT}"/arms*
+# An upscaler makes more of the textures than the picture has pixels for, and
+# asks for them to be as sharp as that.
+CFG_IS="${CFG}"
+CFG="scr_conspeed 9999\nr_fullbright 1\nr_drawviewmodel 0\nmap e1m1\n${W10}${W10}${W10}${W10}noclip\nnotarget\nsetpos 480 -200 118 5 70 0\n"
+for how in disabled enabled; do
+    for bias in 0 -2; do
+        run "sharper textures, compute ${how}, bias ${bias}" "HL_UPSCALE_BIAS=${bias}" ${VK} \
+            --upscale 320x240 --opt tyrquake_resolution=320x240 \
+            --opt tyrquake_compute_rendering=${how} --frames 117 \
+            --dump 100,101,102,103 --out "${OUT}/sharp${bias}"
+    done
+    if python3 - "${OUT}/sharp0" "${OUT}/sharp-2" > "${OUT}/log" 2>&1 <<'EOF'
+import sys
+def detail(name):
+    d = 0
+    for f in range(100, 104):
+        p = open("%s_%05d.ppm" % (name, f), "rb").read()[-320 * 240 * 3:]
+        d += sum(abs(p[i] - p[i + 3]) for i in range(0, 320 * 200 * 3, 3) if i % 960 < 950)
+    return d
+was, now = detail(sys.argv[1]), detail(sys.argv[2])
+print("detail %d, and %d where it is asked for" % (was, now))
+sys.exit(not now > was * 1.01)
+EOF
+    then
+        echo "ok    sharper textures for the upscaler, compute ${how}"
+    else
+        echo "FAIL  sharper textures for the upscaler, compute ${how}"
+        cat "${OUT}/log"
+        fail=1
+    fi
+    rm -f "${OUT}"/sharp*
+done
+CFG="${CFG_IS}"
 
 # The same of Direct3D 12, whose upscaler is another; and its sizes.
 dx12_motion() {

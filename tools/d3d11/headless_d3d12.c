@@ -441,6 +441,8 @@ static bool hld_up_request(void *h, struct retro_hw_upscaler_request *rq)
    rq->output_height    = hld_up_h * 2;
    rq->min_render_width = rq->min_render_height = 16;
    rq->max_render_width = rq->max_render_height = 8192;
+   t = getenv("HL_UPSCALE_BIAS");
+   rq->mip_bias = t ? (float)atof(t) : -2.0f;
    return true;
 }
 static void hld_up_inputs(void *h, const struct retro_hw_upscaler_inputs *in)

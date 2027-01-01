@@ -174,7 +174,12 @@ The draw path is everything `retro_run` reaches while a level plays.
   of a pixel (`R_CenterView`), and what it draws of an entity carries that
   one's number in the picture's bits 8 to 15, by which `cs_motion.frag` finds
   out where it was (`GpuMotion_*`); `tools/motion_same.py` holds that against
-  the rasteriser's motion.  Its size stays the core option's.
+  the rasteriser's motion.  A triangle of a model in another pose has a way of
+  its own on top (`d_polyset_bend`), and particles share numbers by the way
+  they go (`GpuMotion_Way`).  Its size stays the core option's.  How much
+  sharper the textures are to be (`hw_sharpness`) is the rasteriser's samplers'
+  to see to, and here the mip level's, for as long as the surface cache and
+  what a frame may send have room.
 - **The compute renderer fills the view on the GPU** (`gpu_walls.c`,
   `cs_spans.comp`): the CPU finds out what is seen where and hands over the
   spans.  Whatever still draws over the view on the CPU, or reads it or its

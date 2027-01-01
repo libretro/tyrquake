@@ -61,6 +61,7 @@ static const GUID d12_iid_rootsig   = { 0xc54a6b66, 0x72df, 0x4ee8, { 0x8b, 0xe5
 
 #define D12_MAX_SLOTS    8
 #define D12_MAX_VBS      16
+#define D12_SAMPLERS     HW_SAMPLER_LEVEL(HW_FILTER_COUNT * HW_SHARP)
 #define D12_STAGING_SIZE (hw_cs ? HW_CS_DATA_SIZE : 16u * 1024u * 1024u)
 #define D12_MAX_EXTRA    64
 #define D12_VIEWS        (HW_MAX_TEXTURES * 2)  /* as many in use as let go of */
@@ -631,6 +632,7 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         return false;
     d12_ring++;
 
+    hw_sharpness(0.0f);
     if (d12_up && d12_up->get_request)
     {
         struct retro_hw_upscaler_request rq;
@@ -640,6 +642,7 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             && rq.render_height >= 16 && rq.render_height <= 8192)
         {
             hw_upscale_active = !hw_cs || hw_cs_upscaled(&rq, *pw, *ph);
+            hw_sharpness(hw_upscale_active ? rq.mip_bias : 0.0f);
         }
         if (hw_upscale_active && !hw_cs)
         {
@@ -918,7 +921,9 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                     d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[d->tex0].view));
             ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 3,
                     d12_gpu(d12_sampler_heap, d12_sampler_size, (unsigned)
-                            HW_SAMPLER(d12_tex[d->tex0].levels, d12_tex[d->tex0].linear)));
+                            HW_SAMPLER(d12_tex[d->tex0].levels, d12_tex[d->tex0].linear)
+                            + (d12_tex[d->tex0].levels > 1
+                               ? hw_view.sharper * HW_FILTER_COUNT : 0)));
             cur_t0 = d->tex0;
         }
         if (d->tex1 != cur_t1)
@@ -1357,7 +1362,7 @@ static qboolean d12_resources_create(void)
     d12_rtv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     d12_dsv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
     d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D12_VIEWS + D12_MAX_SLOTS, true);
-    d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, HW_SAMPLER_COUNT, true);
+    d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D12_SAMPLERS, true);
     d12_rtv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D12_MAX_SLOTS * 2, false);
     d12_dsv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D12_MAX_SLOTS, false);
     if (!d12_srv_heap || !d12_sampler_heap || !d12_rtv_heap || !d12_dsv_heap)
@@ -1369,14 +1374,16 @@ static qboolean d12_resources_create(void)
     sd.ComparisonFunc = D3D12_COMPARISON_FUNC_NEVER;
     sd.MaxLOD         = D3D12_FLOAT32_MAX;
     ID3D12Device_CreateSampler(d12_dev, &sd, d12_cpu(d12_sampler_heap, d12_sampler_size, 0));
-    for (i = 0; i < HW_FILTER_COUNT; i++)
+    for (i = 0; i < HW_FILTER_COUNT * HW_SHARP; i++)
     {
+        sd.MipLODBias = HW_SHARP_BIAS(i / HW_FILTER_COUNT);
         sd.Filter = (i & HW_FILTER_LINEAR) ? D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT
                                            : D3D12_FILTER_MIN_MAG_MIP_POINT;
         sd.MaxLOD = (i & HW_FILTER_NO_MIPS) ? 0.0f : D3D12_FLOAT32_MAX;
         ID3D12Device_CreateSampler(d12_dev, &sd,
                 d12_cpu(d12_sampler_heap, d12_sampler_size, HW_SAMPLER_LEVEL(i)));
     }
+    sd.MipLODBias = 0.0f;
     sd.MaxLOD   = D3D12_FLOAT32_MAX;
     sd.Filter   = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
     sd.AddressU = sd.AddressV = sd.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;

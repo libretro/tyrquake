@@ -46,11 +46,11 @@ hw_cs_t *hw_cs;
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
 #define CS_TEXELS_SIZE (8u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
-#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u)
+#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u + 16u)
 #define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
-#define CS_MODELS  (CS_TRIS + GPU_TRIS * 32u)
+#define CS_MODELS  (CS_TRIS + GPU_TRIS * 40u)
 #define CS_OVERS   (CS_MODELS + GPU_MODELS * 96u)
-#define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u)
+#define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u - 16u)
 #define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */
 #define CS_PIXELS_COUNT ((HW_CS_DATA_SIZE - CS_PIXELS) / 8u)
 
@@ -309,7 +309,7 @@ Cs_BeginFrame(void)
     GpuWalls_Begin(&f);
     if (hw_upscale_active) {
 	hw_jitter_next();
-	GpuMotion_Begin(hw_view.jitter);
+	GpuMotion_Begin(hw_view.jitter, hw_view.sharp);
     }
 }
 
@@ -386,9 +386,17 @@ Cs_EndFrame(void)
     cs_in_frame = false;
     GpuWalls_Cut();
     hw_view.valid = cs_seen && gpu_walls.on && gpu_walls.moves && !gpu_layer.whole;
-    if (hw_view.valid)
-	hw_view.reset = !GpuMotion_End((float *)(cs.data + CS_MOTIONS));
-    else
+    if (hw_view.valid) {
+	unsigned *at = (unsigned *)(cs.data + CS_MOTIONS);
+
+	hw_view.reset = !GpuMotion_End((float *)at);
+	/* (a view that ripples is where the rows were noted) */
+	at += GPU_MOTIONS * 12;
+	at[0] = CS_ROWS_AT / 4u;
+	at[1] = CS_TRIS / 4u;
+	at[2] = CS_MODELS / 4u;
+	at[3] = cs_forgot && !cs_view ? CS_VIEW : 0;
+    } else
 	GpuMotion_Lost();
     GpuWalls_End();
 
