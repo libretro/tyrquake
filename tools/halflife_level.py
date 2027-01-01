@@ -33,7 +33,7 @@ import sys
 
 LUMPS = 15
 ENT, PLANES, TEX, VERT, VIS, NODES, TEXINFO, FACES, LIGHT = range(9)
-MODELS = 14
+EDGES, SURFEDGES, MODELS = 12, 13, 14
 FENCE = b"{hltest"
 BELT = b"scroll1"
 
@@ -264,6 +264,41 @@ def sky_box(out):
 
 
 TANK = 50                   # one of e1m1's models, a trigger of 54 x 30 x 62
+SIGN = 55                   # and another
+
+
+def move_model(lumps, faces, model, by):
+    """One of a level's models, in another place: its faces, points and planes,
+    and a box as large as it is (Quake's are one smaller, Half-Life's are not)"""
+    planes, points = bytearray(lumps[PLANES]), bytearray(lumps[VERT])
+    at = model * 64
+    box = struct.unpack("<6f", lumps[MODELS][at:at + 24])
+    first, count = struct.unpack("<ii", lumps[MODELS][at + 56:at + 64])
+    lumps[MODELS] = (lumps[MODELS][:at] + struct.pack("<6f", *(
+                         v + by[i % 3] + (1 if i > 2 else -1) for i, v in enumerate(box)))
+                     + lumps[MODELS][at + 24:])
+    moved = set()
+    for f in range(first, first + count):
+        plane, side, edge, edges = struct.unpack("<HHiH", faces[f * 20:f * 20 + 10])
+        for e in range(edge, edge + edges):
+            n = struct.unpack("<i", lumps[SURFEDGES][e * 4:e * 4 + 4])[0]
+            moved.update(struct.unpack("<HH", lumps[EDGES][abs(n) * 4:abs(n) * 4 + 4]))
+        p = list(struct.unpack("<4fi", planes[plane * 20:plane * 20 + 20]))
+        p[3] += sum(p[i] * by[i] for i in range(3))
+        new = struct.pack("<4fi", *p)
+        # (a plane that is there already is that one)
+        for plane in range(len(planes) // 20):
+            q = struct.unpack("<4f", planes[plane * 20:plane * 20 + 16])
+            if max(abs(a - b) for a, b in zip(p, q)) < 0.001:
+                break
+        else:
+            plane = len(planes) // 20
+            planes += new
+        faces[f * 20:f * 20 + 2] = struct.pack("<H", plane)
+    for v in moved:
+        p = struct.unpack("<3f", points[v * 12:v * 12 + 12])
+        points[v * 12:v * 12 + 12] = struct.pack("<3f", *(a + b for a, b in zip(p, by)))
+    lumps[PLANES], lumps[VERT] = bytes(planes), bytes(points)
 
 
 def main():
@@ -354,6 +389,8 @@ def main():
         faces[f * 20 + 10:f * 20 + 12] = struct.pack("<h", len(info) // 40)
         info += info[t * 40:t * 40 + 32] + struct.pack("<ii", water, 1)
     lumps[TEXINFO] = bytes(info)
+    # and one is a sign, its face in the plane of the wall at x 384
+    move_model(lumps, faces, SIGN, (8, -912, 16))
     lumps[FACES] = bytes(faces)
     lumps[LIGHT] = bytes(v for b in lumps[LIGHT] for v in (b, b, b))
     # (a list longer than any one word of a script may be; and what only

@@ -799,6 +799,21 @@ static void Command(hl_edict_t *e)
 	     eng.cmd_argc() > 3 ? eng.cmd_argv(3) : "*2");
 	return;
     }
+    /* the glass is the level's sign (halflife_level.py), where that is */
+    if (Same(eng.cmd_argv(0), "test_sign")) {
+	static const float at[3];
+	int i;
+	for (i = 1; i < 1000; i++) {
+	    hl_edict_t *o = eng.ent_of_index_all(i);
+	    if (!o || o->isfree || !OWN(o) || OWN(o)->kind != GLASS)
+		continue;
+	    eng.set_model(o, "*55");
+	    E2(o)->rendermode = 0;
+	    E2(o)->solid = 0;
+	    eng.set_origin(o, at);
+	}
+	return;
+    }
     /* the glass is water */
     if (Same(eng.cmd_argv(0), "test_water")) {
 	int i;

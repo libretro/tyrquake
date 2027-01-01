@@ -54,6 +54,10 @@ elif what == 'swell':       # the box has grown, towards who looks: it is wider
                    for a, b in ((90, 137), (182, 230)))
     print('by %.1f and %.1f' % (left, right))
     ok = left > 2 and right > 2
+elif what == 'sign':        # (the wall is much like it)
+    seen = len(differ(*pics, 2, 70, 32, 150))
+    print('%d of 2400 of the sign' % seen)
+    ok = seen > 500
 elif what == 'tank':        # (without the gate) its sides are not there: the boxes are
     sides = len(differ(*pics, 130, 95, 190, 140))
     print('%d of what is behind it' % sides)

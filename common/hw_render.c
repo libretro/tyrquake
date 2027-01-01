@@ -2360,6 +2360,18 @@ static void hw_brush_place(const entity_t *e, float *model, vec3_t org)
     model[15] = 1.0f;
 }
 
+/* The matrix of such an entity.  Half-Life's levels have signs in the very
+ * plane of a wall: such an entity is a little nearer in depth. */
+static void hw_brush_mvp(float *mvp, const entity_t *e, const float *model)
+{
+    int i;
+
+    hw_mat_mul(mvp, hw_viewproj, model);
+    if (e->model->onwall)
+        for (i = 0; i < 4; i++)
+            mvp[i * 4 + 2] -= mvp[i * 4 + 3] * 1e-6f;
+}
+
 static void hw_draw_glass(const entity_t *e)
 {
     const model_t *m = e->model;
@@ -2443,7 +2455,7 @@ static void hw_draw_glass(const entity_t *e)
             unsigned ci;
             hw_consts_t *c = hw_new_consts(&ci);
             hw_brush_place(e, model, org);
-            hw_mat_mul(c->mvp, hw_viewproj, model);
+            hw_brush_mvp(c->mvp, e, model);
             hw_draw_model_decals(m, org, ci, true);
             break;
         }
@@ -2538,7 +2550,7 @@ static void hw_draw_brush_entity(entity_t *e)
         R_PushDlights(m->nodes + m->hulls[0].firstclipnode);
 
     hw_drawframe++;
-    hw_mat_mul(mvp, hw_viewproj, model);
+    hw_brush_mvp(mvp, e, model);
     c = hw_new_consts(&ci);
     memcpy(c->mvp, mvp, sizeof(c->mvp));
     c->eye_time[0] = org[0];

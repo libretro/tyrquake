@@ -2588,6 +2588,43 @@ Mod_HideLiquidSides(model_t *mod)
          s->flags |= SURF_HIDDEN;
 }
 
+/* Entities of Half-Life's levels may have a face in the very plane of one of
+ * the level's own, before which it is: a sign on a wall */
+static void Mod_MarkOnWalls(model_t *mod)
+{
+   const dmodel_t *world = mod->submodels;
+   const int mark = Hunk_LowMark();
+   int *first = (int *)Hunk_Alloc((mod->numplanes + world->numfaces) * sizeof(int));
+   int *next = first + mod->numplanes;
+   int i, j, k;
+
+   /* (the faces of each plane, counted from one) */
+   for (i = 0; i < world->numfaces; i++) {
+      const int plane = (int)(mod->surfaces[world->firstface + i].plane - mod->planes);
+
+      next[i] = first[plane];
+      first[plane] = i + 1;
+   }
+   for (i = 1; i < mod->numsubmodels; i++)
+      for (j = 0; j < mod->submodels[i].numfaces; j++) {
+         msurface_t *s = &mod->surfaces[mod->submodels[i].firstface + j];
+
+         for (k = first[s->plane - mod->planes]; k; k = next[k - 1]) {
+            const msurface_t *w = &mod->surfaces[world->firstface + k - 1];
+            int axis, over = 0;
+
+            for (axis = 0; axis < 3; axis++)
+               over += qmin(s->maxs[axis], w->maxs[axis])
+                     - qmax(s->mins[axis], w->mins[axis]) > 1;
+            if (over >= 2 && !((s->flags ^ w->flags) & SURF_PLANEBACK)) {
+               s->flags |= SURF_ONWALL;
+               break;
+            }
+         }
+      }
+   Hunk_FreeToLowMark(mark);
+}
+
 /*
 =================
 Mod_LoadBrushModel
@@ -2747,6 +2784,8 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
          /**/
          /* set up the submodels (FIXME: this is confusing) */
          /**/
+         if (mod->halflife && mod->numsubmodels > 1)
+            Mod_MarkOnWalls(mod);
          for (i = 0; i < mod->numsubmodels; i++) {
             bm = &mod->submodels[i];
 
@@ -2766,6 +2805,10 @@ static void Mod_LoadBrushModel(model_t *mod, void *buffer, unsigned long size)
             mod->numleafs = bm->visleafs;
             if (i && mod->halflife)
                Mod_HideLiquidSides(mod);
+            mod->onwall = false;
+            for (j = 0; i && j < mod->nummodelsurfaces; j++)
+               if (mod->surfaces[mod->firstmodelsurface + j].flags & SURF_ONWALL)
+                  mod->onwall = true;
 
             /* duplicate the basic information */
             if (i < mod->numsubmodels - 1) {

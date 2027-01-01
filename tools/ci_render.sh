@@ -954,6 +954,8 @@ hl_alike "a mark from near" \
     80 3 48 0,0,320,240
 hl_alike "a model about the eye" \
     "scr_conspeed 9999\\n${SCENE}${W60}noclip\\nsetpos 480 -230 80 0 45 0\\n" 80 5 48 120,12,200,38
+hl_alike "a sign in the plane of a wall" \
+    "scr_conspeed 9999\\n${SCENE}${W60}god\\nnoclip\\ntest_sign\\nsetpos 430 -200 120 30 200 0\\n" 90 4 24 81,130,25,60
 hl_alike "a mark on a grating" \
     "scr_conspeed 9999\\n${SCENE}${W60}test_pane 0 4 *1\\n" 80 3 24 110,60,100,40
 hl_alike "a coloured light on models" "scr_conspeed 9999\nr_coloredlight 1\n${SCENE}${W100}test_lit 28\n" \
@@ -1316,6 +1318,7 @@ for how in software compute vulkan opengl; do
     hl_hint holo   "test_holo" 75 "${how}" "$@"
     hl_hint swell  "test_swell" 75 "${how}" "$@"
     WITHOUT="test_pane 90 0 *9"
+    hl_hint sign   "test_sign" 75 "${how}" "$@"
     hl_hint tank   "test_pane 0 0 *50" 75 "${how}" "$@"
     WITHOUT=
     hl_hint blood  "test_blood" 70 "${how}" "$@"

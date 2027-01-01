@@ -132,6 +132,7 @@ typedef struct texture_s {
 #define SURF_DRAWBACKGROUND	(1 << 6)
 #define SURF_DRAWFENCE		(1 << 7)	/* its texture has holes */
 #define SURF_HIDDEN		(1 << 8)	/* of an entity, and never drawn */
+#define SURF_ONWALL		(1 << 9)	/* in the plane of a wall (onwall) */
 
 /* !!! if this is changed, it must be changed in asm_draw.h too !!! */
 typedef struct {
@@ -447,6 +448,7 @@ typedef struct model_s {
     int lightdatasize;
     char *entities;
     qboolean halflife;		/* a level of Half-Life's */
+    qboolean onwall;		/* an entity with a face in a wall's plane */
     qboolean hexen2;		/* one of Hexen II's, with its hulls */
 
 /**/
