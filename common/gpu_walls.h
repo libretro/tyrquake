@@ -32,7 +32,7 @@ struct sspan_s;
 
 /* A span is cut into pieces of so many pixels; a piece is an invocation */
 #define GPU_WALL_PIECE  64
-#define GPU_WALL_PIECES (1 << 17)
+#define GPU_WALL_PIECES (1 << 19)
 #define GPU_WALL_SURFS  (1 << 14)
 #define GPU_WALL_COPIES 4096
 
@@ -54,6 +54,8 @@ typedef struct gpu_piece_s {
 #define GPU_WALL_TAB    256u	/* liquid by r_overtab, which is at @table */
 #define GPU_WALL_SPRITE 512u	/* D_SpriteDrawSpans; GLASS: laid over */
 #define GPU_WALL_ADDS   2048u	/* the CPU's: SPRITE_ADD */
+#define GPU_WALL_COVER  4096u	/* SPRITE: a texel says by which over, from @over
+				 * on, or by none */
 #define GPU_WALL_PART   1024u	/* Draw_Part in a tint: @sadjust and @tadjust are
 				 * where it is, @bbextents its first texel,
 				 * @zi_step how often each is there */
@@ -116,7 +118,8 @@ typedef struct gpu_pixel_s {
 #define GPU_OVERS 128
 typedef struct gpu_over_s { unsigned adds[256], leaves[256]; } gpu_over_t;
 
-/* cs_models.comp's own: no more than GPU_WALL_PIECE pixels of a row of a
+#define GPU_ROW_PIECE 128	/* (255 is the most that gpu_row_t can say) */
+/* cs_models.comp's own: no more than GPU_ROW_PIECE pixels of a row of a
  * triangle, */
 typedef struct gpu_row_s {
     unsigned at;		/* u, and v << 16 */
@@ -145,7 +148,8 @@ typedef struct gpu_model_s {
     float shade, light[3], half[3];
     unsigned color[3];
     unsigned specular, palette, palmap;
-    unsigned pad[4];
+    unsigned over, table;	/* (the last two kinds') */
+    unsigned pad[2];
 } gpu_model_t;
 #define GPU_MODEL_HOLES  1u
 #define GPU_MODEL_RGB    2u	/* coloured light */
@@ -153,8 +157,15 @@ typedef struct gpu_model_s {
 #define GPU_MODEL_SHINE  8u
 #define GPU_MODEL_DITHER 16u
 #define GPU_MODEL_OWN    32u	/* no colour shines */
+#define GPU_MODEL_FIRST  64u	/* HOLES: texel 0 is one, not 255 */
+/* Light comes through these: their triangles go one over another */
+#define GPU_MODEL_MIX    128u	/* by @over; leaves no depth */
+#define GPU_MODEL_VEIL   256u	/* by @table, which is r_overtab, */
+#define GPU_MODEL_ODD    512u	/* of the odd texels alone, */
+#define GPU_MODEL_TINT   1024u	/* or r_tinttab, by the texel */
+#define GPU_MODEL_LAID   (GPU_MODEL_MIX | GPU_MODEL_VEIL)
 
-#define GPU_ROWS   (1 << 16)	/* (the shader has 17 bits for it) */
+#define GPU_ROWS   (1 << 17)	/* (all that the shader has bits for) */
 #define GPU_TRIS   (1 << 15)
 #define GPU_MODELS 4096
 
@@ -177,6 +188,8 @@ typedef struct gpu_frame_s {
     void (*queue_pixels)(unsigned first, unsigned count);
     /* These rows are of models, and may lie over one another */
     void (*queue_rows)(unsigned first, unsigned count);
+    /* These are of GPU_MODEL_LAID, and none lies over another */
+    void (*queue_veils)(unsigned first, unsigned count);
     /* The frame is to be the CPU's after all: hand back what was queued.  A
      * view covers the one that was queued before it. */
     void (*give)(void);
@@ -232,6 +245,8 @@ qboolean GpuWalls_Sky(const espan_t *spans);
  * a tint (@texels NULL: a plain one) from @u to @end, @v to @down of the view,
  * where its first texel is at @x, @y.  These may lie over one another.
  * False: draw it some other way. */
+/* A square particle that light comes through (r_tinttab); false: as pixels */
+qboolean GpuWalls_Particle(int u, int v, int wide, int high, int color, int z);
 qboolean GpuWalls_Sprite(const struct sspan_s *spans, int height, int over);
 typedef struct gpu_part_s {
     const byte *texels;
@@ -242,6 +257,8 @@ typedef struct gpu_part_s {
 qboolean GpuWalls_Part(const gpu_part_t *part);
 /* d_sprite.c: draws a row as it does, for a frame that was given back */
 void D_SpriteRow(const struct sspan_s *row, unsigned flags, unsigned look);
+void D_MixTables(const gpu_over_t *over);	/* D_MixOver's; NULL: D_MixStart's */
+void D_CoverRow(const struct sspan_s *row, const gpu_over_t *overs, unsigned look);
 void GpuWalls_SkyChanged(void);
 /* Where a view is drawn while the GPU has the walls: not into the layer */
 byte *GpuWalls_Picture(void);

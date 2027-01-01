@@ -747,7 +747,7 @@ hl_run() {          # <core> <content> <name> <commands> <arguments...>
     mkdir -p "${OUT}/save/${GAME_DIR:-valve}"
     printf '%b' "${cmds}" > "${OUT}/save/${GAME_DIR:-valve}/autoexec.cfg"
     "${HL}" "${core}" "${OUT}/play/${content}" --quiet --save "${OUT}/save" \
-        --opt tyrquake_resolution=320x240 --out "${OUT}/play/${name}" "$@" \
+        --opt "tyrquake_resolution=${SIZE:-320x240}" --out "${OUT}/play/${name}" "$@" \
         > "${OUT}/log" 2>&1
 }
 hl_ok() {           # <status> <what>
@@ -1383,6 +1383,10 @@ hl_exact "a beam"                 "${SCENE}${W100}test_beam\n"
 hl_exact "lightning"              "${SCENE}${W100}test_bolts\n"
 hl_exact "a laser"                "${SCENE}${W100}test_laser\n"
 hl_exact "smoke"                  "${SCENE}${W100}test_smoke\n"
+# (so close that it is more than all of a big picture)
+SIZE=1920x1080; WHEN="--frames 131 --near 1 --dump 106,110,114,118"
+hl_exact "smoke at the eye"       "scr_conspeed 9999\n${SCENE}${W100}noclip\ntest_smoke\nwait\nwait\nsetpos 480 -274 64 0 90 0\n"
+SIZE=; WHEN=
 hl_exact "what is broken"         "${SCENE}${W100}test_broken\n"
 hl_exact "a light of the level's"  "r_coloredlight 1\n${SCENE}${W100}test_lit 27\n"
 hl_exact "a light of models"      "r_coloredlight 1\n${SCENE}${W100}test_lit 28\n"
@@ -2096,6 +2100,8 @@ h2_exact() {        # <what> <commands> <frame>
 h2_exact "its things"      "${H2LOOK}" 60
 # (nor is one of them brighter than the first of the light's rows)
 h2_exact "its things, shining" "r_lightdither 1\nr_phongshading 2\n${H2LOOK}" 60
+# What light comes through, one before another and each over itself
+h2_exact "seen through"     "scr_conspeed 9999\nr_drawviewmodel 0\nmap test5\n" 40
 h2_exact "what is left to the level" "${H2STILL}" 40
 h2_exact "water of its own" "r_transwater 1\n${H2WATER}" 45
 on_d3d9 h2_water "d3d9"

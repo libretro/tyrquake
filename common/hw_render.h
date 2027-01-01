@@ -209,7 +209,7 @@ typedef struct hw_device_s {
  * jobs, and cs_final's triangle over the image.  What they work with is one
  * buffer of the frame's own, which the CPU writes, and two that the device
  * keeps.  Vulkan and Direct3D 12. */
-#define HW_CS_DATA_SIZE (24u * 1024u * 1024u)   /* the slot's staging memory */
+#define HW_CS_DATA_SIZE (38u * 1024u * 1024u)   /* the slot's staging memory */
 enum { HW_CS_SPANS, HW_CS_PIXELS, HW_CS_WARP, HW_CS_MODELS, HW_CS_COUNT };
 
 typedef struct hw_cs_job_s {

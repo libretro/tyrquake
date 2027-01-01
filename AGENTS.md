@@ -175,9 +175,11 @@ The draw path is everything `retro_run` reaches while a level plays.
   `cs_spans.comp`): the CPU finds out what is seen where and hands over the
   spans.  Whatever still draws over the view on the CPU, or reads it or its
   Z, calls `GpuWalls_Wanted()` first: the CPU then draws that frame after
-  all. Each such place is work left to move over.  A model that the CPU
-  draws need not ask: it is drawn into an empty depth buffer and handed over
-  as pixels with their depth (`GpuPixels_Begin`, `cs_pixels.comp`), and so is
+  all, and the next few. Each such place is work left to move over, and so
+  is a list that a picture of 1920x1200 is too much for.  Models are handed
+  over as the rows of their triangles (`GpuRows_*`, `cs_models.comp`).  What
+  the CPU draws of them need not ask: it is drawn into an empty depth buffer
+  and handed over as pixels with their depth (`GpuPixels_Begin`, `cs_pixels.comp`), and so is
   what a shadow darkens or anything that is seen through lays over what is
   there (`GpuPixels_Put`): that never reads the view on the CPU.
 - **`vid.buffer` is a layer over that view.** What draws the status bar, the

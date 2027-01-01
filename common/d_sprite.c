@@ -40,6 +40,7 @@ static int sprite_over;	/* the one that the GPU lays it over with */
  * left of those there, to 63 as palmap2 is asked. */
 extern byte palmap2[64][64][64];
 static byte sprite_adds[256][3], sprite_leaves[256][3];
+static qboolean sprite_made;	/* they are D_SpriteOverTables' last */
 
 static void D_SpriteOverTables(void)
 {
@@ -48,17 +49,16 @@ static void D_SpriteOverTables(void)
    const int left  = r_spritelook.mode == SPRITE_ADD ? 255 : 255 - alpha;
    static spritelook_t made;
    static byte of[768];
-   static qboolean ready;
    int i, j;
 
    /* (the many faces of a beam have the same) */
-   if (ready && made.mode == r_spritelook.mode && made.alpha == alpha
+   if (sprite_made && made.mode == r_spritelook.mode && made.alpha == alpha
          && !memcmp(made.color, r_spritelook.color, sizeof(made.color))
          && !memcmp(of, pal, sizeof(of)))
       return;
    memcpy(of, pal, sizeof(of));
    made  = r_spritelook;
-   ready = true;
+   sprite_made = true;
 
    for (i = 0; i < 256; i++, pal += 3)
       for (j = 0; j < 3; j++)
@@ -87,12 +87,24 @@ static void D_SpriteMakeOver(gpu_over_t *over)
 #define COVERS 16
 static byte cover_step[256];
 static byte cover_adds[COVERS][3], cover_leaves[COVERS][256][3];
+static byte cover_look[7];	/* what they are of */
 static int cover_overs[COVERS], cover_made;
+
+static void D_CoverSteps(void)
+{
+   static int alpha = -1;
+   int i;
+
+   if (alpha == r_spritelook.alpha)
+      return;
+   alpha = r_spritelook.alpha;
+   for (i = 0; i < 255; i++)
+      cover_step[i] = (byte)((i * alpha / 254 * (COVERS - 1) + 127) / 255);
+}
 
 static void D_CoverTables(void)
 {
-   static byte of[768], look[7];
-   static int alpha = -1;
+   static byte of[768];
    const byte *pal = view_palette;
    byte now[7];
    int i, j, k;
@@ -100,7 +112,7 @@ static void D_CoverTables(void)
    memcpy(now, r_spritelook.color, 3);
    memcpy(now + 3, r_spritelook.cover, 3);
    now[6] = (byte)r_spritelook.mode;
-   if (memcmp(of, pal, sizeof(of)) || memcmp(look, now, sizeof(now)))
+   if (memcmp(of, pal, sizeof(of)) || memcmp(cover_look, now, sizeof(now)))
    {
       for (k = 0; k < COVERS; k++)
       {
@@ -115,13 +127,9 @@ static void D_CoverTables(void)
                cover_leaves[k][i][j] = (byte)(pal[i * 3 + j] * left / 255 >> 2);
       }
       memcpy(of, pal, sizeof(of));
-      memcpy(look, now, sizeof(now));
+      memcpy(cover_look, now, sizeof(now));
    }
-   if (alpha == r_spritelook.alpha)
-      return;
-   alpha = r_spritelook.alpha;
-   for (i = 0; i < 255; i++)
-      cover_step[i] = (byte)((i * alpha / 254 * (COVERS - 1) + 127) / 255);
+   D_CoverSteps();
 }
 
 static void D_CoverMakeOver(gpu_over_t *over)
@@ -138,7 +146,7 @@ static void D_CoverMakeOver(gpu_over_t *over)
    }
 }
 
-/* false: the GPU has no room for them */
+/* They follow one another.  false: the GPU has no room for them */
 static qboolean D_CoverOvers(void)
 {
    byte key[8];
@@ -151,7 +159,8 @@ static qboolean D_CoverOvers(void)
    {
       key[1] = (byte)cover_made;
       cover_overs[cover_made] = GpuWalls_OverFor(key, D_CoverMakeOver);
-      if (cover_overs[cover_made] < 0)
+      if (cover_overs[cover_made] < 0
+            || cover_overs[cover_made] != cover_overs[1] + cover_made - 1)
          return false;
    }
    return true;
@@ -214,6 +223,29 @@ int D_MixStart(const struct hl_look_s *look)
    if (!gpu_walls.on)
       D_SpriteOverTables();
    return over;
+}
+
+void D_MixTables(const gpu_over_t *over)
+{
+   static gpu_over_t of;
+   int i, j;
+
+   if (!over)
+   {
+      D_SpriteOverTables();
+      return;
+   }
+   /* (each row of a model asks) */
+   if (!sprite_made && !memcmp(&of, over, sizeof(of)))
+      return;
+   of          = *over;
+   sprite_made = false;
+   for (i = 0; i < 256; i++)
+      for (j = 0; j < 3; j++)
+      {
+         sprite_adds[i][j]   = (byte)((over->adds[i] >> (j * 8) & 255) >> 2);
+         sprite_leaves[i][j] = (byte)((over->leaves[i] >> (j * 8) & 255) >> 2);
+      }
 }
 
 byte D_MixOver(byte texel, byte there)
@@ -514,6 +546,27 @@ NextSpan:
    } while (pspan->count != DS_SPAN_LIST_END);
 }
 
+/* One that covers, by the overs of its steps (D_CoverOvers) */
+void D_CoverRow(const sspan_t *row, const gpu_over_t *overs, unsigned look)
+{
+   const spritelook_t was = r_spritelook;
+   int i, j, k;
+
+   for (k = 1; k < COVERS; k++)
+      for (j = 0; j < 3; j++)
+      {
+         cover_adds[k][j] = (byte)((overs[k - 1].adds[0] >> (j * 8) & 255) >> 2);
+         for (i = 0; i < 256; i++)
+            cover_leaves[k][i][j] = (byte)((overs[k - 1].leaves[i] >> (j * 8) & 255) >> 2);
+      }
+   cover_look[6] = 0;		/* (they are to be made again) */
+   r_spritelook.mode  = SPRITE_COVER;
+   r_spritelook.alpha = (int)(look & 255);
+   D_CoverSteps();
+   D_SpriteDrawSpans((sspan_t *)row);
+   r_spritelook = was;
+}
+
 void D_SpriteRow(const sspan_t *row, unsigned flags, unsigned look)
 {
    const spritelook_t was = r_spritelook;
@@ -793,8 +846,10 @@ D_DrawSprite(void)
    if (r_spritelook.mode >= SPRITE_COVER)
    {
       D_CoverTables();
-      if (gpu_walls.on && !D_CoverOvers())
-         sprite_over = -1;
+      if (gpu_walls.on)
+         sprite_over = D_CoverOvers() ? cover_overs[1] : -1;
+      if (GpuWalls_Sprite(spans, sprite_height, sprite_over))
+         return;
    }
    else
    {
@@ -817,7 +872,14 @@ D_DrawSprite(void)
       for (i = 0; spans[i].count != DS_SPAN_LIST_END; i++)
          count += spans[i].count > 0 ? spans[i].count : 0;
       if (sprite_over < 0 || !GpuPixels_Room(count, GPU_PIXEL_BLEND))
+      {
          GpuWalls_Give();
+         /* (the sprites before it had others) */
+         if (r_spritelook.mode >= SPRITE_COVER)
+            D_CoverTables();
+         else
+            D_SpriteOverTables();
+      }
    }
    D_SpriteDrawSpans(spans);
    GpuPixels_End();

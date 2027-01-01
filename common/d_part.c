@@ -226,6 +226,8 @@ void D_DrawParticleOver(const particle_t *p)
    pix = pix < d_pix_min ? d_pix_min : pix > d_pix_max ? d_pix_max : pix;
    if (gpu_walls.on)
    {
+      if (GpuWalls_Particle(u, v, pix, pix << d_y_aspect_shift, (int)p->color, izi))
+         return;
       if (GpuPixels_Room(pix * (pix << d_y_aspect_shift), GPU_PIXEL_TINT))
       {
          for (y = 0; y < pix << d_y_aspect_shift; y++)

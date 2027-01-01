@@ -28,7 +28,7 @@ layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
 const uint DITHER = 1u, PLAIN = 2u, FENCE = 4u, TURB = 8u, ZTEST = 16u,
            SKY = 32u, BOX = 64u, GLASS = 128u, TAB = 256u,
-           SPRITE = 512u, PART = 1024u;
+           SPRITE = 512u, PART = 1024u, COVER = 4096u;
 
 uint texel(uint at)
 {
@@ -173,6 +173,17 @@ void main()
         return;
     }
 
+    if ((flags & (PLAIN | TAB)) == (PLAIN | TAB)) {
+        /* D_DrawParticleOver: one colour, as far away all over */
+        for (i = x; i < end; i++) {
+            uint was = frame[row + i];
+            if (data[f + 9u] >= was >> 16)
+                frame[row + i] = texel(data[f + 18u] + data[f + 14u] * 256u + (was & 255u))
+                               | (was & 0xffff0000u);
+        }
+        return;
+    }
+
     float du = float(u), dv = float(v);
 
     if ((flags & SKY) != 0u) {
@@ -311,10 +322,18 @@ void main()
                 uint  c   = texel(base + uint(t.x + t.y * int(width)));
                 if ((izi >> 16) < int(was >> 16) || c == 255u)
                     continue;
+                uint  by_over = data[f + 17u];
+                if ((flags & COVER) != 0u) {
+                    /* D_CoverTables' cover_step: how much of it, in 15 steps */
+                    uint much = (c * (data[f + 19u] & 255u) / 254u * 15u + 127u) / 255u;
+                    if (much == 0u)
+                        continue;
+                    by_over += much - 1u;
+                }
                 if ((flags & GLASS) == 0u)
                     frame[at] = c | (uint(izi >> 16) << 16);
                 else
-                    frame[at] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
+                    frame[at] = laid_over(pc.b.w + by_over * 512u, data[f + 18u],
                                           c, was & 255u) | (was & 0xffff0000u);
             }
             here = next;

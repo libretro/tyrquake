@@ -260,6 +260,8 @@ D_PolysetPixels(void)
    {
       if (!GpuPixels_Room(0, GPU_PIXEL_BLEND))
          GpuWalls_Give();
+      if (!gpu_walls.on)
+         D_MixTables(NULL);
       return;
    }
    if (d_polyset_holes >= ALIAS_HOLEY)
@@ -1548,7 +1550,7 @@ static qboolean D_PolysetLook(void)
    gpu_model_t *m = &look.m;
    int i;
 
-   if (!gpu_walls.on || r_affinetridesc.drawtype || d_polyset_holes >= ALIAS_HOLEY
+   if (!gpu_walls.on || r_affinetridesc.drawtype
          || r_affinetridesc.skinwidth <= 0 || r_affinetridesc.skinheight <= 0)
       return false;
    memset(m, 0, sizeof(*m));
@@ -1557,6 +1559,23 @@ static qboolean D_PolysetLook(void)
    look.colors   = d_polyset_own ? d_polyset_colors : NULL;
    m->width      = (unsigned)r_affinetridesc.skinwidth;
    m->size       = m->width * (unsigned)r_affinetridesc.skinheight - 1;
+   if (d_polyset_holes >= ALIAS_HOLEY)
+   {
+      static const unsigned how[] = { 0, GPU_MODEL_VEIL | GPU_MODEL_ODD, GPU_MODEL_VEIL,
+         GPU_MODEL_VEIL | GPU_MODEL_TINT, GPU_MODEL_MIX, GPU_MODEL_MIX | GPU_MODEL_HOLES };
+
+      look.colors = NULL;
+      m->flags    = how[d_polyset_holes - ALIAS_HOLEY];
+      if (d_polyset_holes < ALIAS_MIX)
+         m->flags |= GPU_MODEL_HOLES | GPU_MODEL_FIRST;
+      else
+      {
+         m->over = (unsigned)d_polyset_over;
+         if (r_lightdither.value != 0.0f)
+            m->flags |= GPU_MODEL_DITHER;
+      }
+      return GpuRows_Model(&look);
+   }
    if (r_lightdither.value != 0.0f)
       m->flags |= GPU_MODEL_DITHER;
    if (d_polyset_holes == ALIAS_HOLES)
@@ -1612,7 +1631,7 @@ static void D_PolysetHandRows(const spanpackage_t *span, int v)
       normal[2] = span->nz;
       while (count > 0)
       {
-         const int n = count > GPU_WALL_PIECE ? GPU_WALL_PIECE : count;
+         const int n = count > GPU_ROW_PIECE ? GPU_ROW_PIECE : count;
          gpu_row_t *row = GpuRows_Next(u, v, n);
          int i;
 
@@ -1847,7 +1866,7 @@ static void D_PolysetHandTriangle(void)
    t.normal_step[1] = r_nystepx;
    t.normal_step[2] = r_nzstepx;
    t.model          = 0;
-   if (GpuRows_Tri((high + 1) * (wide / GPU_WALL_PIECE + 2), &t))
+   if (GpuRows_Tri((high + 1) * (wide / GPU_ROW_PIECE + 2), &t))
       return;
    polyset_rows = false;
    D_PolysetPixels();
@@ -1917,7 +1936,20 @@ void D_PolysetRow(const gpu_row_t *row, const gpu_tri_t *tri, const gpu_look_t *
 
    d_polyset_colors = look->colors;
    d_polyset_holes = (m->flags & GPU_MODEL_HOLES) ? ALIAS_HOLES : ALIAS_SOLID;
-   if ((m->flags & GPU_MODEL_HOLES) && !(m->flags & GPU_MODEL_RGB))
+   if (m->flags & GPU_MODEL_MIX)
+   {
+      D_MixTables(&gpu_walls.over[m->over]);
+      d_polyset_holes = d_polyset_holes == ALIAS_HOLES ? ALIAS_MIX_HOLES : ALIAS_MIX;
+      fill = D_PolysetDrawSpansMix;
+   }
+   else if (m->flags & GPU_MODEL_FIRST)
+   {
+      d_polyset_holes = !(m->flags & GPU_MODEL_VEIL) ? ALIAS_HOLEY
+         : (m->flags & GPU_MODEL_ODD) ? ALIAS_ODD
+         : (m->flags & GPU_MODEL_TINT) ? ALIAS_TINT : ALIAS_OVER;
+      fill = D_PolysetDrawSpansOver;
+   }
+   else if ((m->flags & GPU_MODEL_HOLES) && !(m->flags & GPU_MODEL_RGB))
       fill = D_PolysetDrawSpansHoles;
    else if ((m->flags & GPU_MODEL_PHONG) && (m->flags & GPU_MODEL_RGB))
       fill = D_PolysetDrawSpansPhongRGB;

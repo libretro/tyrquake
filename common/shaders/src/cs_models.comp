@@ -21,12 +21,14 @@ layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
 
 /* a: the first, how many, the picture's width, and 0 to forget: then the
- *    first is the view's x | y << 16; 1 to find out, 2 to draw
+ *    first is the view's x | y << 16; 1 to find out, 2 to draw; 3 to lay
+ *    over what is there, where none of them is over another
  * b: where in data the stretches, the triangles and the models are, or the
- *    view's width; where in frame what was found is */
+ *    view's width; where in frame what was found is, or in data the overs */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
-const uint HOLES = 1u, RGB = 2u, PHONG = 4u, SHINE = 8u, DITHER = 16u, OWN = 32u;
+const uint HOLES = 1u, RGB = 2u, PHONG = 4u, SHINE = 8u, DITHER = 16u, OWN = 32u,
+           FIRST = 64u, MIX = 128u, ODD = 512u, TINT = 1024u;
 
 uint texel(uint at)
 {
@@ -98,8 +100,34 @@ void main()
         uint key = (uint(z) << 17) | me;
         uint pix = row + uint(i);
 
-        if ((flags & HOLES) != 0u && c == 255u)
+        if ((flags & HOLES) != 0u && c == ((flags & FIRST) != 0u ? 0u : 255u))
             continue;
+        if (pc.a.w == 3u) {
+            /* D_PolysetDrawSpansOver and -Mix: over what is there */
+            uint was = frame[pix], there = was & 255u;
+            int  lit = clamp(light, 120, 16263);
+            if (uint(z) < (was >> 16))
+                continue;
+            if ((flags & DITHER) != 0u)
+                lit += bayer((u + i) & 3, v & 3);
+            uint lc = texel(uint(int(lights) + int(c) + (lit & 0xff00)));
+            if ((flags & MIX) != 0u) {
+                uint over  = pc.b.w + data[m + 20u] * 512u;
+                uint a     = data[over + lc], b = data[over + 256u + there];
+                uint red   = min((a & 255u) + (b & 255u), 255u) >> 2;
+                uint green = min(((a >> 8) & 255u) + ((b >> 8) & 255u), 255u) >> 2;
+                uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
+                frame[pix] = texel(data[m + 19u] + red * 4096u + green * 64u + blue)
+                           | (was & 0xffff0000u);
+                continue;
+            }
+            if ((flags & TINT) != 0u)
+                lc = texel(data[m + 21u] + c * 256u + there);
+            else if ((flags & ODD) == 0u || (c & 1u) != 0u)
+                lc = texel(data[m + 21u] + lc * 256u + there);
+            frame[pix] = lc | (uint(z) << 16);
+            continue;
+        }
         if (pc.a.w == 1u) {
             atomicMax(frame[pc.b.w + pix], key);
             continue;

@@ -217,7 +217,7 @@ def program():
         for name in ("paladin", "crusader", "necro", "assassin", "succubus"):
             p.call(20, c("models/%s.mdl" % name))
         for name in ("models/test.mdl", "models/holes.mdl", "models/over.mdl", "models/gun.mdl",
-                     "models/shell.mdl"):
+                     "models/shell.mdl", "models/tint.mdl"):
             p.call(20, c(name))
         p.call(19, c("test.wav"))
         for i in range(12):
@@ -241,6 +241,8 @@ def program():
     p.function("test_large", thing("models/test.mdl", 7.0, 1.8, 1.0))
     p.function("test_over", thing("models/test.mdl", 128.0, 1.3, 0.0))
     p.function("test_holes", thing("models/holes.mdl", 0.0, 0.0, 0.0))
+    p.function("test_odd", thing("models/over.mdl", 0.0, 0.0, 0.0))
+    p.function("test_tint", thing("models/tint.mdl", 0.0, 0.0, 0.0))
 
     def wall(flags):
         def make():
@@ -416,10 +418,12 @@ def level(bsp, kind):
         out += '{\n"classname" "test_portal"\n"model" "*%d"\n"origin" "%d %d %d"\n}\n' % (m[6], *at)
         out += '{\n"classname" "test_shell"\n"model" "models/shell.mdl"\n"origin" "%d %d %d"\n}\n' % (x, y, z)
     kinds = ["test_plain", "test_large", "test_over", "test_holes"]
-    for i, name in enumerate({1: kinds, 2: kinds[::-1], 3: [], 4: []}[kind]):
-        side = (i - 1.5) * 36
+    through = ["test_holes", "test_odd", "test_over", "test_tint"]
+    for i, name in enumerate({1: kinds, 2: kinds[::-1], 3: [], 4: [], 5: through}[kind]):
+        side = (i - 1.5) * (14 if kind == 5 else 36)  # (one before another)
         out += '{\n"classname" "%s"\n"origin" "%d %d %d"\n}\n' % (
-            name, x + fx * 110 - fy * side, y + fy * 110 + fx * side, z)
+            name, x + fx * (110 - i * 20 * (kind == 5)) - fy * side,
+            y + fy * (110 - i * 20 * (kind == 5)) + fx * side, z)
     for i, t in enumerate(re.findall(r'"model" "(\*\d+)"', text) if kind < 3 else []):
         out += '{\n"classname" "%s"\n"model" "%s"\n}\n' % (("test_wall", "test_lit", "test_glass")[i % 3], t)
     lumps[0] = out.encode("latin1") + b"\0"
@@ -519,9 +523,11 @@ def main():
              "maps/demo1.bsp": level(have["maps/e1m1.bsp"], 1),
              "maps/test3.bsp": level(have["maps/e1m1.bsp"], 3), "models/shell.mdl": box(80.0),
              "maps/test4.bsp": level(have["maps/e1m1.bsp"], 4),
+             "maps/test5.bsp": level(have["maps/e1m1.bsp"], 5),
              "gfx/palette.lmp": pal, "gfx/colormap.lmp": have["gfx/colormap.lmp"][:16384] + b"\1",
              "models/test.mdl": with_flags(small, 0), "models/holes.mdl": with_flags(small, 1 << 14),
-             "models/over.mdl": with_flags(small, 1 << 12), "models/gun.mdl": gun}
+             "models/over.mdl": with_flags(small, 1 << 12), "models/gun.mdl": gun,
+             "models/tint.mdl": with_flags(small, 1 << 15)}
     # (one of the sprites that its smoke and sparks are, and not the rest)
     sprite = min((n for n in have if n.endswith(".spr")), key=lambda n: (len(have[n]), n))
     files["models/whtsmk1.spr"] = files["models/grnsmk1.spr"] = have[sprite]

@@ -43,7 +43,7 @@ hw_cs_t *hw_cs;
 #define CS_PIECES  (CS_COLUMNS + 1928u * 4u)
 #define CS_SURFS   (CS_PIECES + GPU_WALL_PIECES * 12u)
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
-#define CS_TEXELS_SIZE (2u << 20)
+#define CS_TEXELS_SIZE (8u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
 #define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT)
 #define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
@@ -141,7 +141,7 @@ Cs_Models(unsigned how, unsigned first, unsigned count, unsigned groups)
     push[4] = how ? CS_ROWS_AT / 4u : (unsigned)scr_vrect.width;
     push[5] = CS_TRIS / 4u;
     push[6] = CS_MODELS / 4u;
-    push[7] = CS_VIEW;
+    push[7] = how == 3 ? CS_OVERS / 4u : CS_VIEW;
 }
 
 static void
@@ -155,6 +155,12 @@ Cs_Rows(unsigned first, unsigned count)
     }
     Cs_Models(1, first, count, count);
     Cs_Models(2, first, count, count);
+}
+
+static void
+Cs_Veils(unsigned first, unsigned count)
+{
+    Cs_Models(3, first, count, count);
 }
 
 static void
@@ -203,7 +209,7 @@ Cs_Give(void)
 	    GpuWalls_DrawPixels(j->push[0], j->push[1]);
 	else if (j->what == HW_CS_WARP)
 	    GpuWalls_DrawWarp();
-	else if (j->push[3] == 2)
+	else if (j->push[3] >= 2)
 	    GpuWalls_DrawRows(j->push[0], j->push[1]);
     }
     cs.num_jobs = 0;
@@ -291,6 +297,7 @@ Cs_BeginFrame(void)
     f.tris         = (gpu_tri_t *)(cs.data + CS_TRIS);
     f.models       = (gpu_model_t *)(cs.data + CS_MODELS);
     f.queue_rows   = Cs_Rows;
+    f.queue_veils  = Cs_Veils;
     f.give         = Cs_Give;
     f.drop         = Cs_Drop;
     f.more_texels  = CS_MORE_SIZE;

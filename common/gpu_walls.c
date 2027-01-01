@@ -75,6 +75,7 @@ static qboolean put_full;
  * drawn under all of the ones it lies over is of an earlier layer */
 #define LAID_MOST 1024
 #define LAID_ROWS 32768
+#define PARTICLE_LARGE 100	/* pixels */
 typedef struct laid_s {
     short x0, x1, y0, y1;
     unsigned row, surf, layer;
@@ -88,6 +89,16 @@ static unsigned num_laid, num_laid_rows, laid_pieces;
 
 static gpu_look_t *looks;	/* of the frame's models, GPU_MODELS */
 
+/* Rows of models that light comes through wait too, for their layers */
+#define VEIL_ROWS 32768
+typedef struct veil_s {
+    gpu_row_t row;
+    unsigned layer;
+} veil_t;
+static veil_t *veil;
+static unsigned num_veil;
+static qboolean veil_full, rows_veil;
+
 /* The first of the frame's pixels are the colormap's row for shadows */
 #define PIXELS_FIRST (256 / sizeof(gpu_pixel_t))
 #define SHADE_ROW 52
@@ -100,7 +111,8 @@ GpuWalls_Init(int width, int height)
     put      = (put_t *)malloc(PUT_PIXELS * sizeof(*put));
     looks    = (gpu_look_t *)malloc(GPU_MODELS * sizeof(*looks));
     laid_rows = (laid_row_t *)malloc(LAID_ROWS * sizeof(*laid_rows));
-    if (!pixels_z || !put || !looks || !laid_rows) {
+    veil     = (veil_t *)malloc(VEIL_ROWS * sizeof(*veil));
+    if (!pixels_z || !put || !looks || !laid_rows || !veil) {
 	GpuWalls_Shutdown();
 	return false;
     }
@@ -123,6 +135,8 @@ GpuWalls_Shutdown(void)
     free(put);
     free(looks);
     free(laid_rows);
+    free(veil);
+    veil      = NULL;
     laid_rows = NULL;
     free(pixels_color);
     looks    = NULL;
@@ -719,11 +733,41 @@ GpuWalls_Sprite(const sspan_t *spans, int height, int over)
     s->texels = at;
     s->width  = (unsigned)cachewidth;
     s->flags  = GPU_WALL_SPRITE | (r_spritelook.mode == SPRITE_SOLID ? 0 : GPU_WALL_GLASS)
-	| (r_spritelook.mode == SPRITE_ADD ? GPU_WALL_ADDS : 0);
+	| (r_spritelook.mode == SPRITE_ADD ? GPU_WALL_ADDS : 0)
+	| (r_spritelook.mode >= SPRITE_COVER ? GPU_WALL_COVER : 0);
     s->over   = (unsigned)over;
     s->table  = table;
     s->look   = (unsigned)r_spritelook.alpha | (unsigned)r_spritelook.color[0] << 8
 	| (unsigned)r_spritelook.color[1] << 16 | (unsigned)r_spritelook.color[2] << 24;
+    Laid_Done(l);
+    return true;
+}
+
+qboolean
+GpuWalls_Particle(int u, int v, int wide, int high, int color, int z)
+{
+    unsigned table;
+    laid_row_t *r;
+    gpu_surf_t *s;
+    laid_t *l;
+    int y;
+
+    /* A small one is less as pixels, but goes with the large before it */
+    if (!gpu_walls.on || (!num_laid && wide * high < PARTICLE_LARGE))
+	return false;
+    table = More_Send(r_tinttab, 65536);
+    if (table == ~0u || !(l = Laid_Next(u, u + wide, v, v + high)))
+	return false;
+    r = &laid_rows[l->row];
+    for (y = 0; y < high; y++, r++) {
+	r->u     = (short)u;
+	r->count = (short)wide;
+    }
+    s = &gpu_walls.f.surfs[l->surf];
+    s->zi_step = z;
+    s->texels  = (unsigned)color & 255;
+    s->flags   = GPU_WALL_PLAIN | GPU_WALL_TAB;
+    s->table   = table;
     Laid_Done(l);
     return true;
 }
@@ -974,10 +1018,44 @@ GpuPixels_End(void)
 }
 
 static void
+Veil_Send(void)
+{
+    unsigned count[PUT_LAYERS], at[PUT_LAYERS];
+    unsigned i, next = gpu_walls.num_rows;
+
+    memset(count, 0, sizeof(count));
+    for (i = 0; i < num_veil; i++)
+	count[veil[i].layer]++;
+    for (i = 0; i < PUT_LAYERS; i++) {
+	at[i] = next;
+	next += count[i];
+    }
+    for (i = 0; i < num_veil; i++) {
+	const gpu_row_t *r = &veil[i].row;
+
+	gpu_walls.f.rows[at[veil[i].layer]++] = *r;
+	memset(pixels_z + (r->at >> 16) * pixels_width + (r->at & 0xffff), 0xff,
+	       (r->length & 255) * sizeof(*pixels_z));
+    }
+    num_veil  = 0;
+    veil_full = false;
+    Walls_Cut();
+    for (i = 0; i < PUT_LAYERS && count[i]; i++) {
+	gpu_walls.f.queue_veils(gpu_walls.num_rows, count[i]);
+	gpu_walls.num_rows += count[i];
+    }
+    gpu_walls.rows_queued = gpu_walls.num_rows;
+}
+
+static void
 Rows_Send(void)
 {
     const unsigned first = gpu_walls.rows_queued;
 
+    if (num_veil) {
+	Veil_Send();
+	return;
+    }
     if (gpu_walls.num_rows == first)
 	return;
     Walls_Cut();
@@ -996,6 +1074,7 @@ GpuRows_Model(const gpu_look_t *look)
     if (gpu_walls.num_models && !memcmp(look, l - 1, offsetof(gpu_model_t, skin))
 	&& look->skin == l[-1].skin && look->colormap == l[-1].colormap
 	&& look->m.size == l[-1].m.size && look->m.width == l[-1].m.width
+	&& look->m.over == l[-1].m.over
 	&& !memcmp(&look->m.fullbrights, &l[-1].m.fullbrights,
 		   offsetof(gpu_model_t, specular) - offsetof(gpu_model_t, fullbrights)))
 	return true;		/* another part of it */
@@ -1013,6 +1092,12 @@ GpuRows_Model(const gpu_look_t *look)
 	if (m->palette == ~0u || m->palmap == ~0u)
 	    return false;
     }
+    if (m->flags & GPU_MODEL_MIX)
+	m->palmap = More_Send(&palmap2[0][0][0], sizeof(palmap2));
+    if (m->flags & GPU_MODEL_VEIL)
+	m->table = More_Send((m->flags & GPU_MODEL_TINT) ? r_tinttab : r_overtab, 65536);
+    if (m->palmap == ~0u || m->table == ~0u)
+	return false;
     if (m->flags & GPU_MODEL_SHINE) {
 	m->specular = More_Send((const byte *)l->specular, 1024);
 	if (m->specular == ~0u)
@@ -1028,13 +1113,17 @@ GpuRows_Tri(int rows, const gpu_tri_t *tri)
     gpu_tri_t *t;
 
     if (!gpu_walls.on || gpu_walls.num_tris == GPU_TRIS
-	|| rows > (int)(GPU_ROWS - gpu_walls.num_rows))
+	|| rows > (int)(GPU_ROWS - gpu_walls.num_rows - num_veil) || rows > VEIL_ROWS)
 	return false;
     if (num_put)
 	Put_Send();
     if (tiles_last >= 0)
 	Pixels_Send();
     Laid_Send();
+    rows_veil = (looks[gpu_walls.num_models - 1].m.flags & GPU_MODEL_LAID) != 0;
+    if (rows_veil ? gpu_walls.num_rows > gpu_walls.rows_queued || veil_full
+			|| num_veil + (unsigned)rows > VEIL_ROWS : num_veil)
+	Rows_Send();
     t  = &gpu_walls.f.tris[gpu_walls.num_tris++];
     *t = *tri;
     t->model = gpu_walls.num_models - 1;
@@ -1044,8 +1133,24 @@ GpuRows_Tri(int rows, const gpu_tri_t *tri)
 gpu_row_t *
 GpuRows_Next(int u, int v, int count)
 {
-    gpu_row_t *r = &gpu_walls.f.rows[gpu_walls.num_rows++];
+    gpu_row_t *r;
 
+    if (rows_veil) {
+	/* It lies over all that any of its pixels has had so far */
+	short *z = pixels_z + v * pixels_width + u;
+	int i, last = EMPTY;
+
+	for (i = 0; i < count; i++)
+	    last = qmax(last, z[i]);
+	last++;
+	for (i = 0; i < count; i++)
+	    z[i] = (short)last;
+	if (last == PUT_LAYERS - 1)
+	    veil_full = true;
+	veil[num_veil].layer = (unsigned)last;
+	r = &veil[num_veil++].row;
+    } else
+	r = &gpu_walls.f.rows[gpu_walls.num_rows++];
     r->at     = (unsigned)u | (unsigned)v << 16;
     r->length = (unsigned)count | (gpu_walls.num_tris - 1) << 8;
     return r;
@@ -1111,6 +1216,20 @@ Pixel_Over(const gpu_over_t *over, byte color, byte there)
 		  [blue > 255 ? 63 : blue >> 2];
 }
 
+/* A row of a particle that light comes through */
+static void
+Walls_DrawParticle(const gpu_surf_t *s, const espan_t *span)
+{
+    const byte *tint = r_tinttab + (s->texels << 8);
+    const short *z = d_pzbuffer + d_zwidth * span->v + span->u;
+    byte *pix = (byte *)d_viewbuffer + screenwidth * span->v + span->u;
+    int i;
+
+    for (i = 0; i < span->count; i++)
+	if (z[i] <= s->zi_step)
+	    pix[i] = tint[pix[i]];
+}
+
 /* A row of a picture in a tint */
 static void
 Walls_DrawPart(const gpu_surf_t *s, const espan_t *span)
@@ -1168,6 +1287,10 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
 	    Walls_DrawPart(s, &span);
 	    continue;
 	}
+	if ((s->flags & GPU_WALL_PLAIN) && (s->flags & GPU_WALL_TAB)) {
+	    Walls_DrawParticle(s, &span);
+	    continue;
+	}
 	d_ziorigin = s->zi_origin;
 	d_zistepu  = s->zi_stepu;
 	d_zistepv  = s->zi_stepv;
@@ -1198,7 +1321,9 @@ GpuWalls_DrawSpans(unsigned first, unsigned count)
 		row[1].count = DS_SPAN_LIST_END;
 		cacheblock   = (pixel_t *)More_From(s->texels);
 		cachewidth   = (int)s->width;
-		if (cacheblock)
+		if (cacheblock && (s->flags & GPU_WALL_COVER))
+		    D_CoverRow(row, &gpu_walls.over[s->over], s->look);
+		else if (cacheblock)
 		    D_SpriteRow(row, s->flags, s->look);
 		continue;
 	    }
