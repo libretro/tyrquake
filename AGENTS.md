@@ -184,8 +184,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   glass (`HW_DRAW_CUT`).  What only the client knows of has a `motion_id` from
   `MOTION_OWN` on.  The sky goes along with the eye
   (`hw_motion_sky`, `MOTION_SKY`), whatever its surfaces do.  Under water the
-  compute renderer's picture ripples, and `cs_motion.frag` goes back through
-  it, then and now.  Where light comes through what is seen, a mask
+  compute renderer's picture ripples as it is shown (`drawn_at`), and
+  `cs_motion.frag` goes back through that, then and now.  Where light comes through what is seen, a mask
   says so (`HW_DRAW_THROUGH`, `hw_mask.frag`; bit 15 of the compute renderer's
   words, `cs_mask.frag`), which is there in every frame that an upscaler takes.
   What is over the view stays (`HW_STAYS`,

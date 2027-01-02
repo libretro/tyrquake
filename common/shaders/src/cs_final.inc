@@ -4,8 +4,8 @@ layout(set = 0, binding = 1, std430) readonly buffer Data { uint data[]; };
 layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
 
 /* a: the view's x, y, width and height; no width: there is no view
- * b: the picture's width, where in texels it is (in bytes), where in frame
- *    the view is, where in data the motions are */
+ * b: the picture's width, where in texels it is (in bytes), the phase the
+ *    view ripples in and one more or 0, where in data the motions are */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
 layout(location = 0) out vec4 o_color;
@@ -24,10 +24,24 @@ bool is_view(ivec2 at)
         && layer_at(at) == 255u;
 }
 
+/* Where what the view shows is drawn: under water it ripples, as D_WarpScreen
+ * has it.  In data are the waves, D_WarpLine's rows and its columns
+ * (hw_compute.c). */
+ivec2 drawn_at(ivec2 at)
+{
+    if (pc.b.z == 0u)
+        return at;
+    uvec2 v = uvec2(at) - pc.a.xy;
+    return ivec2(pc.a.xy)
+        + ivec2(int(data[1976u + v.x + data[511u + pc.b.z + (v.y & 127u)]]),
+                int(data[768u  + v.y + data[511u + pc.b.z + (v.x & 127u)]]));
+}
+
 /* The colour, whose motion, 1/z */
 uint view_at(ivec2 at)
 {
-    return frame[pc.b.z + uint(at.y) * pc.b.x + uint(at.x)];
+    at = drawn_at(at);
+    return frame[uint(at.y) * pc.b.x + uint(at.x)];
 }
 
 /* A colour of the palette */

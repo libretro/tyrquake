@@ -39,7 +39,7 @@ hw_cs_t *hw_cs;
 				 * not quite the same in their second half */
 #define CS_WAVES   1024u
 #define CS_RIPPLE  2048u
-#define CS_ROWS    3072u	/* D_WarpLine's two (cs_final.frag) */
+#define CS_ROWS    3072u	/* D_WarpLine's two (cs_final.inc) */
 #define CS_COLUMNS (CS_ROWS + 1208u * 4u)
 #define CS_PIECES  (CS_COLUMNS + 1928u * 4u)
 #define CS_SURFS   (CS_PIECES + GPU_WALL_PIECES * 12u)
@@ -60,7 +60,7 @@ hw_cs_t *hw_cs;
 #define CS_MORE_SIZE  (8u << 20)
 #define CS_LAYER_AT   (CS_CACHE_SIZE + CS_MORE_SIZE)
 
-/* The view, in words, and where it is once it has rippled */
+/* The view, in words, and what of it models have found out after it */
 #define CS_VIEW (MAXWIDTH * MAXHEIGHT)
 
 /* A frame has this many jobs, or the CPU draws it */
@@ -72,7 +72,6 @@ static int cs_width, cs_height;
 static qboolean cs_in_frame;
 static qboolean cs_forgot;	/* the view has no models yet */
 static qboolean cs_seen;	/* the GPU drew the view, to its end */
-static unsigned cs_view;		/* where it is now: 0, or CS_VIEW */
 static unsigned cs_ripple;	/* the phase it ripples in and one more, or 0 */
 static hw_cs_t cs;
 static hw_cs_job_t cs_jobs[CS_JOBS];
@@ -105,7 +104,7 @@ Cs_Spans(unsigned first, unsigned count)
     push[0] = first;
     push[1] = count;
     push[2] = vid.width;
-    push[3] = cs_view;
+    push[3] = 0;		/* where the view is */
     push[4] = CS_PIECES / 4u;
     push[5] = CS_SURFS / 4u;
     push[6] = CS_WAVES / 4u;
@@ -122,15 +121,14 @@ Cs_Pixels(unsigned first, unsigned count)
     push[0] = first;
     push[1] = count;
     push[2] = vid.width;
-    push[3] = cs_view;
+    push[3] = 0;		/* where the view is */
     push[4] = CS_PIXELS / 4u;
     push[5] = gpu_walls.tint_at;
     push[6] = gpu_walls.over_at;
     push[7] = gpu_walls.colours_at;
 }
 
-/* What models find out about their pixels is in the frame's other half, which
- * has nothing else until the view ripples into it */
+/* What models find out about their pixels is in the frame's other half */
 static void
 Cs_Models(unsigned how, unsigned first, unsigned count, unsigned groups)
 {
@@ -167,24 +165,12 @@ Cs_Veils(unsigned first, unsigned count)
     Cs_Models(3, first, count, count);
 }
 
+/* The view is rippled as it is shown (cs_final.inc) */
 static void
-Cs_Warp(void)
+Cs_Ripple(void)
 {
     static int line[WARP_LINE(MAXWIDTH)];
-    unsigned *push = Cs_Job(HW_CS_WARP, (unsigned)(scr_vrect.width * scr_vrect.height));
 
-    if (!push)
-	return;
-    push[0] = (unsigned)scr_vrect.x;
-    push[1] = (unsigned)scr_vrect.y;
-    push[2] = (unsigned)scr_vrect.width;
-    push[3] = (unsigned)scr_vrect.height;
-    push[4] = vid.width;
-    push[5] = CS_VIEW;
-    cs_ripple = ((unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1)) + 1;
-    push[6] = CS_RIPPLE / 4u + cs_ripple - 1;
-    push[7] = CS_ROWS / 4u;
-    cs_view = CS_VIEW;
     memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
     D_WarpLine(line, scr_vrect.height, scr_vrect.height);
     memcpy(cs.data + CS_ROWS, line, WARP_LINE(scr_vrect.height) * sizeof(int));
@@ -197,6 +183,7 @@ Cs_Drop(void)
 {
     cs.num_jobs = 0;
     cs_forgot   = false;
+    cs_ripple   = 0;
 }
 
 /* The CPU does the jobs after all */
@@ -212,12 +199,13 @@ Cs_Give(void)
 	    GpuWalls_DrawSpans(j->push[0], j->push[1]);
 	else if (j->what == HW_CS_PIXELS)
 	    GpuWalls_DrawPixels(j->push[0], j->push[1]);
-	else if (j->what == HW_CS_WARP)
-	    GpuWalls_DrawWarp();
 	else if (j->push[3] >= 2)
 	    GpuWalls_DrawRows(j->push[0], j->push[1]);
     }
     cs.num_jobs = 0;
+    if (cs_ripple)
+	GpuWalls_DrawWarp();
+    cs_ripple = 0;
 }
 
 static qboolean
@@ -342,14 +330,12 @@ Cs_DrawView(const refdef_t *rd)
     GpuLayer_View();
     cs_forgot = false;
     cs_ripple = 0;
-    if (gpu_walls.on)
-	cs_view = 0;
     R_RenderView();
     GpuPixels_End();
     GpuWalls_Cut();
     cs_seen = gpu_walls.on;
-    if (gpu_walls.warp)
-	Cs_Warp();
+    if (gpu_walls.on && gpu_walls.warp)
+	cs_ripple = ((unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1)) + 1;
     GpuLayer_ViewDone();
 }
 
@@ -394,16 +380,12 @@ Cs_EndFrame(void)
 	unsigned *at = (unsigned *)(cs.data + CS_MOTIONS);
 
 	hw_view.reset = !GpuMotion_End((float *)at);
-	/* (a view that ripples is where the rows were noted) */
 	at += GPU_MOTIONS * 12;
 	at[0] = CS_ROWS_AT / 4u;
 	at[1] = CS_TRIS / 4u;
 	at[2] = CS_MODELS / 4u;
-	at[3] = cs_forgot && !cs_view ? CS_VIEW : 0;
+	at[3] = cs_forgot ? CS_VIEW : 0;
 	at[7] = ripple_was | cs_ripple << 16;
-	if (at[7])
-	    memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
-	ripple_was = cs_ripple;
     } else
 	GpuMotion_Lost();
     /* By how much of a pixel what is over the view is moved as well (float
@@ -420,6 +402,9 @@ Cs_EndFrame(void)
 
     memcpy(cs.data + CS_PALETTE, d_8to24table_shifted, 1024);
     memcpy(cs.data + CS_WAVES, sintable, 1024);
+    if (cs_ripple | ripple_was)
+	Cs_Ripple();
+    ripple_was = cs_ripple;
     memcpy(cs.data + CS_OVERS, gpu_walls.over, gpu_walls.num_overs * sizeof(gpu_over_t));
     for (i = 0; i < gpu_walls.num_copies; i++) {
 	cs_copies[i].from = CS_TEXELS + gpu_walls.copies[i].from;
@@ -438,7 +423,7 @@ Cs_EndFrame(void)
     cs.final_push[3] = (unsigned)scr_vrect.height;
     cs.final_push[4] = vid.width;
     cs.final_push[5] = CS_LAYER_AT;
-    cs.final_push[6] = cs_view;
+    cs.final_push[6] = cs_ripple;
     cs.final_push[7] = CS_MOTIONS / 4u;
 
     cs_dev->frame_end(NULL, 0, 0, 0, 0, whole);

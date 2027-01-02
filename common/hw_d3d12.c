@@ -24,7 +24,6 @@
 
 #include "shaders/generated/dxil/cs_spans_cs.h"
 #include "shaders/generated/dxil/cs_pixels_cs.h"
-#include "shaders/generated/dxil/cs_warp_cs.h"
 #include "shaders/generated/dxil/cs_models_cs.h"
 #include "shaders/generated/dxil/cs_final_vs.h"
 #include "shaders/generated/dxil/cs_final_fs.h"
@@ -1517,10 +1516,10 @@ static qboolean d12_cs_create(void)
     static const hw_pipe_desc_t final_desc = { 0, 0, 0, 0, 0, 0 };
     static const hw_pipe_desc_t depth_desc = { 0, 1, 1, 0, 0, 0 };
     static const void *const code[HW_CS_COUNT] = {
-        dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_warp_cs, dxil_cs_models_cs
+        dxil_cs_spans_cs, dxil_cs_pixels_cs, dxil_cs_models_cs
     };
     static const size_t len[HW_CS_COUNT] = {
-        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs), sizeof(dxil_cs_warp_cs),
+        sizeof(dxil_cs_spans_cs), sizeof(dxil_cs_pixels_cs),
         sizeof(dxil_cs_models_cs)
     };
     unsigned i;

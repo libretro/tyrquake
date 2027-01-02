@@ -24,7 +24,6 @@
 
 #include "shaders/generated/spv/cs_spans_cs.h"
 #include "shaders/generated/spv/cs_pixels_cs.h"
-#include "shaders/generated/spv/cs_warp_cs.h"
 #include "shaders/generated/spv/cs_models_cs.h"
 #include "shaders/generated/spv/cs_final_vs.h"
 #include "shaders/generated/spv/cs_final_fs.h"
@@ -1910,7 +1909,6 @@ static qboolean vk_cs_create(void)
 
     vk_cs_mod[HW_CS_SPANS]  = vk_module(spv_cs_spans_cs, spv_cs_spans_cs_size);
     vk_cs_mod[HW_CS_PIXELS] = vk_module(spv_cs_pixels_cs, spv_cs_pixels_cs_size);
-    vk_cs_mod[HW_CS_WARP]   = vk_module(spv_cs_warp_cs, spv_cs_warp_cs_size);
     vk_cs_mod[HW_CS_MODELS] = vk_module(spv_cs_models_cs, spv_cs_models_cs_size);
     for (i = 0; i < HW_CS_COUNT; i++)
     {

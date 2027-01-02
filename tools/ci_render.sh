@@ -2071,6 +2071,24 @@ sys.exit(len(steps) != 6 or min(steps) > 0 or max(steps) < 20000 or most > 2.5)
 EOF
     hl_ok $? "under water the picture has gone as it ripples, ${with}"
     rm -f "${OUT}"/play/rip_*
+    # and a model bends there as it does on land: an axe
+    printf '%b' "scr_conspeed 9999\nr_lerpmodels 1\nmap e1m4\n${W10}${W10}god\nnoclip\nnotarget\nsetpos 580 1332 700 5 90 0\nimpulse 1\n${W10}${W10}+attack\n" \
+        > "${DATA}/id1/autoexec.cfg"
+    HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+        --save "${OUT}/save" --out "${OUT}/play/axe" --frames 78 --near 20 \
+        --dump $(seq -s, 60 77) ${UP} "$@" --opt tyrquake_resolution=640x480 \
+        --opt tyrquake_compute_rendering=enabled > /dev/null 2>&1 < /dev/null
+    python3 - "${OUT}"/play/axe_*.mv > "${OUT}/log" 2>&1 <<'EOF'
+import array, sys
+most = []
+for name in sys.argv[1:]:
+    v = array.array("f", open(name, "rb").read())
+    most.append(sum(abs(v[i]) > 1.5 or abs(v[i + 1]) > 1.5 for i in range(0, len(v), 2)))
+print("pixels that swing:", most)
+sys.exit(len(most) != 18 or max(most) < 25000)
+EOF
+    hl_ok $? "an axe swings under water, ${with}"
+    rm -f "${OUT}"/play/axe_*
 }
 up_ripple vulkan ${VK}
 on_d3d12 up_ripple direct3d12

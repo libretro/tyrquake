@@ -10,7 +10,7 @@
 #version 450
 #include "cs_final.inc"
 
-/* How far off cs_warp.comp takes what a pixel shows, in a ripple's phase (and
+/* How far off drawn_at() takes what a pixel shows, in a ripple's phase (and
  * one more: 0 is none), before the view is made a little smaller: where data
  * has the waves is as in hw_compute.c */
 vec2 ripple(uint phase, vec2 v)
@@ -43,7 +43,7 @@ void main()
         int   i;
 
         if (now != 0u) {
-            here = corner + floor((seen + ripple(now, seen)) * size / (size + 6.0));
+            here = vec2(drawn_at(at));
             p.xy = here;
         }
         for (i = 0; i < 3; i++, m += 4u)
@@ -52,7 +52,7 @@ void main()
         if (was.z > 0.0001)
             way = was.xy / was.z - here;
         if (keys != 0u) {
-            uint key = frame[keys + uint(at.y) * pc.b.x + uint(at.x)];
+            uint key = frame[keys + uint(here.y) * pc.b.x + uint(here.x)];
             if (key != 0u && (key >> 17) == z) {
                 /* Of a model, whose triangle has a way of its own too */
                 uint t = data[pc.b.w + 3073u]
