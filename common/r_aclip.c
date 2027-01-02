@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 /* r_aclip.c: clip routines for drawing Alias models directly to the screen */
 
+#include "gpu_walls.h"
 #include "quakedef.h"
 #include "r_local.h"
 #include "d_local.h"
@@ -85,6 +86,11 @@ R_Alias_clip_z(finalvert_t *pfv0, finalvert_t *pfv1, finalvert_t *out)
    }
 
    R_AliasProjectFinalVert(out, &avout);
+   if (gpu_walls.moves)
+   {
+      out->flags = 0;
+      R_AliasFinePoints(out, &avout, 1);
+   }
 
    if (out->v[0] < r_refdef.aliasvrect.x)
       out->flags |= ALIAS_LEFT_CLIP;
@@ -182,6 +188,20 @@ void R_Alias_clip_bottom(finalvert_t *pfv0, finalvert_t *pfv1, finalvert_t *out)
    }
 }
 
+/* Where the cut of an edge really is: on the line between its ends, as far
+ * along as the whole pixels say */
+static void
+R_AliasFineCut(const finalvert_t *a, const finalvert_t *b, finalvert_t *out)
+{
+   const float ax = a->v[0] + FINE_X(a->fine), ay = a->v[1] + FINE_Y(a->fine);
+   const float dx = b->v[0] + FINE_X(b->fine) - ax, dy = b->v[1] + FINE_Y(b->fine) - ay;
+   float along = fabs(dx) > fabs(dy) ? (out->v[0] - ax) / dx
+      : dy != 0.0f ? (out->v[1] - ay) / dy : 0.0f;
+
+   along     = qclamp(along, 0.0f, 1.0f);
+   out->fine = FINE_PACK(ax + along * dx - out->v[0], ay + along * dy - out->v[1]);
+}
+
 static int
 R_AliasClip(finalvert_t *in, finalvert_t *out, int flag, int count,
 	    void (*clip) (finalvert_t *pfv0, finalvert_t *pfv1,
@@ -220,6 +240,21 @@ R_AliasClip(finalvert_t *in, finalvert_t *out, int flag, int count,
    }
 
    return k;
+}
+
+/* Of each of those that a cut made, for an upscaler: the same once more */
+static void
+R_AliasFineCuts(const finalvert_t *in, finalvert_t *out, int flag, int count)
+{
+   int i, j = count - 1, k = 0;
+
+   for (i = 0; i < count; j = i, i++)
+   {
+      if ((in[j].flags ^ in[i].flags) & flag)
+         R_AliasFineCut(&in[j], &in[i], &out[k++]);
+      if (!(in[i].flags & flag))
+         k++;
+   }
 }
 
 
@@ -274,38 +309,54 @@ R_AliasClipTriangle(mtriangle_t *ptri, finalvert_t *pfinalverts, auxvert_t *paux
    }
 
    if (clipflags & ALIAS_LEFT_CLIP) {
+      const int had = k;
+
       k = R_AliasClip(fv[pingpong], fv[pingpong ^ 1],
             ALIAS_LEFT_CLIP, k, R_Alias_clip_left);
       if (k == 0)
          return;
 
+      if (gpu_walls.moves)
+         R_AliasFineCuts(fv[pingpong], fv[pingpong ^ 1], ALIAS_LEFT_CLIP, had);
       pingpong ^= 1;
    }
 
    if (clipflags & ALIAS_RIGHT_CLIP) {
+      const int had = k;
+
       k = R_AliasClip(fv[pingpong], fv[pingpong ^ 1],
             ALIAS_RIGHT_CLIP, k, R_Alias_clip_right);
       if (k == 0)
          return;
 
+      if (gpu_walls.moves)
+         R_AliasFineCuts(fv[pingpong], fv[pingpong ^ 1], ALIAS_RIGHT_CLIP, had);
       pingpong ^= 1;
    }
 
    if (clipflags & ALIAS_BOTTOM_CLIP) {
+      const int had = k;
+
       k = R_AliasClip(fv[pingpong], fv[pingpong ^ 1],
             ALIAS_BOTTOM_CLIP, k, R_Alias_clip_bottom);
       if (k == 0)
          return;
 
+      if (gpu_walls.moves)
+         R_AliasFineCuts(fv[pingpong], fv[pingpong ^ 1], ALIAS_BOTTOM_CLIP, had);
       pingpong ^= 1;
    }
 
    if (clipflags & ALIAS_TOP_CLIP) {
+      const int had = k;
+
       k = R_AliasClip(fv[pingpong], fv[pingpong ^ 1],
             ALIAS_TOP_CLIP, k, R_Alias_clip_top);
       if (k == 0)
          return;
 
+      if (gpu_walls.moves)
+         R_AliasFineCuts(fv[pingpong], fv[pingpong ^ 1], ALIAS_TOP_CLIP, had);
       pingpong ^= 1;
    }
 

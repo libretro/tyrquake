@@ -189,7 +189,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   `hw_still.frag`).  All of the picture is moved by each frame's part of a
   pixel, what is over the view as well (`hw_layer.frag`, `cs_final.inc`), or it
   shakes; and what stands still has no motion at all, which takes doubles from
-  eye to eye (`hw_from_eye_to_eye`): `tools/still_check.py`.  Its size stays the core option's.  An eye
+  eye to eye (`hw_from_eye_to_eye`): `tools/still_check.py`.  The compute renderer's models
+  are filled from where their corners really are for that (`D_PolysetFine`), and
+  from whole pixels, as the software renderer's, where there is no upscaler.  Its size stays the core option's.  An eye
   that leapt (`GpuMotion_Leapt`: a teleporter, a saved game) has no last view,
   in both renderers.  How much
   sharper the textures are to be (`hw_sharpness`) is the rasteriser's samplers'

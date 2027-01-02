@@ -74,9 +74,17 @@ typedef struct particle_s {
 typedef struct finalvert_s {
     int v[6];			/* u, v, s, t, l, 1/z */
     int flags;
-    float reserved;
+    float fine;			/* for an upscaler, how far beside u and v it
+				 * really is (FINE_PACK) */
     float n[3];			/* vertex normal in model space (Phong shading) */
 } finalvert_t;
+
+/* Two parts of a pixel, each of -2 to 2 by 1024ths, in a float that holds
+ * all of their 24 bits */
+#define FINE_PART(x) ((int)(qclamp((x), -1.99f, 1.99f) * 1024.0f + 2048.0f))
+#define FINE_PACK(x, y) ((float)(FINE_PART(x) * 4096 + FINE_PART(y)))
+#define FINE_X(fine) ((float)((int)(fine) >> 12) * (1.0f / 1024) - 2.0f)
+#define FINE_Y(fine) ((float)((int)(fine) & 4095) * (1.0f / 1024) - 2.0f)
 
 /* !!! if this is changed, it must be changed in d_ifacea.h too !!! */
 typedef struct {

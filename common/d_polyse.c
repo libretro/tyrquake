@@ -219,6 +219,8 @@ static void D_DrawSubdiv(void);
 static qboolean D_PolysetLook(void);
 static qboolean polyset_rows;
 static void D_DrawNonSubdiv(void);
+static qboolean D_PolysetFront(const finalvert_t *const at[3]);
+static qboolean D_PolysetFine(void);
 static void D_PolysetRecursiveTriangle(int *p1, int *p2, int *p3);
 
 /*
@@ -570,15 +572,56 @@ static INLINE void D_DrawTriangles(const qboolean bends)
    }
 }
 
+/* The same by where the corners really are (D_PolysetFine) */
+static void D_DrawFineTriangles(const qboolean bends)
+{
+   const finalvert_t *pfv  = r_affinetridesc.pfinalverts;
+   const mtriangle_t *ptri = r_affinetridesc.ptriangles;
+   int *const p[3]   = { r_p0, r_p1, r_p2 };
+   float *const n[3] = { r_n0, r_n1, r_n2 };
+   int i, k;
+
+   for (i = 0; i < r_affinetridesc.numtriangles; i++, ptri++)
+   {
+      const finalvert_t *at[3];
+
+      for (k = 0; k < 3; k++)
+         at[k] = pfv + ptri->vertindex[k];
+      d_xdenom = (at[0]->v[1] - at[1]->v[1]) * (at[0]->v[0] - at[2]->v[0])
+         - (at[0]->v[0] - at[1]->v[0]) * (at[0]->v[1] - at[2]->v[1]);
+      if (polyset_rows ? !D_PolysetFront(at) : d_xdenom >= 0)
+         continue;
+      for (k = 0; k < 3; k++)
+      {
+         memcpy(p[k], at[k]->v, sizeof(at[k]->v));
+         VectorCopy(at[k]->n, n[k]);
+      }
+      if (bends)
+         D_PolysetBend(ptri);
+      for (k = 0; k < 3 && !ptri->facesfront; k++)
+         if (at[k]->flags & ALIAS_ONSEAM)
+            p[k][2] += r_affinetridesc.seamfixupX16;
+      if ((polyset_rows && D_PolysetFine()) || d_xdenom >= 0)
+         continue;
+      D_PolysetSetEdgeTable();
+      D_RasterizeAliasPolySmooth();
+   }
+}
+
 static void D_DrawNonSubdiv(void)
 {
    /* (one that was cut at the edge of the view has vertices of its own) */
    if (d_polyset_bend.of && (d_polyset_bend.cut
             || d_polyset_bend.of == r_affinetridesc.pfinalverts))
    {
-      D_DrawTriangles(true);
+      if (polyset_rows)
+         D_DrawFineTriangles(true);
+      else
+         D_DrawTriangles(true);
       memset(polyset_way, 0, sizeof(polyset_way));
    }
+   else if (gpu_walls.moves && polyset_rows)
+      D_DrawFineTriangles(false);
    else
       D_DrawTriangles(false);
 }
@@ -1991,6 +2034,131 @@ static void D_PolysetHandTriangle(void)
       return;
    polyset_rows = false;
    D_PolysetPixels();
+}
+
+/* An upscaler has the view moved by a part of a pixel in each frame, and what
+ * goes by whole pixels alone shakes.  For that one the triangles are filled
+ * from where their corners really are: a pixel is theirs whose middle they
+ * have, and has what the plane through the corners says there. */
+static double fine_x[3], fine_y[3];
+
+static qboolean D_PolysetFront(const finalvert_t *const at[3])
+{
+   int i;
+
+   for (i = 0; i < 3; i++)
+   {
+      fine_x[i] = at[i]->v[0] + FINE_X(at[i]->fine);
+      fine_y[i] = at[i]->v[1] + FINE_Y(at[i]->fine);
+   }
+   return (fine_y[0] - fine_y[1]) * (fine_x[0] - fine_x[2])
+      - (fine_x[0] - fine_x[1]) * (fine_y[0] - fine_y[2]) < 0.0;
+}
+
+static int D_FineInt(double v)
+{
+   return v < -2147483000.0 ? -2147483000 : v > 2147483000.0 ? 2147483000 : (int)v;
+}
+
+/* False: there is no room for it */
+static qboolean D_PolysetFine(void)
+{
+   const int *const p[3]   = { r_p0, r_p1, r_p2 };
+   const float *const n[3] = { r_n0, r_n1, r_n2 };
+   const double ax = fine_x[1] - fine_x[0], ay = fine_y[1] - fine_y[0];
+   const double bx = fine_x[2] - fine_x[0], by = fine_y[2] - fine_y[0];
+   const double over = 1.0 / (ax * by - ay * bx);
+   const int wide  = r_affinetridesc.skinwidth;
+   const int phong = r_phongshading.value != 0.0f;
+   const int first = qmax((int)ceil(qmin(qmin(fine_y[0], fine_y[1]), fine_y[2])),
+         r_refdef.aliasvrect.y);
+   const int last  = qmin((int)ceil(qmax(qmax(fine_y[0], fine_y[1]), fine_y[2])),
+         r_refdef.aliasvrectbottom);
+   const double left  = qmin(qmin(fine_x[0], fine_x[1]), fine_x[2]);
+   const double right = qmax(qmax(fine_x[0], fine_x[1]), fine_x[2]);
+   double by_x[7], by_y[7];      /* s, t, light, 1/z and the normal */
+   double most[2];
+   int step[4], i, y;
+   gpu_tri_t t;
+
+   if (first >= last || ceil(left) >= ceil(right))
+      return true;
+   most[0] = wide * 65536.0 - 1.0;
+   most[1] = r_affinetridesc.skinheight * 65536.0 - 1.0;
+   for (i = 0; i < 4 + 3 * phong; i++)
+   {
+      const double a = i < 4 ? (double)p[1][2 + i] - p[0][2 + i] : n[1][i - 4] - n[0][i - 4];
+      const double b = i < 4 ? (double)p[2][2 + i] - p[0][2 + i] : n[2][i - 4] - n[0][i - 4];
+
+      by_x[i] = (a * by - b * ay) * over;
+      by_y[i] = (b * ax - a * bx) * over;
+      if (i < 4)
+         step[i] = D_FineInt(by_x[i]);
+   }
+   memset(&t, 0, sizeof(t));
+   t.zi_step    = step[3];
+   t.light_step = step[2];
+   t.texel_step = wide * (step[1] >> 16) + (step[0] >> 16);
+   t.frac_step  = (unsigned)(step[0] & 0xFFFF) | (unsigned)(step[1] & 0xFFFF) << 16;
+   for (i = 0; i < 3 && phong; i++)
+      t.normal_step[i] = (float)by_x[4 + i];
+   memcpy(t.way, polyset_way, sizeof(t.way));
+   if (!GpuRows_Tri((last - first) * ((int)(right - left) / GPU_ROW_PIECE + 2), &t))
+   {
+      polyset_rows = false;
+      D_PolysetPixels();
+      return false;
+   }
+
+   for (y = first; y < last; y++)
+   {
+      double from = 1e9, to = -1e9;
+      int u, end;
+
+      for (i = 0; i < 3; i++)
+      {
+         /* (the same for both of the triangles that an edge is of) */
+         const int j    = (i + 1) % 3;
+         const int high = fine_y[i] < fine_y[j] ? i : j, low = i + j - high;
+         double x;
+
+         if (fine_y[high] > y || fine_y[low] <= y)
+            continue;
+         x    = fine_x[high] + (y - fine_y[high]) * (fine_x[low] - fine_x[high])
+              / (fine_y[low] - fine_y[high]);
+         from = qmin(from, x);
+         to   = qmax(to, x);
+      }
+      if (from > to)
+         continue;
+      u   = qmax((int)ceil(from), r_refdef.aliasvrect.x);
+      end = qmin((int)ceil(to), r_refdef.aliasvrectright);
+      for (; u < end; u += GPU_ROW_PIECE)
+      {
+         const int count = qmin(end - u, GPU_ROW_PIECE);
+         gpu_row_t *row  = GpuRows_Next(u, y, count);
+         const double dx = u - fine_x[0], dy = y - fine_y[0];
+         int at[2];
+
+         for (i = 0; i < 2; i++)
+         {
+            /* (never off the skin, by what the steps leave out neither) */
+            const double by_last = (double)step[i] * (count - 1);
+            double v = p[0][2 + i] + by_x[i] * dx + by_y[i] * dy;
+
+            v     = qmin(v, most[i] - qmax(by_last, 0.0));
+            v     = qmax(v, -qmin(by_last, 0.0));
+            at[i] = (int)qclamp(v, 0.0, most[i]);
+         }
+         row->texel = (at[1] >> 16) * wide + (at[0] >> 16);
+         row->frac  = (unsigned)(at[0] & 0xFFFF) | (unsigned)(at[1] & 0xFFFF) << 16;
+         row->light = D_FineInt(p[0][4] + by_x[2] * dx + by_y[2] * dy + 0.5);
+         row->zi    = D_FineInt(p[0][5] + by_x[3] * dx + by_y[3] * dy);
+         for (i = 0; i < 3; i++)
+            row->normal[i] = phong ? (float)(n[0][i] + by_x[4 + i] * dx + by_y[4 + i] * dy) : 0.0f;
+      }
+   }
+   return true;
 }
 
 /* One of them drawn here after all */

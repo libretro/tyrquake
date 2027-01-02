@@ -210,6 +210,8 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	if (fv->v[1] > r_refdef.aliasvrectbottom)
 	    fv->flags |= ALIAS_BOTTOM_CLIP;
     }
+    if (gpu_walls.moves)
+	R_AliasFinePoints(studio_final, studio_aux, mesh->numverts);
 
     for (i = 0; i < 3; i++)
 	d_polyset_tint[i] = (int)(r_studiotint[i] * 256.0f + 0.5f);

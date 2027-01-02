@@ -511,6 +511,9 @@ R_AliasPreparePoints(aliashdr_t *pahdr, finalvert_t *pfinalverts,
 	}
     }
 
+    if (gpu_walls.moves)
+	R_AliasFinePoints(pfinalverts, pauxverts, r_anumverts);
+
 /**/
 /* clip and draw all triangles */
 /**/
@@ -1139,6 +1142,36 @@ R_AliasProjectFinalVert(finalvert_t *fv, auxvert_t *av)
     fv->v[1] = (av->fv[1] * aliasyscale * zi) + aliasycenter;
 }
 
+/* What the whole pixels of that leave out, for an upscaler */
+void
+R_AliasFinePoints(finalvert_t *fv, const auxvert_t *av, int count)
+{
+    for (; count > 0; count--, fv++, av++) {
+	const float zi = 1.0f / av->fv[2];
+
+	if (fv->flags & ALIAS_Z_CLIP)
+	    continue;
+	fv->fine = FINE_PACK(av->fv[0] * aliasxscale * zi + aliasxcenter - fv->v[0],
+			     av->fv[1] * aliasyscale * zi + aliasycenter - fv->v[1]);
+    }
+}
+
+
+/* R_AliasFinePoints for these */
+static void
+R_AliasFineVerts(finalvert_t *fv)
+{
+    const trivertx_t *v = r_apverts;
+    int i;
+
+    for (i = 0; i < r_anumverts; i++, fv++, v++) {
+	const float zi = 1.0f / (DotProduct(v->v, aliastransform[2]) + aliastransform[2][3]);
+	const float x  = (DotProduct(v->v, aliastransform[0]) + aliastransform[0][3]) * zi;
+	const float y  = (DotProduct(v->v, aliastransform[1]) + aliastransform[1][3]) * zi;
+
+	fv->fine = FINE_PACK(x + aliasxcenter - fv->v[0], y + aliasycenter - fv->v[1]);
+    }
+}
 
 /*
 ================
@@ -1154,6 +1187,8 @@ R_AliasPrepareUnclippedPoints(aliashdr_t *pahdr, finalvert_t *pfinalverts)
     r_anumverts = pahdr->numverts;
 
     R_AliasTransformAndProjectFinalVerts(pfinalverts, pstverts);
+    if (gpu_walls.moves)
+	R_AliasFineVerts(pfinalverts);
 
     if (r_affinetridesc.drawtype)
 	D_PolysetDrawFinalVerts(pfinalverts, r_anumverts);
