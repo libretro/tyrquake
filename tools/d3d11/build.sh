@@ -18,6 +18,7 @@ mkdir -p "$1"
 out=$(cd "$1" && pwd)
 core=${2:+$(cd "$(dirname "$2")" && pwd)/$(basename "$2")}
 cd "$(dirname "$0")/../.."
+cp tools/wine_run.sh "$out/"
 MINGW=${MINGW:-x86_64-w64-mingw32-gcc}
 frontend() {       # <11|12> <what else Wine is told>
     $MINGW -std=c89 -pedantic -Wno-long-long -Wall -W -Werror -O1 -static-libgcc \
@@ -27,7 +28,8 @@ frontend() {       # <11|12> <what else Wine is told>
 #!/bin/sh
 unset TMPDIR
 export WINEPREFIX="$out/wine" WINEDEBUG=-all $2
-exec ${WINE:-wine} "$out/headless_d3d$1.exe" "\$@"
+. "$out/wine_run.sh"
+wine_run ${WINE:-wine} "$out/headless_d3d$1.exe" "\$@"
 EOF
     chmod +x "$out/headless_d3d$1"
 }

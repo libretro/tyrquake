@@ -15,6 +15,7 @@ set -e
 mkdir -p "$1"
 out=$(cd "$1" && pwd)
 cd "$(dirname "$0")/../.."
+cp tools/wine_run.sh "$out/"
 MINGW=${MINGW:-x86_64-w64-mingw32-gcc}
 $MINGW -std=c89 -pedantic -Wno-long-long -Wall -W -Werror -O1 -static-libgcc -Ilibretro-common/include \
     -o "$out/headless_d3d9.exe" tools/d3d9/headless_d3d9.c -ld3d9
@@ -22,8 +23,9 @@ $MINGW -std=c89 -pedantic -Wno-long-long -Wall -W -Werror -O1 -static-libgcc -Il
 cat > "$out/headless_d3d9" <<EOF
 #!/bin/sh
 unset TMPDIR
-WINEPREFIX="$out/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml=" \\
-    exec ${WINE:-wine} "$out/headless_d3d9.exe" "\$@"
+export WINEPREFIX="$out/wine" WINEDEBUG=-all WINEDLLOVERRIDES="mscoree,mshtml="
+. "$out/wine_run.sh"
+wine_run ${WINE:-wine} "$out/headless_d3d9.exe" "\$@"
 EOF
 chmod +x "$out/headless_d3d9"
 # out of the tree, whose objects are another build's

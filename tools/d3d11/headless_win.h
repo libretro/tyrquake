@@ -358,6 +358,7 @@ int main(int argc, char **argv)
 {
    const char *core = NULL, *content = NULL;
    HMODULE dll;
+   FILE *ended;
    int i;
 
    for (i = 1; i < argc; i++)
@@ -480,6 +481,12 @@ int main(int argc, char **argv)
       fprintf(stderr, "no picture: %u frames read, %u of %u pixels lit in the last\n",
             hld_pictures, hld_lit, hld_pixels);
       return 6;
+   }
+   /* (tools/wine_run.sh: 0 alone does not say so) */
+   if (getenv("HL_ENDED") && (ended = fopen(getenv("HL_ENDED"), "w")))
+   {
+      fputs("ended\n", ended);
+      fclose(ended);
    }
    return 0;
 }

@@ -48,6 +48,15 @@ ${CC:-cc} -O1 -o "${HL}" tools/headless.c -Ilibretro-common/include \
 # What the game is told to do; a run may set its own.
 CFG='playdemo demo1\n'
 
+# A frontend that dies under Wine on its way has not passed.
+. tools/wine_run.sh
+if wine_run sh -c 'echo ended > "${HL_ENDED}"' && ! wine_run true 2> /dev/null; then
+    echo "ok    a frontend that ends, and one that dies"
+else
+    echo "FAIL  a frontend that ends, and one that dies"
+    fail=1
+fi
+
 # run <label> <env assignments or ""> <headless arguments...>
 # (each run with a save directory of its own: a config.cfg left by
 # another run would bring its volume and its options along)

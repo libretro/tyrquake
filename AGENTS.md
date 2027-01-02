@@ -146,7 +146,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   (`sh tools/d3d11/build.sh`, `CORE_D3D11`, `CORE_D3D12`). Those let pass
   what Windows does not, so the frontends there check it: every shader's
   checksum, calls on the context without having it, a target that the draw
-  reads, barriers from the state a resource is really in.
+  reads, barriers from the state a resource is really in. What dies under Wine
+  outside of Windows code ends with 0: `tools/wine_run.sh` makes that a
+  failure.
 - **An effect on the finished view is a draw with `HW_DRAW_GRAB`.** The
   device copies the picture into a texture and the shared file draws it
   back, as `hw_dispatch_warp` does under water; no device knows why. Not
