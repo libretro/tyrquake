@@ -30,6 +30,20 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "quakedef.h"
 #include "savestate.h"
 
+/*
+ * A QuakeC boolean is the float 1.0 or 0.0.  It is stored as those exact bit
+ * patterns, as an integer, and not by assigning a C truth value to a float:
+ * with -ffast-math (so -fno-signed-zeros) a compiler may give the false case
+ * as an operand that is zero, and so as -0.0 (0x80000000).  OP_IF and OP_IFNOT
+ * test the bits as an integer, where that is true, and a program that tests
+ * "a || b" in one place and "!a && !b" in another then calls itself forever
+ * (player_stand1 and player_run, with a velocity of -0.0).
+ */
+#define PR_FLOAT_ONE_BITS	0x3f800000
+#define PR_BOOL(x)		((x) ? PR_FLOAT_ONE_BITS : 0)
+typedef char pr_float_is_an_int[(sizeof(float) == sizeof(int)) ? 1 : -1];
+
+
 typedef struct {
     int s;
     dfunction_t *f;
@@ -469,76 +483,75 @@ PR_ExecuteProgram(func_t fnum)
 
 
 	case OP_GE:
-	    c->_float = a->_float >= b->_float;
+	    c->_int = PR_BOOL(a->_float >= b->_float);
 	    break;
 	case OP_LE:
-	    c->_float = a->_float <= b->_float;
+	    c->_int = PR_BOOL(a->_float <= b->_float);
 	    break;
 	case OP_GT:
-	    c->_float = a->_float > b->_float;
+	    c->_int = PR_BOOL(a->_float > b->_float);
 	    break;
 	case OP_LT:
-	    c->_float = a->_float < b->_float;
+	    c->_int = PR_BOOL(a->_float < b->_float);
 	    break;
 	case OP_AND:
-	    c->_float = a->_float && b->_float;
+	    c->_int = PR_BOOL(a->_float && b->_float);
 	    break;
 	case OP_OR:
-	    c->_float = a->_float || b->_float;
+	    c->_int = PR_BOOL(a->_float || b->_float);
 	    break;
 
 	case OP_NOT_F:
-	    c->_float = !a->_float;
+	    c->_int = PR_BOOL(!a->_float);
 	    break;
 	case OP_NOT_V:
-	    c->_float = !a->vector[0] && !a->vector[1] && !a->vector[2];
+	    c->_int = PR_BOOL(!a->vector[0] && !a->vector[1] && !a->vector[2]);
 	    break;
 	case OP_NOT_S:
-	    c->_float = !a->string || !*PR_GetString(a->string);
+	    c->_int = PR_BOOL(!a->string || !*PR_GetString(a->string));
 	    break;
 	case OP_NOT_FNC:
-	    c->_float = !a->function;
+	    c->_int = PR_BOOL(!a->function);
 	    break;
 	case OP_NOT_ENT:
-	    c->_float = (PROG_TO_EDICT(a->edict) == sv.edicts);
+	    c->_int = PR_BOOL((PROG_TO_EDICT(a->edict) == sv.edicts));
 	    break;
 
 	case OP_EQ_F:
-	    c->_float = a->_float == b->_float;
+	    c->_int = PR_BOOL(a->_float == b->_float);
 	    break;
 	case OP_EQ_V:
-	    c->_float = (a->vector[0] == b->vector[0]) &&
+	    c->_int = PR_BOOL((a->vector[0] == b->vector[0]) &&
 		(a->vector[1] == b->vector[1]) &&
-		(a->vector[2] == b->vector[2]);
+		(a->vector[2] == b->vector[2]));
 	    break;
 	case OP_EQ_S:
-	    c->_float =
-		!strcmp(PR_GetString(a->string), PR_GetString(b->string));
+	    c->_int = PR_BOOL(!strcmp(PR_GetString(a->string), PR_GetString(b->string)));
 	    break;
 	case OP_EQ_E:
-	    c->_float = a->_int == b->_int;
+	    c->_int = PR_BOOL(a->_int == b->_int);
 	    break;
 	case OP_EQ_FNC:
-	    c->_float = a->function == b->function;
+	    c->_int = PR_BOOL(a->function == b->function);
 	    break;
 
 	case OP_NE_F:
-	    c->_float = a->_float != b->_float;
+	    c->_int = PR_BOOL(a->_float != b->_float);
 	    break;
 	case OP_NE_V:
-	    c->_float = (a->vector[0] != b->vector[0]) ||
+	    c->_int = PR_BOOL((a->vector[0] != b->vector[0]) ||
 		(a->vector[1] != b->vector[1]) ||
-		(a->vector[2] != b->vector[2]);
+		(a->vector[2] != b->vector[2]));
 	    break;
 	case OP_NE_S:
 	    c->_float =
 		strcmp(PR_GetString(a->string), PR_GetString(b->string));
 	    break;
 	case OP_NE_E:
-	    c->_float = a->_int != b->_int;
+	    c->_int = PR_BOOL(a->_int != b->_int);
 	    break;
 	case OP_NE_FNC:
-	    c->_float = a->function != b->function;
+	    c->_int = PR_BOOL(a->function != b->function);
 	    break;
 
 /* ================== */
