@@ -46,6 +46,7 @@
 #include "shaders/generated/spv/hw_mv_fs.h"
 #include "shaders/generated/spv/hw_motion_vs.h"
 #include "shaders/generated/spv/hw_motion_fs.h"
+#include "shaders/generated/spv/hw_still_fs.h"
 
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
@@ -160,7 +161,8 @@ static VkSampler        vk_sampler[HW_SAMPLER_LEVEL(HW_FILTER_COUNT * HW_SHARP)]
 static VkPipeline       vk_pipes[HW_PIPE_COUNT], vk_mv_pipe;
 static VkPipeline       vk_motion_pipe[HW_IN_COUNT];   /* entities that moved, by HW_IN_* */
 static VkShaderModule   vk_vs[HW_IN_COUNT], vk_fs[HW_FS_COUNT], vk_mv_vs, vk_mv_fs;
-static VkShaderModule   vk_motion_vs[HW_IN_COUNT], vk_motion_fs;
+static VkPipeline       vk_still_pipe;      /* what is over the view */
+static VkShaderModule   vk_motion_vs[HW_IN_COUNT], vk_motion_fs, vk_still_fs;
 
 static vk_slot_t       *vk_slots;
 #define VK_FRAME_SLOTS 4
@@ -1300,6 +1302,29 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                                       vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
             vkf.CmdDrawIndexed(s->cmd, d->count, d->instances, d->first, 0, 0);
         }
+
+        /* And what is over the view stays. */
+        cur_pipe = -1;
+        for (i = 0; i < num_draws; i++)
+        {
+            const hw_draw_t *d = &draws[i];
+
+            if (d->motion != HW_STAYS || d->tex0 < 0 || !vk_tex[d->tex0].used)
+                continue;
+            if (cur_pipe < 0)
+            {
+                cur_pipe = 0;
+                vkf.CmdSetScissor(s->cmd, 0, 1, &full);
+                vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_still_pipe);
+            }
+            vk_bind_vertices(s, d, true, &cur_vb);
+            dyn = (uint32_t)(d->consts * vk_ubo_stride);
+            vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
+            vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                      vk_pipe_layout, 1, 1, &vk_tex[d->tex0].set[0], 0, NULL);
+            vkf.CmdDrawIndexed(s->cmd, d->count, d->instances, d->first, 0, 0);
+        }
         vkf.CmdEndRenderPass(s->cmd);
     }
 
@@ -1887,6 +1912,11 @@ static qboolean vk_resources_create(void)
     vk_motion_vs[1] = vk_module(spv_hw_motion_model_vs, spv_hw_motion_model_vs_size);
     vk_motion_vs[2] = vk_module(spv_hw_motion_particle_vs, spv_hw_motion_particle_vs_size);
     vk_motion_fs    = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
+    vk_still_fs     = vk_module(spv_hw_still_fs, spv_hw_still_fs_size);
+    vk_still_pipe   = vk_pipeline(vk_vs[HW_IN_VERTEX], vk_still_fs, &mv_desc, vk_mv_pass,
+                                  true, vk_pipe_layout);
+    if (!vk_still_pipe)
+        return false;
     for (i = 0; i < HW_IN_COUNT; i++)
     {
         vk_motion_pipe[i] = vk_pipeline(vk_motion_vs[i], vk_motion_fs,
@@ -2012,7 +2042,10 @@ static void vk_resources_destroy(void)
     for (i = 0; i < HW_FS_COUNT; i++)
         if (vk_fs[i])
             vkf.DestroyShaderModule(vk_dev, vk_fs[i], NULL);
+    if (vk_still_pipe)
+        vkf.DestroyPipeline(vk_dev, vk_still_pipe, NULL);
     if (vk_motion_fs) vkf.DestroyShaderModule(vk_dev, vk_motion_fs, NULL);
+    if (vk_still_fs) vkf.DestroyShaderModule(vk_dev, vk_still_fs, NULL);
     if (vk_mv_vs) vkf.DestroyShaderModule(vk_dev, vk_mv_vs, NULL);
     if (vk_mv_fs) vkf.DestroyShaderModule(vk_dev, vk_mv_fs, NULL);
     if (vk_pass) vkf.DestroyRenderPass(vk_dev, vk_pass, NULL);
@@ -2036,7 +2069,8 @@ static void vk_resources_destroy(void)
     vk_mv_vs = vk_mv_fs = VK_NULL_HANDLE;
     memset(vk_motion_pipe, 0, sizeof(vk_motion_pipe));
     memset(vk_motion_vs, 0, sizeof(vk_motion_vs));
-    vk_motion_fs = VK_NULL_HANDLE;
+    vk_motion_fs  = vk_still_fs = VK_NULL_HANDLE;
+    vk_still_pipe = VK_NULL_HANDLE;
     vk_pass = vk_pass_on = vk_mv_pass = VK_NULL_HANDLE;
     memset(vk_sampler, 0, sizeof(vk_sampler));
     vk_desc_pool = VK_NULL_HANDLE;

@@ -128,13 +128,14 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 #define HW_DRAW_GRAB    2u
 
 #define HW_NO_MOTION 0xFFFFu
+#define HW_STAYS     0xFFFEu  /* it is over the view and does not move with it */
 
 typedef struct hw_draw_s {
     unsigned       first;    /* first index */
     unsigned       count;    /* index count */
     unsigned short consts;   /* index into the frame's constants */
     /* Constants to draw this again with for the motion of an entity
-     * that moved, or HW_NO_MOTION: mvp as in consts, the four vectors
+     * that moved, or HW_NO_MOTION or HW_STAYS: mvp as in consts, the four vectors
      * after it the columns of the matrix that took the same vertices to
      * the last frame's clip space.  Their z is free: eye_time.z is the device's
      * y_up, params.z and tone.z are the vertex shader's. */

@@ -47,6 +47,17 @@ void D_StartParticles(void)
 }
 
 
+/* Which way it goes, for an upscaler (GPU_PIXEL_DRAW) */
+static int D_ParticleWay(const particle_t *p, float zi, int u, int v, qboolean over)
+{
+   const float by   = -r_particle_step * zi;
+   const float deep = DotProduct(p->vel, r_ppn);
+
+   return GpuMotion_Way(
+         (DotProduct(p->vel, r_pright) - (u - xcenter) * deep) * by,
+         (-DotProduct(p->vel, r_pup) - (v - ycenter) * deep) * by, over ? zi : 0.0f);
+}
+
 /*
 ==============
 D_DrawParticle
@@ -93,12 +104,7 @@ void D_DrawParticle(particle_t *pparticle)
    if (gpu_walls.moves && gpu_walls.on
          && GpuPixels_Room(pix * (pix << d_y_aspect_shift), GPU_PIXEL_DRAW))
    {
-      /* (an upscaler is told which way it goes) */
-      const float by   = -r_particle_step * zi;
-      const float deep = DotProduct(pparticle->vel, r_ppn);
-      const int way    = GpuMotion_Way(
-            (DotProduct(pparticle->vel, r_pright) - (u - xcenter) * deep) * by,
-            (-DotProduct(pparticle->vel, r_pup) - (v - ycenter) * deep) * by);
+      const int way = D_ParticleWay(pparticle, zi, u, v, false);
 
       for (count = 0; count < pix << d_y_aspect_shift; count++)
          for (i = 0; i < pix; i++)
@@ -241,15 +247,23 @@ void D_DrawParticleOver(const particle_t *p)
    pix = pix < d_pix_min ? d_pix_min : pix > d_pix_max ? d_pix_max : pix;
    if (gpu_walls.on)
    {
-      if (GpuWalls_Particle(u, v, pix, pix << d_y_aspect_shift, (int)p->color, izi))
+      const int high = pix << d_y_aspect_shift;
+
+      /* (as pixels first where an upscaler is told: they know a way) */
+      if (!gpu_walls.moves && GpuWalls_Particle(u, v, pix, high, (int)p->color, izi))
          return;
       if (GpuPixels_Room(pix * (pix << d_y_aspect_shift), GPU_PIXEL_TINT))
       {
-         for (y = 0; y < pix << d_y_aspect_shift; y++)
+         const int way = gpu_walls.moves && R_TINT_HIDES((int)p->color)
+               ? D_ParticleWay(p, zi, u, v, true) : 0;
+
+         for (y = 0; y < high; y++)
             for (x = 0; x < pix; x++)
-               GpuPixels_Put(u + x, v + y, GPU_PIXEL_TINT | ((int)p->color & 255), izi, 0);
+               GpuPixels_Put(u + x, v + y, GPU_PIXEL_TINT | ((int)p->color & 255), izi, way);
          return;
       }
+      if (gpu_walls.moves && GpuWalls_Particle(u, v, pix, high, (int)p->color, izi))
+         return;
       GpuWalls_Give();
    }
    for (y = 0; y < pix << d_y_aspect_shift; y++)

@@ -263,8 +263,9 @@ void GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
  * after GpuMotion_Entity. */
 void GpuMotion_Bend(const float *now, const float *was, float *way);
 /* Small things, by how many pixels further back they were than what stands
- * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over. */
-int GpuMotion_Way(float x, float y);
+ * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over, and
+ * GPU_PIXEL_TINT's, which leaves no depth: @z is its 1/z, else 0. */
+int GpuMotion_Way(float x, float y, float z);
 qboolean GpuMotion_End(float *out);
 /* Is the eye elsewhere than it was, and did not get there by moving?  Then the
  * last view says nothing of this one (a teleporter, a saved game, another

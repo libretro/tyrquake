@@ -167,9 +167,15 @@ void main()
             uint c = pic == 0xffffffffu ? 255u
                    : texel(pic + uint(from + (u + i - int(data[f + 10u])) / scale));
             uint was = frame[row + i];
-            if (c != 0u)
-                frame[row + i] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
-                                           c, was & 255u) | (was & 0xffffff00u);
+            if (c != 0u) {
+                /* (where there is enough of it, it stays with the eye) */
+                uint over = pc.b.w + data[f + 17u] * 512u;
+                uint adds = data[over + c];
+                if (max(max(adds & 255u, (adds >> 8) & 255u), adds >> 16) > 50u)
+                    was = (was & 0xffff00ffu) | 256u;
+                frame[row + i] = laid_over(over, data[f + 18u], c, was & 255u)
+                               | (was & 0xffffff00u);
+            }
         }
         return;
     }

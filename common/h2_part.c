@@ -16,6 +16,7 @@ See the GNU General Public License for more details.
 #include "forget.h"
 #include "h2_local.h"
 #include "h2_client.h"
+#include "d_local.h"
 #include "r_local.h"
 #include "savestate.h"
 
@@ -1231,6 +1232,7 @@ void H2_R_UpdateParticles (void)
 		break;
 	}
 
+	r_particle_step = 1.0f;		/* (draw.vel is for the whole frame) */
 	for (p = h2_active_particles ; p ; p = p->next)
 	{
 		for ( ;; )
@@ -1246,6 +1248,7 @@ void H2_R_UpdateParticles (void)
 			break;
 		}
 
+		VectorCopy (p->draw.org, p->draw.vel);	/* (where it was) */
 		if (p->type == h2_pt_rain)
 		{
 			vel0 = p->vel[0]*.001;
@@ -1657,6 +1660,8 @@ void H2_R_UpdateParticles (void)
 			}
 		    break;
 		}
+		/* How far that was, for an upscaler: not all of it is p->vel's */
+		VectorSubtract (p->draw.org, p->draw.vel, p->draw.vel);
 	}
 }
 

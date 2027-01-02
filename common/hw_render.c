@@ -3602,6 +3602,20 @@ static hw_texref_t *hw_glow_texture(const byte *data, int w, int h)
     return r;
 }
 
+/* What is drawn has in each vertex's lm where that was in the picture:
+ * one for all that do so in this view */
+static unsigned hw_motion_by_vertex(void)
+{
+    static unsigned view, own;
+
+    if (view != hw_view_count)
+    {
+        hw_motion_new(hw_viewproj, NULL, NULL, false, &own)->params[2] = 1.0f;
+        view = hw_view_count;
+    }
+    return own;
+}
+
 void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
 {
     const qboolean over  = e->look->rendermode != HL_RENDER_NORMAL
@@ -3715,16 +3729,7 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     if (!num)
         return;
     if (moves)
-    {
-        /* (one for all that do so in this view) */
-        static unsigned view, own;
-        if (view != hw_view_count)
-        {
-            hw_motion_new(hw_viewproj, NULL, NULL, false, &own)->params[2] = 1.0f;
-            view = hw_view_count;
-        }
-        hw_draw_motion = own;
-    }
+        hw_draw_motion = hw_motion_by_vertex();
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
                 r->tex, hw_tex_white, hw_consts_world, first, num, HW_DRAW_SCISSOR);
     hw_draw_motion = HW_NO_MOTION;
@@ -3839,6 +3844,30 @@ static void hw_particle_instances(const particle_t *p, float unit, float tall)
     hw_num_verts  += 1 + count;
 }
 
+/* Where the corners of a particle were in the last view: that is for one
+ * that hides most of what is behind it */
+static void hw_particle_was(hw_vertex_t *v, const particle_t *p, const float *then)
+{
+    const qboolean goes = R_TINT_HIDES((int)p->color);
+    int i, k;
+
+    for (i = 0; i < 4 && goes; i++, v++)
+    {
+        const float x = v->pos[0] - p->vel[0] * r_particle_step;
+        const float y = v->pos[1] - p->vel[1] * r_particle_step;
+        const float z = v->pos[2] - p->vel[2] * r_particle_step;
+        const float w = x * then[3] + y * then[7] + z * then[11] + then[15];
+
+        if (w < 1.0f)
+            break;
+        for (k = 0; k < 2; k++)
+            v->lm[k] = (x * then[k] + y * then[4 + k] + z * then[8 + k] + then[12 + k]) / w;
+    }
+    if (i < 4)
+        for (v -= i, i = 0; i < 4; i++, v++)
+            v->lm[0] = 1e9f;
+}
+
 static void hw_dispatch_particles(struct particle_s *head)
 {
     static byte tints[256][4];
@@ -3855,8 +3884,13 @@ static void hw_dispatch_particles(struct particle_s *head)
     const hwk_f4 across = hwk_set(vright[0], vright[1], vright[2]);
     const hwk_f4 down   = hwk_set(-vup[0] * tall, -vup[1] * tall, -vup[2] * tall);
 
+    const qboolean moves = over && hw_reproject_ok && hw_num_consts < HW_MAX_CONSTS;
+    float then[16];
+
     if (hw_consts_world == ~0u)
         return;
+    if (moves)
+        hw_prev_jittered(then);
     if (hw_gpu_particles && HW_INSTANCES && !over)
     {
         hw_particle_instances(head, unit, tall);
@@ -3885,11 +3919,16 @@ static void hw_dispatch_particles(struct particle_s *head)
                      (z < 64.0f ? z * 4.0f : z < 256.0f ? 256.0f : z) * unit,
                      over ? tints[(int)p->color & 255]
                           : (const byte *)&hw_rgba_pal[(int)p->color & 255]);
+        if (moves)
+            hw_particle_was(&hw_frame.verts[hw_num_verts], p, then);
         hw_quad_indices(hw_num_verts);
         hw_num_verts += 4;
     }
+    if (moves)
+        hw_draw_motion = hw_motion_by_vertex();
     hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
                 hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
+    hw_draw_motion = HW_NO_MOTION;
 }
 
 static void hw_notify_invalidate(const void *data, int size)
@@ -3959,8 +3998,12 @@ static void hw_quad_with(int tex, float x, float y, float w, float h,
     idx = &hw_frame.indices[hw_num_indices];
     idx[0] = base;     idx[1] = base + 1; idx[2] = base + 2;
     idx[3] = base;     idx[4] = base + 2; idx[5] = base + 3;
+    /* (a tint of the whole view is not a thing that is in front of it) */
+    if (tex != hw_tex_white || ((const unsigned char *)&rgba)[3] == 255)
+        hw_draw_motion = HW_STAYS;
     hw_add_draw(pipe, HW_VB_STREAM, tex, hw_tex_white, hw_consts_2d,
                 hw_num_indices, 6, 0);
+    hw_draw_motion  = HW_NO_MOTION;
     hw_num_indices += 6;
 }
 

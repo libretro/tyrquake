@@ -5,7 +5,8 @@
  * colour pass, the four vectors after it the columns of the matrix
  * that took it to the last frame's clip space (z unused, and
  * eye_time.z is 1 where clip space +Y is up).  Where params.z is 1 each
- * vertex has a way of its own: a_lm is where in the picture it was. */
+ * vertex has a way of its own: a_lm is where in the picture it was, or
+ * 1e9 for what is not to be drawn here. */
 
 layout(location = 0) in vec3 a_pos;
 layout(location = 2) in vec2 a_lm;
@@ -20,5 +21,5 @@ void main()
       p = vec4(a_lm * c.w, 0.0, c.w);
    v_uv    = c;
    v_color = vec4(p.xy, u.eye_time.z, p.w);
-   gl_Position = c;
+   gl_Position = u.params.z > 0.5 && a_lm.x > 1e8 ? vec4(2.0, 2.0, 0.0, 1.0) : c;
 }

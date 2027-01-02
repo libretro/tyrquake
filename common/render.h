@@ -125,6 +125,8 @@ extern const byte *r_tinttab, *r_overtab;
 
 /* The light that comes through one of the first's rows, and its colour */
 float R_TintColor(int row, float *rgb);
+/* Does a row hide at least half of what is behind it? */
+#define R_TINT_HIDES(row) (((row) & 15) < 6)
 
 extern cvar_t r_lerpmodels;
 extern cvar_t r_lerpmove;

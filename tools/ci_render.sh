@@ -2172,6 +2172,47 @@ on_metal h2_near "metal" 8
 on_d3d9 h2_near "d3d9" 8
 on_d3d11 h2_near "d3d11" 8
 on_d3d12 h2_near "d3d12" 8
+# An upscaler is told how its particles fly, and that what is over the view
+# stays where it is while the eye turns.
+h2_told() {         # <name> <commands> <arguments...>
+    name="$1"; cmds="$2"; shift 2
+    rm -rf "${OUT}/save"
+    mkdir -p "${OUT}/save/data1"
+    printf '%b' "scr_conspeed 9999\nmap test1\n${W10}${W10}${cmds}\n" \
+        > "${OUT}/save/data1/autoexec.cfg"
+    "${HL}" "${CORE}" "${OUT}/h2/${H2}" --quiet --save "${OUT}/save" ${UP} \
+        --opt tyrquake_resolution=640x480 --opt tyrquake_compute_rendering=${how} \
+        --out "${OUT}/h2/${name}" "$@" > "${OUT}/log" 2>&1
+}
+h2_moves() {        # <what> <arguments...>
+    with="$1"; shift
+    for how in disabled enabled; do
+        want="${with}"
+        [ "${with}" = vulkan ] && want="vulkan rasteriser"
+        [ ${how} = enabled ] && want="${with} compute"
+        h2_told fly "impulse 5" "$@" --frames 64 --near 64 --dump 60,61,62,63 --expect "${want}"
+        h2_ok $? "particles for the upscaler, ${with}, compute ${how}"
+        # (what the validation layer says to these: see "motion, the picture")
+        export HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1
+        h2_told way "impulse 5" "$@" --frames 64 --near 64 --dump 61,63
+        h2_told "bar_${how}" "+left" "$@" --frames 72 --near 2 --dump 50,70
+        unset HL_SHOW_MOTION HL_SHOW_MOTION_RAW
+        for f in 61 63; do
+            python3 tools/motion_check.py "${OUT}/h2/fly_000$((f-1)).ppm" \
+                "${OUT}/h2/fly_000${f}.ppm" "${OUT}/h2/way_000${f}.mv" 4 > "${OUT}/log" 2>&1
+            h2_ok $? "particles, where they were, ${with}, compute ${how}, frame ${f}"
+        done
+        rm -f "${OUT}"/h2/fly_* "${OUT}"/h2/way_*
+    done
+    for f in 50 70; do
+        python3 tools/motion_same.py "${OUT}/h2/bar_disabled_000${f}.mv" \
+            "${OUT}/h2/bar_enabled_000${f}.mv" 640 0.5 all > "${OUT}/log" 2>&1
+        h2_ok $? "the status bar stays, ${with}, frame ${f}"
+    done
+    rm -f "${OUT}"/h2/bar_*
+}
+h2_moves vulkan ${VK}
+on_d3d12 h2_moves direct3d12
 # What the program leaves to the level is seen through as it says there, and
 # one that goes round the eyes shows its outside alone
 H2STILL="scr_conspeed 9999\nr_drawviewmodel 0\nmap test3\n"

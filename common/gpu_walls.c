@@ -1558,7 +1558,8 @@ typedef struct eye_s {
 static entity_was_t entities_was[ENTITIES_WAS];
 static double motions[GPU_MOTIONS][3][4];	/* the world now to then */
 static float ways[GPU_MOTIONS][2];		/* and so many pixels more */
-static struct { unsigned frame; short x, y; unsigned char step, motion; } way_known[512];
+static float ways_z[GPU_MOTIONS];		/* and from this 1/z, not the pixel's, or 0 */
+static struct { unsigned frame; short x, y, step, motion; } way_known[512];
 static unsigned num_motions, motion_frame;
 static int ways_from;		/* from this one on they are of particles; 0: none */
 static eye_t eye_was;
@@ -1662,7 +1663,7 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
 	    row[3] -= row[j] * origin[j];
 	}
     }
-    ways[num_motions][0] = ways[num_motions][1] = 0.0f;
+    ways[num_motions][0] = ways[num_motions][1] = ways_z[num_motions] = 0.0f;
     e->motion = gpu_walls.motion = num_motions++ << 24;
 }
 
@@ -1701,30 +1702,38 @@ GpuMotion_Bend(const float *now, const float *was, float *way)
 }
 
 int
-GpuMotion_Way(float x, float y)
+GpuMotion_Way(float x, float y, float z)
 {
     const float far_off = qmax((float)fabs(x), (float)fabs(y));
-    const int step = far_off < 3.0f ? 1 : far_off < 8.0f ? 2 : far_off < 20.0f ? 4 : 8;
+    int step = far_off < 3.0f ? 1 : far_off < 8.0f ? 2 : far_off < 20.0f ? 4 : 8;
+    const int wide = step;
 
-    if (!gpu_walls.moves || far_off < 0.25f || !(far_off < 2000.0f))
+    if (!gpu_walls.moves || (far_off < 0.25f && z <= 0.0f) || !(far_off < 2000.0f))
 	return 0;
+    if (z > 0.0f) {		/* (the nearest of four for each doubling) */
+	int deep;
+	const int part = (int)((frexp(z, &deep) - 0.5) * 8.0);
+
+	step += (deep * 4 + part) * 16;
+	z     = (float)ldexp(0.5625 + part * 0.125, deep);
+    }
     {				/* (steps of halves of a pixel) */
-	const int qx = (int)floor(x * 2.0f / step + 0.5f);
-	const int qy = (int)floor(y * 2.0f / step + 0.5f);
-	unsigned i = ((unsigned)qx * 73u + (unsigned)qy * 1031u + (unsigned)step) & 511;
+	const int qx = (int)floor(x * 2.0f / wide + 0.5f);
+	const int qy = (int)floor(y * 2.0f / wide + 0.5f);
+	unsigned i = ((unsigned)qx * 73u + (unsigned)qy * 1031u + (unsigned)step * 37u) & 511;
 
 	for (; way_known[i].frame == motion_frame; i = (i + 1) & 511)
 	    if (way_known[i].x == qx && way_known[i].y == qy && way_known[i].step == step)
 		return way_known[i].motion;
 	if (num_motions == GPU_MOTIONS) {
 	    /* One that is about the same */
-	    float least = x * x + y * y;
+	    float least = z > 0.0f ? 1e9f : x * x + y * y;
 	    int best = 0, n;
 
 	    for (n = ways_from; n && n < GPU_MOTIONS; n++) {
 		const float dx = ways[n][0] - x, dy = ways[n][1] - y;
 
-		if (dx * dx + dy * dy < least) {
+		if (ways_z[n] == z && dx * dx + dy * dy < least) {
 		    least = dx * dx + dy * dy;
 		    best  = n;
 		}
@@ -1736,13 +1745,14 @@ GpuMotion_Way(float x, float y)
 	way_known[i].frame  = motion_frame;
 	way_known[i].x      = (short)qx;
 	way_known[i].y      = (short)qy;
-	way_known[i].step   = (unsigned char)step;
-	way_known[i].motion = (unsigned char)num_motions;
+	way_known[i].step   = (short)step;
+	way_known[i].motion = (short)num_motions;
 	memset(motions[num_motions], 0, sizeof(motions[0]));
 	motions[num_motions][0][0] = motions[num_motions][1][1] = 1.0;
 	motions[num_motions][2][2] = 1.0;
-	ways[num_motions][0] = qx * step * 0.5f;
-	ways[num_motions][1] = qy * step * 0.5f;
+	ways[num_motions][0] = qx * wide * 0.5f;
+	ways[num_motions][1] = qy * wide * 0.5f;
+	ways_z[num_motions]  = z;
 	return (int)num_motions++;
     }
 }
@@ -1773,6 +1783,7 @@ GpuMotion_End(float *out)
 
     memset(motions[0], 0, 2 * sizeof(motions[0]));
     memset(ways[0], 0, 2 * sizeof(ways[0]));
+    ways_z[0] = ways_z[1] = 0.0f;
     for (i = 0; i < 3; i++) {
 	motions[0][i][i] = 1.0;
 	now[i][0] = e->vright[i] / (double)xscale;
@@ -1806,6 +1817,11 @@ GpuMotion_End(float *out)
 	    out[4 + j] = (float)(in[1][j] + (last.ycenter + jy + ways[n][1]) * in[2][j]);
 	    out[8 + j] = (float)in[2][j];
 	}
+	if (ways_z[n] > 0.0f)	/* what the last of four times 1/z is, for all */
+	    for (i = 2; i < 12; i += 4) {
+		out[i]    += out[i + 1] * ways_z[n];
+		out[i + 1] = 0.0f;
+	    }
     }
     return known;
 }

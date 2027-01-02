@@ -109,6 +109,7 @@ if [ -n "${RSLC_DIR:-}" ]; then
     rslc_shader frag hw_flat   fs
     rslc_shader frag hw_mv     fs
     rslc_shader frag hw_motion fs
+    rslc_shader frag hw_still fs
     rm -f "${RSLC_GEN}"
 else
     echo "RSLC_DIR not set: shaders for Vulkan and Direct3D left as they are"
