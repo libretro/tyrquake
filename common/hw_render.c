@@ -2019,6 +2019,29 @@ static void hw_step_nearer(float *mvp, int steps)
         mvp[i * 4 + 2] -= mvp[i * 4 + 3] * 1e-6f * steps;
 }
 
+/* The sky is as far off wherever the eye goes, and not where the surfaces are
+ * that show it: for an upscaler those went along with the eye */
+static unsigned hw_motion_sky(unsigned consts)
+{
+    static unsigned view, own;
+
+    if (!hw_reproject_ok || hw_num_consts >= HW_MAX_CONSTS
+        || VectorCompare(hw_eye_was.origin, hw_eye_now.origin)
+        || memcmp(HW_CONSTS(consts)->mvp, hw_viewproj, sizeof(hw_viewproj)))
+        return HW_NO_MOTION;
+    if (view != hw_view_count)
+    {
+        float d[16];
+
+        memset(d, 0, sizeof(d));
+        d[0] = d[5] = d[10] = d[15] = 1.0f;
+        VectorSubtract(hw_eye_was.origin, hw_eye_now.origin, (d + 12));
+        hw_motion_new(hw_viewproj, NULL, d, false, &own);
+        view = hw_view_count;
+    }
+    return own;
+}
+
 /* Draws indices already in the frame as the texture's kind of surface.
  * set is of moving lights, or -1. */
 static void hw_draw_surfaces(texture_t *t, int flags, int page, int set, int vb,
@@ -2031,9 +2054,15 @@ static void hw_draw_surfaces(texture_t *t, int flags, int page, int set, int vb,
     if ((flags & SURF_DRAWSKY) && hw_has_skybox())
         return;             /* it is there already */
     if (flags & SURF_DRAWSKY)
+    {
+        const unsigned moves = hw_draw_motion;
+
+        hw_draw_motion = hw_motion_sky(consts);
         hw_add_draw(HW_PIPE_SKY, vb, r->tex,
                     r->tex2 >= 0 ? r->tex2 : hw_tex_white,
                     consts, first, n, HW_DRAW_SCISSOR);
+        hw_draw_motion = moves;
+    }
     else if (flags & SURF_DRAWTURB)
     {
         float alpha = 1.0f;

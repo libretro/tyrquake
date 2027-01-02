@@ -2017,6 +2017,37 @@ THROWN
 }
 hl_thrown vulkan ${VK}
 on_d3d12 hl_thrown direct3d12
+# The sky is as far off wherever one walks: for an upscaler it stands still.
+sky_still() {       # <what> <from how many pixels on> <name of a .mv>
+    python3 - "$3" "$2" > "${OUT}/log" 2>&1 <<'EOF'
+import array, sys
+v = array.array("f", open(sys.argv[1], "rb").read())[:640 * 360 * 2]
+still = sum(abs(v[i]) < 0.03 and abs(v[i + 1]) < 0.03 for i in range(0, len(v), 2))
+print("%d pixels stand still, and the furthest goes %.1f" % (still, max(max(v), -min(v))))
+sys.exit(still < int(sys.argv[2]))
+EOF
+    hl_ok $? "the sky stands still, $1"
+}
+up_sky() {          # <what> <arguments...>
+    with="$1"; shift
+    for h in disabled enabled; do
+        SIZE=640x480 HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 hl_run "${CORE}" open.iso sky \
+            "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest3\n+lookup\n${W10}${W10}${W10}${W10}-lookup\n+forward\n" \
+            --frames 71 --near 2 --dump 70 ${UP} "$@" --opt tyrquake_compute_rendering=${h}
+        sky_still "a box, ${with}, compute ${h}" 230000 "${OUT}/play/sky_00070.mv"
+        rm -rf "${OUT}/save"
+        printf '%b' "scr_conspeed 9999\nr_drawviewmodel 0\nmap e1m2\n+lookup\n${W10}${W10}${W10}${W10}-lookup\n+moveright\n" \
+            > "${DATA}/id1/autoexec.cfg"
+        HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+            --save "${OUT}/save" --out "${OUT}/play/sky" --frames 67 --near 2 --dump 66 ${UP} "$@" \
+            --opt tyrquake_resolution=640x480 --opt tyrquake_compute_rendering=${h} \
+            > /dev/null 2>&1 < /dev/null
+        sky_still "two layers, ${with}, compute ${h}" 5000 "${OUT}/play/sky_00066.mv"
+        rm -f "${OUT}"/play/sky_*
+    done
+}
+up_sky vulkan ${VK}
+on_d3d12 up_sky direct3d12
 # And where light comes through what is seen, of which depth and motion do not
 # say all: smoke, glass and lightning, before the level's own.
 hl_through() {      # <what> <arguments...>

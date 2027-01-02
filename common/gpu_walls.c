@@ -436,6 +436,9 @@ GpuWalls_SkyChanged(void)
 	    more[i].from = NULL;
 }
 
+/* (see GpuMotion_*) */
+#define MOTION_SKY 2u
+
 qboolean
 GpuWalls_Sky(const espan_t *spans)
 {
@@ -476,7 +479,8 @@ GpuWalls_Sky(const espan_t *spans)
     s->speed[0] = skytime * skyspeed;
     s->speed[1] = s->speed[0] * 2.0f;
     s->texels   = at;
-    s->flags    = GPU_WALL_SKY | (box ? GPU_WALL_BOX : 0);
+    s->flags    = GPU_WALL_SKY | (box ? GPU_WALL_BOX : 0)
+	| (gpu_walls.moves ? MOTION_SKY << 24 : 0);
     s->zi_origin = d_ziorigin;
     s->zi_stepu  = d_zistepu;
     s->zi_stepv  = d_zistepv;
@@ -1539,8 +1543,8 @@ GpuWalls_Give(void)
 
 /* Motion, for an upscaler.  What moved is known by its motion_id: where it
  * was in the last view is here, and how it came from there to where it is.
- * The first two motions are of what stands in the level and of what rides
- * with the eye. */
+ * The first motions are of what stands in the level, of what rides with the
+ * eye, and of the sky, which is as far off wherever the eye goes. */
 typedef struct entity_was_s {
     int id;			/* 0: free */
     unsigned frame, motion;
@@ -1576,7 +1580,7 @@ GpuMotion_Begin(const float *jitter, float sharp)
     gpu_walls.moves     = true;
     gpu_walls.jitter[0] = jitter[0];
     gpu_walls.jitter[1] = jitter[1];
-    num_motions         = 2;
+    num_motions         = MOTION_SKY + 1;
     ways_from           = 0;
     motion_frame++;
     if (cache_seen > (unsigned)sc_size / 10 * 7)
@@ -1791,11 +1795,12 @@ GpuMotion_End(float *out)
     e->xscale  = xscale;
     e->yscale  = yscale;
 
-    memset(motions[0], 0, 2 * sizeof(motions[0]));
-    memset(ways[0], 0, 2 * sizeof(ways[0]));
-    ways_z[0] = ways_z[1] = 0.0f;
+    memset(motions[0], 0, (MOTION_SKY + 1) * sizeof(motions[0]));
+    memset(ways[0], 0, (MOTION_SKY + 1) * sizeof(ways[0]));
+    memset(ways_z, 0, (MOTION_SKY + 1) * sizeof(ways_z[0]));
     for (i = 0; i < 3; i++) {
-	motions[0][i][i] = 1.0;
+	motions[0][i][i] = motions[MOTION_SKY][i][i] = 1.0;
+	motions[MOTION_SKY][i][3] = (double)last.origin[i] - e->origin[i];
 	now[i][0] = e->vright[i] / (double)xscale;
 	now[i][1] = -e->vup[i] / (double)yscale;
 	now[i][2] = e->vpn[i] - now[i][0] * xcenter - now[i][1] * ycenter;

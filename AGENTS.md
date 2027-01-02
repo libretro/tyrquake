@@ -182,7 +182,8 @@ The draw path is everything `retro_run` reaches while a level plays.
   they go (`GpuMotion_Way`); one that light comes through goes its way where it
   hides half of what is behind it.  So do sprites and
   glass (`HW_DRAW_CUT`).  What only the client knows of has a `motion_id` from
-  `MOTION_OWN` on.  Where light comes through what is seen, a mask
+  `MOTION_OWN` on.  The sky goes along with the eye
+  (`hw_motion_sky`, `MOTION_SKY`), whatever its surfaces do.  Where light comes through what is seen, a mask
   says so (`HW_DRAW_THROUGH`, `hw_mask.frag`; bit 15 of the compute renderer's
   words, `cs_mask.frag`), which is there in every frame that an upscaler takes.
   What is over the view stays (`HW_STAYS`,
