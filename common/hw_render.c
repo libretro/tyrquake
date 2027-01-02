@@ -28,6 +28,7 @@
 extern int host_fullbrights;
 #include "hw_kernel.h"
 #include "hw_render.h"
+#include "gpu_walls.h"
 #include "model.h"
 #include "r_local.h"
 #include "r_shared.h"
@@ -162,6 +163,7 @@ static float        hw_viewproj[16];
 static float        hw_viewproj_still[16];
 static float        hw_prev_viewproj[16];
 static qboolean     hw_prev_valid;
+static vec3_t       hw_prev_origin;
 static qboolean     hw_reproject_ok;
 static unsigned     hw_view_count;
 static unsigned     hw_draw_motion = HW_NO_MOTION;   /* stamped on new draws */
@@ -1524,6 +1526,9 @@ static void hw_setup_view(void)
     }
 
     hw_view_count++;
+    if (GpuMotion_Leapt(hw_prev_origin))
+        hw_prev_valid = false;
+    VectorCopy(r_origin, hw_prev_origin);
     hw_reproject_ok = hw_upscale_active && hw_prev_valid;
 
     hw_scissor[0] = r_refdef.vrect.x;

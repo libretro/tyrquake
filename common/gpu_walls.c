@@ -1811,6 +1811,24 @@ GpuMotion_End(float *out)
 }
 
 /* No view was shown, so the next has none before it */
+#define EYE_LEAP 128.0f		/* (the fastest that anything moves is 2000 a second) */
+
+qboolean
+GpuMotion_Leapt(const float *was)
+{
+    vec3_t way;
+
+    VectorSubtract(r_origin, was, way);
+    return DotProduct(way, way) > EYE_LEAP * EYE_LEAP;
+}
+
+void
+GpuMotion_View(void)
+{
+    if (eye_level && GpuMotion_Leapt(eye_was.origin))
+	eye_level = NULL;
+}
+
 void
 GpuMotion_Lost(void)
 {

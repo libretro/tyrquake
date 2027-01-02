@@ -168,7 +168,7 @@ static int   hold_id[MAX_HOLDS], hold_from[MAX_HOLDS], hold_to[MAX_HOLDS], hold_
 static int   want_gl;      /* 1 compat, 2 core */
 static int   want_dk;
 static int   want_mtl;
-static unsigned up_w, up_h, up_calls, up_bad;
+static unsigned up_w, up_h, up_calls, up_bad, up_resets;
 /* HL_UPSCALE_TOGGLE=N: the upscaler is off for N frames, on for N, and
  * so on, as when it is switched in the frontend's menu during play.  The
  * images of the frame before are then touched one frame late, as a video
@@ -205,6 +205,7 @@ static void up_set_inputs(void *h, const struct retro_hw_upscaler_inputs *in)
 {
    (void)h;
    up_calls++;
+   up_resets += in && (in->flags & RETRO_HW_UPSCALER_RESET) != 0;
    up_pending = in;
    if (!in)
       up_bad++;
@@ -1962,7 +1963,7 @@ int main(int argc, char **argv)
    printf("hash %016llx frames %d validation_errors %d\n",
          (unsigned long long)frame_hash_acc, frames, vk_validation_errors);
    if (up_w)
-      printf("upscaler inputs %u bad %u\n", up_calls, up_bad);
+      printf("upscaler inputs %u bad %u resets %u\n", up_calls, up_bad, up_resets);
    if (hw_active && (want_gl || want_dk || want_mtl))
    {
       if (hw.context_destroy)

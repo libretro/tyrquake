@@ -505,18 +505,13 @@ D_DrawNonSubdiv
 TODO/FIXME - Needs updates/specialization for Hexen 2
 ================
 */
-static void D_DrawNonSubdiv(void)
+static INLINE void D_DrawTriangles(const qboolean bends)
 {
    int i;
 
    finalvert_t *pfv = r_affinetridesc.pfinalverts;
    mtriangle_t *ptri = r_affinetridesc.ptriangles;
    int lnumtriangles = r_affinetridesc.numtriangles;
-   /* (one that was cut at the edge of the view has vertices of its own) */
-   const qboolean bends = d_polyset_bend.of
-      && (d_polyset_bend.cut || d_polyset_bend.of == pfv);
-
-   memset(polyset_way, 0, sizeof(polyset_way));
    for (i = 0; i < lnumtriangles; i++, ptri++)
    {
       finalvert_t *index0 = pfv + ptri->vertindex[0];
@@ -573,6 +568,19 @@ static void D_DrawNonSubdiv(void)
       D_PolysetSetEdgeTable();
       D_RasterizeAliasPolySmooth();
    }
+}
+
+static void D_DrawNonSubdiv(void)
+{
+   /* (one that was cut at the edge of the view has vertices of its own) */
+   if (d_polyset_bend.of && (d_polyset_bend.cut
+            || d_polyset_bend.of == r_affinetridesc.pfinalverts))
+   {
+      D_DrawTriangles(true);
+      memset(polyset_way, 0, sizeof(polyset_way));
+   }
+   else
+      D_DrawTriangles(false);
 }
 
 

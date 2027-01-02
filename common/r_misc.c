@@ -326,6 +326,8 @@ R_SetupFrame(void)
 	r_viewchanged = false;
     }
     R_CenterView();
+    if (gpu_walls.moves)
+	GpuMotion_View();
 /* start off with just the four screen edge clip planes */
     R_TransformFrustum();
 

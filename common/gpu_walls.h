@@ -266,6 +266,11 @@ void GpuMotion_Bend(const float *now, const float *was, float *way);
  * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over. */
 int GpuMotion_Way(float x, float y);
 qboolean GpuMotion_End(float *out);
+/* Is the eye elsewhere than it was, and did not get there by moving?  Then the
+ * last view says nothing of this one (a teleporter, a saved game, another
+ * camera), and a view begins without one before it. */
+qboolean GpuMotion_Leapt(const float *was);
+void GpuMotion_View(void);
 void GpuMotion_Lost(void);	/* no view this time */
 void GpuMotion_Forget(void);	/* other models may be where they were */
 

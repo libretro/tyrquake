@@ -84,6 +84,22 @@ run "vulkan compute, upscaler switched" "HL_UPSCALE_TOGGLE=7" \
     ${CS_UP} ${UP} --expect "vulkan compute"
 run "vulkan compute, too small for the upscaler" "HL_UPSCALE_LEAST=700" \
     ${CS_UP} ${UP} --expect "vulkan compute"
+# Who is suddenly elsewhere has no last view; who walks has.
+W40=$(i=0; while [ $i -lt 40 ]; do printf 'wait\\n'; i=$((i+1)); done)
+CFG_IS="${CFG}"
+for how in disabled enabled; do
+    for to in "2 setpos 480 -200 118 5 70 0" "1 +forward"; do
+        CFG="map e1m1\n${W40}noclip\nsetpos 480 -352 88 5 70 0\n${W40}${to#* }\n"
+        run "upscaler, compute ${how}, ${to#* }" "" ${VK} --upscale 320x240 --frames 140 \
+            --opt tyrquake_resolution=320x240 --opt tyrquake_compute_rendering=${how}
+        if ! grep -q "resets ${to%% *}\$" "${OUT}/log"; then
+            echo "FAIL  views without a last one (${to%% *} expected)"
+            grep "upscaler inputs" "${OUT}/log"
+            fail=1
+        fi
+    done
+done
+CFG="${CFG_IS}"
 # The upscaler switched on and off during play: targets handed to the
 # frontend must outlive the change of size.
 run "vulkan rasteriser, upscaler switched" "HL_UPSCALE_TOGGLE=7" \

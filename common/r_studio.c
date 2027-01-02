@@ -186,8 +186,6 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	auxvert_t *av = &studio_aux[i];
 	vec3_t d;
 
-	if (mesh->moves && gpu_walls.moves)
-	    GpuMotion_Bend(v->pos, v->was, studio_ways[i]);
 	VectorSubtract(v->pos, r_origin, d);
 	av->fv[0] = DotProduct(d, vright);
 	av->fv[1] = -DotProduct(d, vup);	/* (down the screen) */
@@ -222,6 +220,8 @@ R_StudioMeshSW(const studiomesh_t *mesh, void *arg)
 	d_polyset_holes = d_polyset_holes == ALIAS_HOLES ? ALIAS_MIX_HOLES : ALIAS_MIX;
     }
     if (mesh->moves && gpu_walls.moves) {
+	for (i = 0; i < mesh->numverts; i++)
+	    GpuMotion_Bend(mesh->verts[i].pos, mesh->verts[i].was, studio_ways[i]);
 	d_polyset_bend.by = (const float (*)[3])studio_ways;
 	d_polyset_bend.of = studio_final;
     }
