@@ -73,6 +73,7 @@ static qboolean cs_in_frame;
 static qboolean cs_forgot;	/* the view has no models yet */
 static qboolean cs_seen;	/* the GPU drew the view, to its end */
 static unsigned cs_view;		/* where it is now: 0, or CS_VIEW */
+static unsigned cs_ripple;	/* the phase it ripples in and one more, or 0 */
 static hw_cs_t cs;
 static hw_cs_job_t cs_jobs[CS_JOBS];
 static hw_cs_copy_t cs_copies[GPU_WALL_COPIES + MAXHEIGHT];
@@ -180,7 +181,8 @@ Cs_Warp(void)
     push[3] = (unsigned)scr_vrect.height;
     push[4] = vid.width;
     push[5] = CS_VIEW;
-    push[6] = CS_RIPPLE / 4u + ((unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1));
+    cs_ripple = ((unsigned)(cl.time * TURB_SPEED) & (TURB_CYCLE - 1)) + 1;
+    push[6] = CS_RIPPLE / 4u + cs_ripple - 1;
     push[7] = CS_ROWS / 4u;
     cs_view = CS_VIEW;
     memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
@@ -339,6 +341,7 @@ Cs_DrawView(const refdef_t *rd)
     (void)rd;
     GpuLayer_View();
     cs_forgot = false;
+    cs_ripple = 0;
     if (gpu_walls.on)
 	cs_view = 0;
     R_RenderView();
@@ -379,6 +382,7 @@ static void
 Cs_EndFrame(void)
 {
     static const int whole[4] = { 0, 0, 0, 0 };
+    static unsigned ripple_was;
     unsigned i;
 
     if (!cs_in_frame)
@@ -396,6 +400,10 @@ Cs_EndFrame(void)
 	at[1] = CS_TRIS / 4u;
 	at[2] = CS_MODELS / 4u;
 	at[3] = cs_forgot && !cs_view ? CS_VIEW : 0;
+	at[7] = ripple_was | cs_ripple << 16;
+	if (at[7])
+	    memcpy(cs.data + CS_RIPPLE, intsintable, 1024);
+	ripple_was = cs_ripple;
     } else
 	GpuMotion_Lost();
     /* By how much of a pixel what is over the view is moved as well (float

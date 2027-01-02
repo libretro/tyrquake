@@ -2048,6 +2048,32 @@ up_sky() {          # <what> <arguments...>
 }
 up_sky vulkan ${VK}
 on_d3d12 up_sky direct3d12
+# The compute renderer's view ripples under water for an upscaler as well, by
+# whole pixels: those that take a step have gone by it, and all stand still
+# in a frame without one.
+up_ripple() {       # <what> <arguments...>
+    with="$1"; shift
+    printf '%b' "scr_conspeed 9999\nr_drawviewmodel 0\nmap e1m4\n${W10}${W10}god\nnoclip\nnotarget\nsetpos 580 1332 700 5 90 0\n" \
+        > "${DATA}/id1/autoexec.cfg"
+    HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+        --save "${OUT}/save" --out "${OUT}/play/rip" --frames 72 --near 8 \
+        --dump 66,67,68,69,70,71 ${UP} "$@" --opt tyrquake_resolution=640x480 \
+        --opt tyrquake_compute_rendering=enabled > /dev/null 2>&1 < /dev/null
+    python3 - "${OUT}"/play/rip_*.mv > "${OUT}/log" 2>&1 <<'EOF'
+import array, sys
+steps, most = [], 0
+for name in sys.argv[1:]:
+    v = array.array("f", open(name, "rb").read())
+    steps.append(sum(abs(v[i]) > 0.5 or abs(v[i + 1]) > 0.5 for i in range(0, len(v), 2)))
+    most = max(most, max(v), -min(v))
+print("pixels that take a step:", steps, "the furthest goes %.2f" % most)
+sys.exit(len(steps) != 6 or min(steps) > 0 or max(steps) < 20000 or most > 2.5)
+EOF
+    hl_ok $? "under water the picture has gone as it ripples, ${with}"
+    rm -f "${OUT}"/play/rip_*
+}
+up_ripple vulkan ${VK}
+on_d3d12 up_ripple direct3d12
 # And where light comes through what is seen, of which depth and motion do not
 # say all: smoke, glass and lightning, before the level's own.
 hl_through() {      # <what> <arguments...>
