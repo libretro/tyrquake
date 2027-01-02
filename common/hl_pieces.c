@@ -261,6 +261,8 @@ HL_ShowPieces(void)
 	ent.model = hls.models[p->model];
 	ent.colormap = vid.colormap;
 	ent.look = look;
+	/* (the next in its place is another) */
+	ent.motion_id = MOTION_OWN + i + PIECES * ((int)(p->die * 64) & 1023);
 	if (cl_numvisedicts < MAX_VISEDICTS)
 	    cl_visedicts[cl_numvisedicts++] = ent;
     }

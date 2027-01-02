@@ -2075,7 +2075,7 @@ HL_ShowGun(int num, const hl_edict_t *e, const entity_t *body)
 	return;
     gun = *body;
     gun.model = hls.models[weapon];
-    gun.motion_id = 0;
+    gun.motion_id = MOTION_OWN * 16 + num;
     p->gunlook = *body->look;
     p->gunlook.left = 0;
     p->gunlook.pose.sequence = 0;
@@ -2338,6 +2338,7 @@ HL_ShowSprites(void)
 	if (ent->frame >= s->model->numframes)
 	    ent->frame = s->model->numframes - 1;
 	ent->look = look;
+	ent->motion_id = MOTION_OWN * 8 + i + HL_SPRITES * ((int)(s->start * 64) & 1023);
 	look->rendermode = s->mode;
 	look->scale = s->scale;
 	/* (it fades in the end, unless it is but a flash) */

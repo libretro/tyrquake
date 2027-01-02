@@ -9,9 +9,12 @@
  * 1e9 for what is not to be drawn here. */
 
 layout(location = 0) in vec3 a_pos;
+layout(location = 1) in vec2 a_st;
 layout(location = 2) in vec2 a_lm;
+layout(location = 3) in vec4 a_color;
 layout(location = 0) out vec4 v_uv;
 layout(location = 1) out vec4 v_color;
+layout(location = 2) out vec3 v_st;     /* (hw_motion_cut.frag) */
 
 void main()
 {
@@ -20,6 +23,7 @@ void main()
    if (u.params.z > 0.5)
       p = vec4(a_lm * c.w, 0.0, c.w);
    v_uv    = c;
+   v_st    = vec3(a_st, a_color.a);
    v_color = vec4(p.xy, u.eye_time.z, p.w);
    gl_Position = u.params.z > 0.5 && a_lm.x > 1e8 ? vec4(2.0, 2.0, 0.0, 1.0) : c;
 }

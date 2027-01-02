@@ -82,7 +82,9 @@ typedef struct entity_s {
     byte scale, drawflags, abslight, colorshade;
 
     /* Which of the client's moving entities this is a copy of, 0 for
-     * none: the hardware renderers follow it from frame to frame. */
+     * none: the renderers follow it from frame to frame, for an upscaler.
+     * What only the client knows of has numbers from MOTION_OWN on. */
+#define MOTION_OWN 0x10000
     int motion_id;
 
     /* Alias model lerping.

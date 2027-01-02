@@ -942,7 +942,10 @@ void H2_CL_EndEffect (void)
 static void CL_LinkEntity (entity_t *ent)
 {
 	if (cl_numvisedicts < MAX_VISEDICTS)
-		cl_visedicts[cl_numvisedicts++] = *ent;
+	{
+		cl_visedicts[cl_numvisedicts] = *ent;
+		cl_visedicts[cl_numvisedicts++].motion_id = MOTION_OWN + (int)(ent - EffectEntities);
+	}
 }
 
 void H2_CL_UpdateEffects (void)

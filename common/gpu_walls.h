@@ -262,6 +262,8 @@ void GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
  * was there: in the view, across and down in pixels times z, and z.  Call it
  * after GpuMotion_Entity. */
 void GpuMotion_Bend(const float *now, const float *was, float *way);
+/* What that was for leaves no depth, and is all of it at 1/z @z */
+void GpuMotion_Flat(float z);
 /* Small things, by how many pixels further back they were than what stands
  * there would have been: many ways are one.  For GPU_PIXEL_DRAW's @over, and
  * GPU_PIXEL_TINT's, which leaves no depth: @z is its 1/z, else 0. */

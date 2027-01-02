@@ -180,7 +180,9 @@ The draw path is everything `retro_run` reaches while a level plays.
   its own on top (`d_polyset_bend`; Half-Life's by the bones of the last view,
   `R_StudioKeep`, which the rasteriser goes by as well), and particles share numbers by the way
   they go (`GpuMotion_Way`); one that light comes through goes its way where it
-  hides half of what is behind it.  What is over the view stays (`HW_STAYS`,
+  hides half of what is behind it.  So do sprites and
+  glass (`HW_DRAW_CUT`).  What only the client knows of has a `motion_id` from
+  `MOTION_OWN` on.  What is over the view stays (`HW_STAYS`,
   `hw_still.frag`).  Its size stays the core option's.  An eye
   that leapt (`GpuMotion_Leapt`: a teleporter, a saved game) has no last view,
   in both renderers.  How much

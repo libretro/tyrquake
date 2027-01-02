@@ -118,7 +118,8 @@ void main()
                 uint green = min(((a >> 8) & 255u) + ((b >> 8) & 255u), 255u) >> 2;
                 uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
                 frame[pix] = texel(data[m + 19u] + red * 4096u + green * 64u + blue)
-                           | (was & 0xffffff00u);
+                           | (flags < 0x1000000u ? was & 0xffffff00u
+                              : (was & 0xffff0000u) | ((flags >> 24) << 8));
                 continue;
             }
             if ((flags & TINT) != 0u)

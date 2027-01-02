@@ -3731,7 +3731,8 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
     if (moves)
         hw_draw_motion = hw_motion_by_vertex();
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
-                r->tex, hw_tex_white, hw_consts_world, first, num, HW_DRAW_SCISSOR);
+                r->tex, hw_tex_white, hw_consts_world, first, num,
+                HW_DRAW_SCISSOR | (over || (mesh->flags & STUDIO_MASKED) ? HW_DRAW_CUT : 0));
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -3739,6 +3740,8 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
 {
     const int over = r_spritelook.mode;
     const qboolean adds = over == SPRITE_ADD || over == SPRITE_COVER_ADD;
+    const spritedesc_t *s = &r_spritedesc;
+    float model[16];
     byte white[4];
     hw_texref_t *r;
     unsigned first = hw_num_indices;
@@ -3765,9 +3768,20 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
                    corner[i][4] / (float)frame->height, white);
     hw_quad_indices(hw_num_verts);
     hw_num_verts += 4;
+    if (s->motion_id && hw_reproject_ok)
+    {
+        memset(model, 0, sizeof(model));
+        memcpy(&model[0], s->vright, sizeof(vec3_t));
+        memcpy(&model[4], s->vup, sizeof(vec3_t));
+        memcpy(&model[8], s->vpn, sizeof(vec3_t));
+        memcpy(&model[12], s->origin, sizeof(vec3_t));
+        model[15]      = 1.0f;
+        hw_draw_motion = hw_motion_consts(s->motion_id, model, hw_viewproj, NULL, false, NULL);
+    }
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE,
-                HW_VB_STREAM, r->tex,
-                hw_tex_white, hw_consts_world, first, 6, HW_DRAW_SCISSOR);
+                HW_VB_STREAM, r->tex, hw_tex_white, hw_consts_world, first, 6,
+                HW_DRAW_SCISSOR | HW_DRAW_CUT);
+    hw_draw_motion = HW_NO_MOTION;
 }
 
 #ifndef HW_INSTANCES

@@ -746,7 +746,8 @@ GpuWalls_Sprite(const sspan_t *spans, int height, int over)
     s->flags  = GPU_WALL_SPRITE | (r_spritelook.mode == SPRITE_SOLID ? 0 : GPU_WALL_GLASS)
 	| (r_spritelook.mode == SPRITE_ADD ? GPU_WALL_ADDS : 0)
 	| (r_spritelook.mode >= SPRITE_COVER ? GPU_WALL_COVER : 0)
-	| gpu_walls.motion;
+	/* (what light comes through goes its way where it hides half) */
+	| (r_spritelook.mode == SPRITE_MIX && r_spritelook.alpha < 128 ? 0 : gpu_walls.motion);
     s->over   = (unsigned)over;
     s->table  = table;
     s->look   = (unsigned)r_spritelook.alpha | (unsigned)r_spritelook.color[0] << 8
@@ -1665,6 +1666,15 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
     }
     ways[num_motions][0] = ways[num_motions][1] = ways_z[num_motions] = 0.0f;
     e->motion = gpu_walls.motion = num_motions++ << 24;
+}
+
+void
+GpuMotion_Flat(float z)
+{
+    const unsigned n = gpu_walls.motion >> 24;
+
+    if (n > 1)
+	ways_z[n] = z;
 }
 
 void

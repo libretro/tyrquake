@@ -46,6 +46,7 @@
 #include "shaders/generated/dxil/hw_mv_fs.h"
 #include "shaders/generated/dxil/hw_motion_vs.h"
 #include "shaders/generated/dxil/hw_motion_fs.h"
+#include "shaders/generated/dxil/hw_motion_cut_fs.h"
 #include "shaders/generated/dxil/hw_still_fs.h"
 
 extern retro_environment_t environ_cb;
@@ -106,6 +107,7 @@ static ID3D12RootSignature *d12_rootsig;
 static ID3D12PipelineState *d12_pso[HW_PIPE_COUNT], *d12_mv_pso;
 static ID3D12PipelineState *d12_motion_pso[HW_IN_COUNT];   /* entities that moved, by HW_IN_* */
 static ID3D12PipelineState *d12_still_pso;                 /* what is over the view */
+static ID3D12PipelineState *d12_cut_pso;                   /* HW_DRAW_CUT */
 static ID3D12DescriptorHeap *d12_srv_heap, *d12_sampler_heap, *d12_rtv_heap, *d12_dsv_heap;
 static UINT                d12_srv_size, d12_rtv_size, d12_dsv_size, d12_sampler_size;
 static ID3D12Fence        *d12_fence;
@@ -997,7 +999,17 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                 continue;
             if (cur_pipe < 0)
                 ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[1]);
-            if (cur_pipe != hw_pipe_desc[d->pipe].input)
+            if (d->flags & HW_DRAW_CUT)
+            {
+                if (d->tex0 < 0 || !d12_tex[d->tex0].used)
+                    continue;
+                if (cur_pipe != HW_IN_ALL)
+                    ID3D12GraphicsCommandList_SetPipelineState(l, d12_cut_pso);
+                cur_pipe = HW_IN_ALL;
+                ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 2,
+                        d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[d->tex0].view));
+            }
+            else if (cur_pipe != hw_pipe_desc[d->pipe].input)
             {
                 cur_pipe = hw_pipe_desc[d->pipe].input;
                 ID3D12GraphicsCommandList_SetPipelineState(l, d12_motion_pso[cur_pipe]);
@@ -1112,6 +1124,7 @@ static void d12_resources_destroy(void)
         D12_RELEASE(d12_pso[i]);
     D12_RELEASE(d12_mv_pso);
     D12_RELEASE(d12_still_pso);
+    D12_RELEASE(d12_cut_pso);
     for (i = 0; i < HW_IN_COUNT; i++)
         D12_RELEASE(d12_motion_pso[i]);
     for (i = 0; i < HW_CS_COUNT; i++)
@@ -1441,9 +1454,13 @@ static qboolean d12_resources_create(void)
             sizeof(dxil_hw_motion_particle_vs),
             dxil_hw_motion_fs, sizeof(dxil_hw_motion_fs), &motion_desc[2],
             DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
+    d12_cut_pso   = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
+            dxil_hw_motion_cut_fs, sizeof(dxil_hw_motion_cut_fs), &motion_desc[0],
+            DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
     d12_still_pso = d12_pipeline(dxil_hw_vs, sizeof(dxil_hw_vs), dxil_hw_still_fs,
             sizeof(dxil_hw_still_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
-    if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2] || !d12_still_pso)
+    if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2] || !d12_still_pso
+        || !d12_cut_pso)
         return false;
     hw_gpu_poses = hw_gpu_lights = hw_gpu_particles = true;
     hw_can_grab  = 1;

@@ -1983,6 +1983,40 @@ EOF
 }
 hl_moves turns "+left\nwait\nwait\nwait\ntest_shoot\n" 66,70,80
 hl_moves fires "wait\nwait\ntest_shoot\n" 67,70
+# What only the client knows of is followed as well: a shell that falls, the
+# pieces of a pane, bubbles and smoke, which are sprites.
+hl_thrown() {       # <what> <arguments...>
+    with="$1"; shift
+    while read -r told at least part; do
+        for h in disabled enabled; do
+            want="${with}"
+            [ "${with}" = vulkan ] && want="vulkan rasteriser"
+            [ ${h} = enabled ] && want="${with} compute"
+            SIZE=640x480 hl_run "${CORE}" open.iso thrown \
+                "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest2\n${W60}${told}\n" \
+                --frames $((at + 1)) --near 60 --dump "$((at - 1)),${at}" ${UP} "$@" \
+                --opt tyrquake_compute_rendering=${h} --expect "${want}" < /dev/null
+            hl_ok $? "${told} for the upscaler, ${want}"
+            SIZE=640x480 HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 hl_run "${CORE}" open.iso way \
+                "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest2\n${W60}${told}\n" \
+                --frames $((at + 1)) --near 60 --dump "${at}" ${UP} "$@" \
+                --opt tyrquake_compute_rendering=${h} < /dev/null
+            f=$(printf %05d "${at}")
+            python3 tools/motion_check.py "${OUT}/play/thrown_$(printf %05d $((at - 1))).ppm" \
+                "${OUT}/play/thrown_${f}.ppm" "${OUT}/play/way_${f}.mv" "${least}" "${part}" \
+                > "${OUT}/log" 2>&1
+            hl_ok $? "${told}, where it was, ${want}"
+            rm -f "${OUT}"/play/thrown_* "${OUT}"/play/way_*
+        done
+    done <<THROWN
+test_shell   75 10000 0.5
+test_broken  75 12000 0.85
+test_bubbles 75 3900 0.75
+test_smoke   75 5500 0.75
+THROWN
+}
+hl_thrown vulkan ${VK}
+on_d3d12 hl_thrown direct3d12
 HLSHOOT="scr_conspeed 9999\nmap hltest2\n${W50}test_gun\nwait\nwait\nwait\nwait\ntest_shoot\n${W50}+left\n${W10}test_shoot\n"
 { hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 202 --hashes "${OUT}/played.hash" \
   && hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 200 --hashes "${OUT}/ahead.hash" --run-ahead 1 \

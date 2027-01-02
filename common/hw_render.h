@@ -126,6 +126,8 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 /* The picture as it is before this draw is copied to tex0, a HW_TEX_PICTURE
  * of the picture's size.  Not with an upscaler. */
 #define HW_DRAW_GRAB    2u
+/* Its motion is only where tex0 has it hide half of what is behind it */
+#define HW_DRAW_CUT     4u
 
 #define HW_NO_MOTION 0xFFFFu
 #define HW_STAYS     0xFFFEu  /* it is over the view and does not move with it */

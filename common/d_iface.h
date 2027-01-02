@@ -104,6 +104,8 @@ typedef struct {
     mspriteframe_t *pspriteframe;
     vec3_t vup, vright, vpn;	/* in worldspace */
     float nearzi;
+    vec3_t origin;		/* for an upscaler: where it is, and its */
+    int motion_id;		/* motion_id, 0 for none */
 } spritedesc_t;
 
 /* How a sprite of Half-Life's is drawn: its size, and whether it is laid

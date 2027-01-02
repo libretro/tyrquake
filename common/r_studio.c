@@ -326,6 +326,17 @@ R_DrawStudioModel(entity_t *e)
 	VectorInverse(y);
 	GpuMotion_Entity(e == &cl.viewent ? -1 : e->motion_id, x, y, z, e->origin,
 			 NULL);
+	if (R_IsGlass(e)) {	/* (it goes its way where it hides half) */
+	    vec3_t to;
+	    float away;
+
+	    VectorSubtract(e->origin, r_origin, to);
+	    away = DotProduct(to, vpn);
+	    if (e->look->rendermode == HL_RENDER_ADD || e->look->alpha < 128)
+		gpu_walls.motion = 0;
+	    else
+		GpuMotion_Flat(away > 1.0f ? 1.0f / away : 1.0f);
+	}
     }
     Studio_Meshes(st, &e->look->pose, studio_bones,
 		  R_StudioKeep(e, st->hdr->numbones, studio_bones), &light,

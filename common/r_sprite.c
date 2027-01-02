@@ -27,6 +27,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "hw_entity.h"
 #include "r_local.h"
 #include "rhi.h"
+#include "gpu_walls.h"
 #include "sys.h"
 
 static int clip_current;
@@ -423,9 +424,24 @@ void R_DrawSprite(const entity_t *e)
       return;
    }
 
+   VectorCopy(r_entorigin, r_spritedesc.origin);
+   r_spritedesc.motion_id = e->motion_id;
+   if (gpu_walls.moves)
+   {
+      GpuMotion_Entity(e->motion_id, r_spritedesc.vright, r_spritedesc.vup,
+            r_spritedesc.vpn, r_entorigin, NULL);
+      if (r_spritelook.mode != SPRITE_SOLID)
+      {
+         const float away = -DotProduct(modelorg, vpn);
+         GpuMotion_Flat(away > 1.0f ? 1.0f / away : 1.0f);
+      }
+   }
+
    R_RotateSprite(psprite->beamlength);
 
    R_SetupAndDrawSprite();
+   r_spritedesc.motion_id = 0;		/* (beams have none) */
+   gpu_walls.motion       = 0;
 }
 
 #ifdef HAVE_HALFLIFE

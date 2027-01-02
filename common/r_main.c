@@ -1139,9 +1139,6 @@ R_DrawEntitiesOnList(void)
 	case mod_sprite:
 	    VectorCopy(e->origin, r_entorigin);
 	    VectorSubtract(r_origin, r_entorigin, modelorg);
-	    if (gpu_walls.moves)
-		GpuMotion_Entity(e->motion_id, vright, vup, vpn, r_entorigin,
-				 NULL);
 	    R_DrawSprite(e);
 	    break;
 
