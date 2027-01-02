@@ -27,6 +27,29 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "quakedef.h"
 
+/* (see IS_NAN in mathlib.h; neither is to be inlined into a caller) */
+#if defined(__GNUC__) || defined(__clang__)
+#define Q_NOINLINE __attribute__((noinline))
+#else
+#define Q_NOINLINE
+#endif
+
+Q_NOINLINE uint32_t
+Q_FloatBits(float x)
+{
+    union { float f; uint32_t u; } v;
+
+    v.f = x;
+    return v.u;
+}
+
+Q_NOINLINE int
+Q_BitsNotFinite(uint32_t bits)
+{
+    return (bits & 0x7f800000u) == 0x7f800000u;
+}
+
+
 vec3_t vec3_origin = { 0, 0, 0 };
 int32_t nanmask = 255 << 23;
 
