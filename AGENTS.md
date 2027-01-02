@@ -182,8 +182,14 @@ The draw path is everything `retro_run` reaches while a level plays.
   they go (`GpuMotion_Way`); one that light comes through goes its way where it
   hides half of what is behind it.  So do sprites and
   glass (`HW_DRAW_CUT`).  What only the client knows of has a `motion_id` from
-  `MOTION_OWN` on.  What is over the view stays (`HW_STAYS`,
-  `hw_still.frag`).  Its size stays the core option's.  An eye
+  `MOTION_OWN` on.  Where light comes through what is seen, a mask
+  says so (`HW_DRAW_THROUGH`, `hw_mask.frag`; bit 15 of the compute renderer's
+  words, `cs_mask.frag`), which is there in every frame that an upscaler takes.
+  What is over the view stays (`HW_STAYS`,
+  `hw_still.frag`).  All of the picture is moved by each frame's part of a
+  pixel, what is over the view as well (`hw_layer.frag`, `cs_final.inc`), or it
+  shakes; and what stands still has no motion at all, which takes doubles from
+  eye to eye (`hw_from_eye_to_eye`): `tools/still_check.py`.  Its size stays the core option's.  An eye
   that leapt (`GpuMotion_Leapt`: a teleporter, a saved game) has no last view,
   in both renderers.  How much
   sharper the textures are to be (`hw_sharpness`) is the rasteriser's samplers'

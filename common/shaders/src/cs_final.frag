@@ -11,8 +11,6 @@
 void main()
 {
     ivec2 at = ivec2(gl_FragCoord.xy);
-    uint  c  = is_view(at) ? view_at(at) & 255u : layer_at(at);
-    uint rgb = data[c];
-    o_color = vec4(float(rgb & 255u), float((rgb >> 8) & 255u),
-                   float((rgb >> 16) & 255u), 255.0) / 255.0;
+
+    o_color = vec4(shade(is_view(at) ? view_at(at) & 255u : layer_at(at)), 1.0);
 }

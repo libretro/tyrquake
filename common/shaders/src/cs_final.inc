@@ -29,3 +29,39 @@ uint view_at(ivec2 at)
 {
     return frame[pc.b.z + uint(at.y) * pc.b.x + uint(at.x)];
 }
+
+/* A colour of the palette */
+vec3 shade(uint c)
+{
+    uint rgb = data[c];
+    return vec3(float(rgb & 255u), float((rgb >> 8) & 255u), float((rgb >> 16) & 255u)) / 255.0;
+}
+
+/* The picture's, where the view has there: an upscaler takes the part of a
+ * pixel off again by which each frame is moved, so what is over the view has
+ * to be as well, and a pixel is what the moved ones cover of it.  After the
+ * motions data has the way, and the height. */
+vec3 picture(ivec2 at, uint there)
+{
+    vec2  way = vec2(uintBitsToFloat(data[pc.b.w + 3076u]), uintBitsToFloat(data[pc.b.w + 3077u]));
+    bool  inside;
+    ivec2 v, last;
+    vec2  p, w;
+    vec3  sum = vec3(0.0);
+    int   i;
+
+    if (way == vec2(0.0))
+        return shade(is_view(at) ? there : layer_at(at));
+    v      = at - ivec2(pc.a.xy);
+    inside = v.x >= 0 && v.y >= 0 && v.x < int(pc.a.z) && v.y < int(pc.a.w);
+    last   = ivec2(int(pc.b.x), int(data[pc.b.w + 3078u])) - 1;
+    p      = vec2(at) - way;
+    w      = fract(p);
+    for (i = 0; i < 4; i++) {
+        ivec2 q    = clamp(ivec2(floor(p)) + ivec2(i & 1, i >> 1), ivec2(0), last);
+        float part = ((i & 1) != 0 ? w.x : 1.0 - w.x) * ((i >> 1) != 0 ? w.y : 1.0 - w.y);
+
+        sum += part * shade(is_view(q) ? (inside ? there : view_at(q) & 255u) : layer_at(q));
+    }
+    return sum;
+}

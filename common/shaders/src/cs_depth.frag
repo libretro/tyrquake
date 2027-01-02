@@ -11,15 +11,12 @@
 void main()
 {
     ivec2 at = ivec2(gl_FragCoord.xy);
-    uint  c  = layer_at(at), z = 0u;
+    ivec2 v  = at - ivec2(pc.a.xy);
+    uint  z  = is_view(at) ? view_at(at) >> 16 : 0u;
+    uint  c  = v.x >= 0 && v.y >= 0 && v.x < int(pc.a.z) && v.y < int(pc.a.w)
+             ? view_at(at) & 255u : 0u;
 
-    if (is_view(at)) {
-        c = view_at(at) & 255u;
-        z = view_at(at) >> 16;
-    }
-    uint rgb = data[c];
-    o_color = vec4(float(rgb & 255u), float((rgb >> 8) & 255u),
-                   float((rgb >> 16) & 255u), 255.0) / 255.0;
+    o_color = vec4(picture(at, c), 1.0);
     /* (nothing that is drawn over the view has any) */
     gl_FragDepth = z < 32768u ? float(z) / 32768.0 : 0.0;
 }

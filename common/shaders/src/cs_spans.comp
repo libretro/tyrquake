@@ -26,6 +26,8 @@ layout(set = 0, binding = 2, std430) readonly buffer Texels { uint texels[]; };
  * b: where in data the pieces, the surfaces, the waves and the overs are */
 layout(push_constant) uniform PC { uvec4 a; uvec4 b; } pc;
 
+/* Light comes through what is over this pixel (cs_mask.frag) */
+const uint THROUGH = 0x8000u;
 const uint DITHER = 1u, PLAIN = 2u, FENCE = 4u, TURB = 8u, ZTEST = 16u,
            SKY = 32u, BOX = 64u, GLASS = 128u, TAB = 256u,
            SPRITE = 512u, PART = 1024u, ADDS = 2048u, COVER = 4096u;
@@ -186,7 +188,7 @@ void main()
             uint was = frame[row + i];
             if (data[f + 9u] >= was >> 16)
                 frame[row + i] = texel(data[f + 18u] + data[f + 14u] * 256u + (was & 255u))
-                               | (was & 0xffffff00u);
+                               | (was & 0xffffff00u) | ((data[f + 14u] & 15u) < 14u ? THROUGH : 0u);
         }
         return;
     }
@@ -343,12 +345,16 @@ void main()
                     frame[at] = c | moves | (uint(izi >> 16) << 16);
                 else {
                     uint over = pc.b.w + by_over * 512u;
-                    if (hides && (flags & ADDS) != 0u) {
+                    bool seen = true;
+                    if ((flags & ADDS) != 0u) {
                         uint adds = data[over + c];
-                        hides = max(max(adds & 255u, (adds >> 8) & 255u), adds >> 16) > 127u;
+                        uint most = max(max(adds & 255u, (adds >> 8) & 255u), adds >> 16);
+                        hides = hides && most > 127u;
+                        seen  = most > 25u;
                     }
                     frame[at] = laid_over(over, data[f + 18u], c, was & 255u)
-                              | (hides ? (was & 0xffff0000u) | moves : was & 0xffffff00u);
+                              | (hides ? (was & 0xffff8000u) | moves : was & 0xffffff00u)
+                              | (seen ? THROUGH : 0u);
                 }
             }
             here = next;
@@ -409,12 +415,12 @@ void main()
                 if ((flags & TAB) != 0u) {
                     if ((izi >> 16) >= int(frame[at] >> 16))
                         frame[at] = texel(data[f + 18u] + c * 256u + (frame[at] & 255u))
-                                  | (frame[at] & 0xffffff00u);
+                                  | (frame[at] & 0xffffff00u) | THROUGH;
                 } else if (!ztest)
                     frame[at] = c | moves | nearest(close, zfirst, gz.y, x + i, izi);
                 else if ((izi >> 16) >= int(frame[at] >> 16)
                          && (alpha >= 255u || bayer((u + x + i) & 3, v & 3) < alpha))
-                    frame[at] = c | (frame[at] & 0xffffff00u);
+                    frame[at] = c | (frame[at] & 0xffffff00u) | (alpha < 255u ? THROUGH : 0u);
             }
         } else if (over) {
             for (i = 0; i < run; i++, st += by, izi += zi_step) {
@@ -428,7 +434,7 @@ void main()
                     frame[at] = c | moves | (uint(izi >> 16) << 16);
                 else
                     frame[at] = laid_over(pc.b.w + data[f + 17u] * 512u, data[f + 18u],
-                                          c, was & 255u) | (was & 0xffffff00u);
+                                          c, was & 255u) | (was & 0xffffff00u) | THROUGH;
             }
         } else {
             int odd = (u + run) & 1;

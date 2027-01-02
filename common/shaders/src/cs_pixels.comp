@@ -47,6 +47,9 @@ void main()
     /* (and one that hides most of what is there takes it along) */
     else if (how == 2u && (uv & 0xf800f800u) != 0u)
         depth = (depth & 0xffff0000u) | ((((uv >> 11) & 31u) | ((uv >> 27) << 5)) << 8);
+    /* (light comes through it: cs_mask.frag) */
+    if (how > 2u || (how == 2u && ((what & 2048u) != 0u || (color & 15u) < 14u)))
+        depth |= 0x8000u;
     if (how == 1u)
         color = (data[pc.b.x + (there >> 2)] >> ((there & 3u) * 8u)) & 255u;
     else if (how == 2u)

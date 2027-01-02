@@ -2017,6 +2017,63 @@ THROWN
 }
 hl_thrown vulkan ${VK}
 on_d3d12 hl_thrown direct3d12
+# And where light comes through what is seen, of which depth and motion do not
+# say all: smoke, glass and lightning, before the level's own.
+hl_through() {      # <what> <arguments...>
+    with="$1"; shift
+    while read -r told least; do
+        for h in disabled enabled; do
+            SIZE=640x480 HL_SHOW_MASK=1 hl_run "${CORE}" open.iso "through_${h}" \
+                "scr_conspeed 9999\nr_drawviewmodel 0\nmap hltest2\n${W60}${told}\n" \
+                --frames 76 --near 60 --dump 75 ${UP} "$@" \
+                --opt tyrquake_compute_rendering=${h} < /dev/null
+        done
+        python3 tools/mask_check.py "${OUT}/play/through_disabled_00075.mask" \
+            "${OUT}/play/through_enabled_00075.mask" "${least}" > "${OUT}/log" 2>&1
+        hl_ok $? "${told}, seen through, ${with}"
+        rm -f "${OUT}"/play/through_*
+    done <<THROUGH
+test_smoke  54000
+test_broken 70000
+test_bolts  120000
+THROUGH
+}
+# What stands still does so for an upscaler, the status bar as well.
+up_still() {        # <what> <arguments...>
+    with="$1"; shift
+    for h in disabled enabled; do
+        CFG='scr_conspeed 9999\ncl_bob 0\nmap e1m1\n'
+        want="${with}"
+        [ "${with}" = vulkan ] && want="vulkan rasteriser"
+        [ ${h} = enabled ] && want="${with} compute"
+        run "a still picture, ${want}" "HL_SHOW_JITTER=1" "$@" ${UP} \
+            --opt tyrquake_resolution=640x480 --opt tyrquake_compute_rendering=${h} \
+            --frames 77 --near 20 --dump 60,61,62,63,64,65,66,67,68,69,70,71,72,73,74,75 \
+            --out "${OUT}/still" --expect "${want}"
+        mv "${OUT}/log" "${OUT}/still.log"
+        rm -rf "${OUT}/save"
+        HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1 "${HL}" "${CORE}" "${DATA}/id1/pak0.pak" --quiet \
+            --save "${OUT}/save" "$@" ${UP} --opt tyrquake_resolution=640x480 \
+            --opt tyrquake_compute_rendering=${h} --frames 65 --near 20 --dump 60,64 \
+            --out "${OUT}/way" > /dev/null 2>&1 < /dev/null
+        mv "${OUT}/way_00060.mv" "${OUT}/still_00060.mv"
+        mv "${OUT}/way_00064.mv" "${OUT}/still_00064.mv"
+        if python3 tools/still_check.py "${OUT}/still.log" "${OUT}/still" 60 75 \
+               > "${OUT}/log" 2>&1; then
+            echo "ok    it stands still for the upscaler, ${want}"
+        else
+            echo "FAIL  it stands still for the upscaler, ${want}"
+            cat "${OUT}/log"
+            fail=1
+        fi
+        rm -f "${OUT}"/still* "${OUT}"/way_*
+    done
+    CFG='playdemo demo1\n'
+}
+up_still vulkan ${VK}
+on_d3d12 up_still direct3d12
+hl_through vulkan ${VK}
+on_d3d12 hl_through direct3d12
 HLSHOOT="scr_conspeed 9999\nmap hltest2\n${W50}test_gun\nwait\nwait\nwait\nwait\ntest_shoot\n${W50}+left\n${W10}test_shoot\n"
 { hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 202 --hashes "${OUT}/played.hash" \
   && hl_run "${CORE}" open.iso st "${HLSHOOT}" --frames 200 --hashes "${OUT}/ahead.hash" --run-ahead 1 \
@@ -2224,18 +2281,27 @@ h2_moves() {        # <what> <arguments...>
         want="${with}"
         [ "${with}" = vulkan ] && want="vulkan rasteriser"
         [ ${how} = enabled ] && want="${with} compute"
-        h2_told fly "impulse 5" "$@" --frames 64 --near 64 --dump 60,61,62,63 --expect "${want}"
+        export HL_SHOW_JITTER=1
+        h2_told fly "impulse 5" "$@" --frames 69 --near 69 \
+            --dump 60,61,62,63,64,65,66,67,68 --expect "${want}"
         h2_ok $? "particles for the upscaler, ${with}, compute ${how}"
+        unset HL_SHOW_JITTER
+        cp "${OUT}/log" "${OUT}/h2/fly_log"
         # (what the validation layer says to these: see "motion, the picture")
         export HL_SHOW_MOTION=8 HL_SHOW_MOTION_RAW=1
-        h2_told way "impulse 5" "$@" --frames 64 --near 64 --dump 61,63
+        h2_told way "impulse 5" "$@" --frames 69 --near 69 --dump 61,62,63,64,65,66,67,68
         h2_told "bar_${how}" "+left" "$@" --frames 72 --near 2 --dump 50,70
         unset HL_SHOW_MOTION HL_SHOW_MOTION_RAW
-        for f in 61 63; do
-            python3 tools/motion_check.py "${OUT}/h2/fly_000$((f-1)).ppm" \
-                "${OUT}/h2/fly_000${f}.ppm" "${OUT}/h2/way_000${f}.mv" 4 > "${OUT}/log" 2>&1
-            h2_ok $? "particles, where they were, ${with}, compute ${how}, frame ${f}"
+        was="" now="" way=""
+        for f in 61 62 63 64 65 66 67 68; do
+            was="${was:+${was},}${OUT}/h2/fly_000$((f-1)).ppm"
+            now="${now:+${now},}${OUT}/h2/fly_000${f}.ppm"
+            way="${way:+${way},}${OUT}/h2/way_000${f}.mv"
         done
+        # (few, and two pixels large: all of these frames together)
+        python3 tools/motion_check.py "${was}" "${now}" "${way}" 30 0.75 \
+            "${OUT}/h2/fly_log" > "${OUT}/log" 2>&1
+        h2_ok $? "particles, where they were, ${with}, compute ${how}"
         rm -f "${OUT}"/h2/fly_* "${OUT}"/h2/way_*
     done
     for f in 50 70; do

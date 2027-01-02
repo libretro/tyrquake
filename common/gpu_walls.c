@@ -1642,7 +1642,7 @@ GpuMotion_Entity(int id, const float *x, const float *y, const float *z,
 	leap += (float)fabs(was.origin[i] - origin[i]);
     }
     if (was.id != id || motion_frame - was.frame != 1 || leap > ENTITY_LEAP
-	|| num_motions == GPU_MOTIONS)
+	|| num_motions == GPU_MOTIONS_MOST)
 	return;
     if (was.pose.model != now.model)
 	was.pose = now;		/* another in its place */
@@ -1735,12 +1735,12 @@ GpuMotion_Way(float x, float y, float z)
 	for (; way_known[i].frame == motion_frame; i = (i + 1) & 511)
 	    if (way_known[i].x == qx && way_known[i].y == qy && way_known[i].step == step)
 		return way_known[i].motion;
-	if (num_motions == GPU_MOTIONS) {
+	if (num_motions == GPU_MOTIONS_MOST) {
 	    /* One that is about the same */
 	    float least = z > 0.0f ? 1e9f : x * x + y * y;
 	    int best = 0, n;
 
-	    for (n = ways_from; n && n < GPU_MOTIONS; n++) {
+	    for (n = ways_from; n && n < GPU_MOTIONS_MOST; n++) {
 		const float dx = ways[n][0] - x, dy = ways[n][1] - y;
 
 		if (ways_z[n] == z && dx * dx + dy * dy < least) {

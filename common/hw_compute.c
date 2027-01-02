@@ -46,11 +46,11 @@ hw_cs_t *hw_cs;
 #define CS_TEXELS  (CS_SURFS + GPU_WALL_SURFS * 80u)
 #define CS_TEXELS_SIZE (8u << 20)
 #define CS_LAYER   (CS_TEXELS + CS_TEXELS_SIZE)
-#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u + 16u)
+#define CS_ROWS_AT (CS_LAYER + MAXWIDTH * MAXHEIGHT + GPU_MOTIONS * 48u + 32u)
 #define CS_TRIS    (CS_ROWS_AT + GPU_ROWS * 36u)
 #define CS_MODELS  (CS_TRIS + GPU_TRIS * 56u)
 #define CS_OVERS   (CS_MODELS + GPU_MODELS * 96u)
-#define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u - 16u)
+#define CS_MOTIONS (CS_ROWS_AT - GPU_MOTIONS * 48u - 32u)
 #define CS_PIXELS  (CS_OVERS + GPU_OVERS * 2048u)	/* (right after them) */
 #define CS_PIXELS_COUNT ((HW_CS_DATA_SIZE - CS_PIXELS) / 8u)
 
@@ -398,6 +398,16 @@ Cs_EndFrame(void)
 	at[3] = cs_forgot && !cs_view ? CS_VIEW : 0;
     } else
 	GpuMotion_Lost();
+    /* By how much of a pixel what is over the view is moved as well (float
+     * words), and the picture's height (cs_final.inc) */
+    {
+	float *way = (float *)(cs.data + CS_MOTIONS) + GPU_MOTIONS * 12 + 4;
+	const unsigned high = vid.height;
+
+	way[0] = hw_view.valid ? hw_view.jitter[0] : 0.0f;
+	way[1] = hw_view.valid ? hw_view.jitter[1] : 0.0f;
+	memcpy(&way[2], &high, sizeof(high));
+    }
     GpuWalls_End();
 
     memcpy(cs.data + CS_PALETTE, d_8to24table_shifted, 1024);

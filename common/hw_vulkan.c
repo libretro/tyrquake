@@ -30,6 +30,7 @@
 #include "shaders/generated/spv/cs_final_fs.h"
 #include "shaders/generated/spv/cs_depth_fs.h"
 #include "shaders/generated/spv/cs_motion_fs.h"
+#include "shaders/generated/spv/cs_mask_fs.h"
 #include "shaders/generated/spv/hw_vs.h"
 #include "shaders/generated/spv/hw_model_vs.h"
 #include "shaders/generated/spv/hw_particle_vs.h"
@@ -48,6 +49,9 @@
 #include "shaders/generated/spv/hw_motion_fs.h"
 #include "shaders/generated/spv/hw_motion_cut_fs.h"
 #include "shaders/generated/spv/hw_still_fs.h"
+#include "shaders/generated/spv/hw_mask_fs.h"
+#include "shaders/generated/spv/hw_layer_fs.h"
+#include "shaders/generated/spv/hw_mask_turb_fs.h"
 
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
@@ -119,10 +123,10 @@ typedef struct {
 } vk_tex_t;
 
 typedef struct {
-    VkImage         image, mv_image, depth;
-    VkDeviceMemory  mem, mv_mem, depth_mem;
-    VkImageView     view, mv_view, depth_view;
-    VkFramebuffer   fb, mv_fb;
+    VkImage         image, mv_image, mask, layer, depth;
+    VkDeviceMemory  mem, mv_mem, mask_mem, layer_mem, depth_mem;
+    VkImageView     view, mv_view, mask_view, layer_view, depth_view;
+    VkFramebuffer   fb, mv_fb, mask_fb, layer_fb;
     VkCommandBuffer cmd;
     VkFence         fence;    /* signalled when the slot's frame is done */
     qboolean        pending;  /* submitted and not yet seen done */
@@ -131,7 +135,7 @@ typedef struct {
     int             num_extra;
     VkDeviceSize    staging_used, extra_size;
     VkDescriptorSet ubo_set;
-    VkDescriptorSet depth_set;
+    VkDescriptorSet depth_set, layer_set;
     qboolean        depth_new;  /* and the set has not got it yet */
     vk_tex_t        dead_tex[VK_MAX_GARBAGE];
     vk_buffer_t     dead_buf[VK_MAX_VBS];
@@ -154,7 +158,15 @@ static VkDeviceSize     vk_ubo_stride;
 static VkFormat         vk_depth_format;
 
 static VkCommandPool    vk_pool;
-static VkRenderPass     vk_pass, vk_pass_on, vk_mv_pass;   /* _on: goes on with a picture */
+static VkRenderPass     vk_pass, vk_pass_on;   /* _on: goes on with a picture */
+static VkRenderPass     vk_mv_pass, vk_mask_pass, vk_layer_pass;
+static VkPipeline       vk_layer_pipe[2], vk_laid_pipe;    /* 2D and 2D_ADD */
+static VkShaderModule   vk_layer_fs;
+static qboolean         vk_w_up;       /* the targets have an upscaler's */
+/* HW_DRAW_THROUGH: with both faces, with the front ones, and water; HW_STAYS,
+ * which hides them */
+static VkPipeline       vk_mask_pipe[4];
+static VkShaderModule   vk_mask_fs[2];
 static VkDescriptorSetLayout vk_layout_ubo, vk_layout_tex[2];
 static VkPipelineLayout vk_pipe_layout;
 static VkDescriptorPool vk_desc_pool;
@@ -175,8 +187,9 @@ static vk_tex_t         vk_tex[HW_MAX_TEXTURES];
 static vk_buffer_t      vk_vbs[VK_MAX_VBS];
 
 /* The compute renderer's (hw_cs_t) */
-static VkPipeline            vk_cs_pipe[HW_CS_COUNT], vk_cs_final, vk_cs_depth, vk_cs_motion;
-static VkShaderModule        vk_cs_mod[HW_CS_COUNT], vk_cs_vs, vk_cs_fs[3];
+static VkPipeline            vk_cs_pipe[HW_CS_COUNT], vk_cs_final, vk_cs_depth, vk_cs_motion,
+                             vk_cs_mask;
+static VkShaderModule        vk_cs_mod[HW_CS_COUNT], vk_cs_vs, vk_cs_fs[4];
 static VkDescriptorSetLayout vk_cs_set_layout;
 static VkPipelineLayout      vk_cs_layout;
 static VkDescriptorPool      vk_cs_pool;
@@ -730,10 +743,10 @@ static void hwvk_vb_destroy(int vb)
 
 /* One slot's images, views and framebuffers. */
 typedef struct vk_target_set_s {
-    VkImage        image, mv_image, depth;
-    VkDeviceMemory mem, mv_mem, depth_mem;
-    VkImageView    view, mv_view, depth_view;
-    VkFramebuffer  fb, mv_fb;
+    VkImage        image, mv_image, mask, layer, depth;
+    VkDeviceMemory mem, mv_mem, mask_mem, layer_mem, depth_mem;
+    VkImageView    view, mv_view, mask_view, layer_view, depth_view;
+    VkFramebuffer  fb, mv_fb, mask_fb, layer_fb;
 } vk_target_set_t;
 
 /* Targets of a size no longer drawn at.  The frontend may still hold
@@ -751,14 +764,22 @@ static void vk_target_set_destroy(vk_target_set_t *t)
 {
     if (t->fb)         vkf.DestroyFramebuffer(vk_dev, t->fb, NULL);
     if (t->mv_fb)      vkf.DestroyFramebuffer(vk_dev, t->mv_fb, NULL);
+    if (t->mask_fb)    vkf.DestroyFramebuffer(vk_dev, t->mask_fb, NULL);
+    if (t->layer_fb)   vkf.DestroyFramebuffer(vk_dev, t->layer_fb, NULL);
     if (t->view)       vkf.DestroyImageView(vk_dev, t->view, NULL);
     if (t->mv_view)    vkf.DestroyImageView(vk_dev, t->mv_view, NULL);
+    if (t->mask_view)  vkf.DestroyImageView(vk_dev, t->mask_view, NULL);
+    if (t->layer_view) vkf.DestroyImageView(vk_dev, t->layer_view, NULL);
     if (t->depth_view) vkf.DestroyImageView(vk_dev, t->depth_view, NULL);
     if (t->image)      vkf.DestroyImage(vk_dev, t->image, NULL);
     if (t->mv_image)   vkf.DestroyImage(vk_dev, t->mv_image, NULL);
+    if (t->mask)       vkf.DestroyImage(vk_dev, t->mask, NULL);
+    if (t->layer)      vkf.DestroyImage(vk_dev, t->layer, NULL);
     if (t->depth)      vkf.DestroyImage(vk_dev, t->depth, NULL);
     if (t->mem)        vkf.FreeMemory(vk_dev, t->mem, NULL);
     if (t->mv_mem)     vkf.FreeMemory(vk_dev, t->mv_mem, NULL);
+    if (t->mask_mem)   vkf.FreeMemory(vk_dev, t->mask_mem, NULL);
+    if (t->layer_mem)  vkf.FreeMemory(vk_dev, t->layer_mem, NULL);
     if (t->depth_mem)  vkf.FreeMemory(vk_dev, t->depth_mem, NULL);
     memset(t, 0, sizeof(*t));
 }
@@ -769,6 +790,18 @@ static void vk_slot_take_targets(vk_slot_t *s, vk_target_set_t *t)
     t->mem   = s->mem;     t->mv_mem   = s->mv_mem;     t->depth_mem = s->depth_mem;
     t->view  = s->view;    t->mv_view  = s->mv_view;    t->depth_view = s->depth_view;
     t->fb    = s->fb;      t->mv_fb    = s->mv_fb;
+    t->mask  = s->mask;    t->mask_mem = s->mask_mem;
+    t->mask_view = s->mask_view;       t->mask_fb = s->mask_fb;
+    s->mask      = VK_NULL_HANDLE;
+    s->mask_mem  = VK_NULL_HANDLE;
+    s->mask_view = VK_NULL_HANDLE;
+    s->mask_fb   = VK_NULL_HANDLE;
+    t->layer      = s->layer;      t->layer_mem = s->layer_mem;
+    t->layer_view = s->layer_view; t->layer_fb  = s->layer_fb;
+    s->layer      = VK_NULL_HANDLE;
+    s->layer_mem  = VK_NULL_HANDLE;
+    s->layer_view = VK_NULL_HANDLE;
+    s->layer_fb   = VK_NULL_HANDLE;
     s->fb = s->mv_fb = VK_NULL_HANDLE;
     s->view = s->mv_view = s->depth_view = VK_NULL_HANDLE;
     s->image = s->mv_image = s->depth = VK_NULL_HANDLE;
@@ -857,6 +890,17 @@ static qboolean vk_targets_create(int w, int h)
                              VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
                              VK_IMAGE_ASPECT_COLOR_BIT, NULL))
             return false;
+        if (hw_upscale_active
+            && (!vk_image_create(&s->mask, &s->mask_mem, &s->mask_view,
+                                 VK_FORMAT_R8_UNORM, w, h, 1,
+                                 VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                 VK_IMAGE_ASPECT_COLOR_BIT, NULL)
+                || !vk_image_create(&s->layer, &s->layer_mem, &s->layer_view,
+                                    VK_FORMAT_R8G8B8A8_UNORM, w, h, 1,
+                                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                    | VK_IMAGE_USAGE_SAMPLED_BIT,
+                                    VK_IMAGE_ASPECT_COLOR_BIT, NULL)))
+            return false;
         s->retro.image_view   = s->view;
         s->retro.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
 
@@ -877,10 +921,19 @@ static qboolean vk_targets_create(int w, int h)
         fi.pAttachments    = &s->mv_view;
         if (vkf.CreateFramebuffer(vk_dev, &fi, NULL, &s->mv_fb) != VK_SUCCESS)
             return false;
+        fi.renderPass      = vk_mask_pass;
+        fi.pAttachments    = &s->mask_view;
+        if (s->mask && vkf.CreateFramebuffer(vk_dev, &fi, NULL, &s->mask_fb) != VK_SUCCESS)
+            return false;
+        fi.renderPass      = vk_layer_pass;
+        fi.pAttachments    = &s->layer_view;
+        if (s->layer && vkf.CreateFramebuffer(vk_dev, &fi, NULL, &s->layer_fb) != VK_SUCCESS)
+            return false;
         s->depth_new = true;
     }
     vk_w = w;
     vk_h = h;
+    vk_w_up = hw_upscale_active;
     return true;
 }
 
@@ -926,11 +979,13 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             *pw = (int)rq.render_width;
             *ph = (int)rq.render_height;
         }
+        if (hw_upscale_active)
+            hw_jitter_cycle(&rq, *pw, *ph);
     }
     w = *pw;
     h = *ph;
 
-    if (w != vk_w || h != vk_h)
+    if (w != vk_w || h != vk_h || (hw_upscale_active && !vk_w_up))
     {
         /* The old targets are set aside, not destroyed and not waited
          * for: the frontend may still be showing a frame made in them.
@@ -953,6 +1008,9 @@ static qboolean hwvk_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         /* (now, as this slot's last frame is done, and not when it was made) */
         vk_write_sampler_set(s->depth_set, 1, s->depth_view, vk_sampler[0],
                              VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+        if (s->layer)
+            vk_write_sampler_set(s->layer_set, 1, s->layer_view, vk_sampler[0],
+                                 VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         s->depth_new = false;
     }
     /* What was let go between frames retires with this slot. */
@@ -1084,6 +1142,47 @@ static void vk_cs_barrier(VkPipelineStageFlags src, VkAccessFlags src_access,
     vkf.CmdPipelineBarrier(vk_cur->cmd, src, dst, 0, 1, &b, 0, NULL, 0, NULL);
 }
 
+/* What light comes through, over the depth it was drawn against */
+static void vk_mask_record(vk_slot_t *s, const hw_draw_t *draws, unsigned num_draws,
+                           const VkRect2D *view, const VkRect2D *full)
+{
+    int pipe = -1, cur_vb = -2;
+    unsigned i;
+
+    for (i = 0; i < num_draws; i++)
+    {
+        const hw_draw_t *d = &draws[i];
+        const qboolean stays = d->motion == HW_STAYS;
+        const int want = stays ? 3 : d->pipe == HW_PIPE_TURB_BLEND ? 2
+                                   : hw_pipe_desc[d->pipe].cull;
+        const uint32_t dyn = (uint32_t)(d->consts * vk_ubo_stride);
+
+        /* (nothing to hide before there is something) */
+        if (!(stays ? pipe >= 0 : d->flags & HW_DRAW_THROUGH)
+            || d->tex0 < 0 || !vk_tex[d->tex0].used)
+            continue;
+        if (d->vb != HW_VB_STREAM && (d->vb < 0 || !vk_vbs[d->vb].buf))
+            continue;
+        if (pipe < 0 || (pipe == 3) != stays)
+        {
+            vkf.CmdSetScissor(s->cmd, 0, 1, stays ? full : view);
+            if (!stays)
+                vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                          vk_pipe_layout, 1, 1, &s->depth_set, 0, NULL);
+        }
+        if (pipe != want)
+            vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_mask_pipe[want]);
+        pipe = want;
+        vk_bind_vertices(s, d, false, &cur_vb);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, stays ? 1 : 2, 1,
+                                  &vk_tex[d->tex0].set[stays ? 0 : 1], 0, NULL);
+        vkf.CmdDrawIndexed(s->cmd, d->count, d->instances, d->first, 0, 0);
+    }
+}
+
 /* The compute renderer's frame: the view is made in its buffer */
 static void vk_cs_record(vk_slot_t *s)
 {
@@ -1128,6 +1227,46 @@ static void vk_cs_record(vk_slot_t *s)
     }
 }
 
+/* For an upscaler: what is over the view goes into a layer of its own, which
+ * is then laid over it a part of a pixel off, as the view is */
+static void vk_layer_record(vk_slot_t *s, const hw_draw_t *draws, unsigned first,
+                            unsigned num_draws, VkRenderPassBeginInfo rp, const VkViewport *vp,
+                            const VkRect2D *full)
+{
+    VkClearValue none;
+    int pipe = -1, cur_vb = -2;
+    unsigned i;
+
+    memset(&none, 0, sizeof(none));
+    rp.renderPass      = vk_layer_pass;
+    rp.framebuffer     = s->layer_fb;
+    rp.clearValueCount = 1;
+    rp.pClearValues    = &none;
+    vkf.CmdBeginRenderPass(s->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    vkf.CmdSetViewport(s->cmd, 0, 1, vp);
+    vkf.CmdSetScissor(s->cmd, 0, 1, full);
+    vkf.CmdBindIndexBuffer(s->cmd, s->indices.buf, 0, VK_INDEX_TYPE_UINT32);
+    for (i = first; i < num_draws; i++)
+    {
+        const hw_draw_t *d = &draws[i];
+        const int want     = d->pipe == HW_PIPE_2D_ADD;
+        const uint32_t dyn = (uint32_t)(d->consts * vk_ubo_stride);
+
+        if (d->tex0 < 0 || !vk_tex[d->tex0].used)
+            continue;
+        if (pipe != want)
+            vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_layer_pipe[want]);
+        pipe = want;
+        vk_bind_vertices(s, d, false, &cur_vb);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, 1, 1, &vk_tex[d->tex0].set[0], 0, NULL);
+        vkf.CmdDrawIndexed(s->cmd, d->count, d->instances, d->first, 0, 0);
+    }
+    vkf.CmdEndRenderPass(s->cmd);
+}
+
 static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                            unsigned num_verts, unsigned num_indices,
                            unsigned num_consts, const int *scissor)
@@ -1140,7 +1279,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     VkSubmitInfo si;
     unsigned i;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
-    unsigned cur_consts = ~0u;
+    unsigned cur_consts = ~0u, over = num_draws;
     int level;
 
     (void)num_verts;
@@ -1162,14 +1301,12 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     rp.renderArea.extent.height = (uint32_t)vk_h;
     rp.clearValueCount          = 2;
     rp.pClearValues             = clear;
-    vkf.CmdBeginRenderPass(s->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
 
     vp.x = vp.y = 0.0f;
     vp.width    = (float)vk_w;
     vp.height   = (float)vk_h;
     vp.minDepth = 0.0f;
     vp.maxDepth = 1.0f;
-    vkf.CmdSetViewport(s->cmd, 0, 1, &vp);
     full.offset.x = full.offset.y = 0;
     full.extent.width  = (uint32_t)vk_w;
     full.extent.height = (uint32_t)vk_h;
@@ -1179,6 +1316,12 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
                                     ? vk_w - view.offset.x : scissor[2]);
     view.extent.height = (uint32_t)(scissor[3] > vk_h - view.offset.y
                                     ? vk_h - view.offset.y : scissor[3]);
+    if (hw_upscale_active && hw_view.valid && !hw_cs && num_consts < HW_MAX_CONSTS)
+        over = hw_first_over(draws, num_draws);
+    if (over < num_draws)
+        vk_layer_record(s, draws, over, num_draws, rp, &vp, &full);
+    vkf.CmdBeginRenderPass(s->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+    vkf.CmdSetViewport(s->cmd, 0, 1, &vp);
     if (hw_cs)
     {
         vkf.CmdSetScissor(s->cmd, 0, 1, &full);
@@ -1194,7 +1337,7 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (num_draws)
         vkf.CmdBindIndexBuffer(s->cmd, s->indices.buf, 0, VK_INDEX_TYPE_UINT32);
 
-    for (i = 0; i < num_draws; i++)
+    for (i = 0; i < over; i++)
     {
         const hw_draw_t *d = &draws[i];
         int sc = (d->flags & HW_DRAW_SCISSOR) ? 1 : 0;
@@ -1240,6 +1383,19 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         }
         vkf.CmdDrawIndexed(s->cmd, d->count, d->instances, d->first, 0, 0);
     }
+    if (over < num_draws)
+    {
+        /* (the block of the motion pass has the way) */
+        const uint32_t dyn = (uint32_t)(num_consts * vk_ubo_stride);
+
+        vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_laid_pipe);
+        vkf.CmdSetScissor(s->cmd, 0, 1, &full);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, 0, 1, &s->ubo_set, 1, &dyn);
+        vkf.CmdBindDescriptorSets(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
+                                  vk_pipe_layout, 1, 1, &s->layer_set, 0, NULL);
+        vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
+    }
     vkf.CmdEndRenderPass(s->cmd);
 
     /* Motion vectors for the upscaler, from depth and the two views. */
@@ -1263,6 +1419,10 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         mvc.params[1] = hw_view.jitter[1] * 2.0f / (float)vk_h;
         mvc.params[2] = (float)vk_w;
         mvc.params[3] = (float)vk_h;
+        mvc.tone[0]   = hw_view.jitter[0];
+        mvc.tone[1]   = hw_view.jitter[1];
+        mvc.tone[2]   = (float)(vk_w - 1);
+        mvc.tone[3]   = (float)(vk_h - 1);
         memcpy((char *)s->ubo.ptr + (size_t)num_consts * (size_t)vk_ubo_stride,
                &mvc, sizeof(mvc));
 
@@ -1339,6 +1499,21 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         }
         vkf.CmdEndRenderPass(s->cmd);
     }
+    if (hw_upscale_active && hw_view.valid)
+    {
+        rp.renderPass      = vk_mask_pass;
+        rp.framebuffer     = s->mask_fb;
+        rp.clearValueCount = 1;
+        vkf.CmdBeginRenderPass(s->cmd, &rp, VK_SUBPASS_CONTENTS_INLINE);
+        if (hw_cs)
+        {
+            vkf.CmdBindPipeline(s->cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk_cs_mask);
+            vkf.CmdDraw(s->cmd, 3, 1, 0, 0);
+        }
+        else
+            vk_mask_record(s, draws, num_draws, &view, &full);
+        vkf.CmdEndRenderPass(s->cmd);
+    }
 
     vkf.EndCommandBuffer(s->cmd);
 
@@ -1373,6 +1548,10 @@ static void hwvk_frame_end(const hw_draw_t *draws, unsigned num_draws,
         in->depth.state  = (unsigned)VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
         in->depth.width  = (unsigned)vk_w;
         in->depth.height = (unsigned)vk_h;
+        in->transparency_mask        = in->motion_vectors;
+        in->transparency_mask.image  = VK_HANDLE64(s->mask);
+        in->transparency_mask.view   = VK_HANDLE64(s->mask_view);
+        in->transparency_mask.format = (unsigned)VK_FORMAT_R8_UNORM;
         in->jitter_x     = hw_view.jitter[0];
         in->jitter_y     = hw_view.jitter[1];
         in->mv_scale_x   = (float)vk_w;
@@ -1533,12 +1712,15 @@ static VkPipeline vk_pipeline(VkShaderModule vs, VkShaderModule fs,
     if (desc->blend)
     {
         ba.blendEnable         = VK_TRUE;
-        ba.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
+        ba.srcColorBlendFactor = desc->blend == HW_BLEND_LAID ? VK_BLEND_FACTOR_ONE
+                                                              : VK_BLEND_FACTOR_SRC_ALPHA;
         ba.dstColorBlendFactor = desc->blend == 2 ? VK_BLEND_FACTOR_ONE
                                : VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
         ba.colorBlendOp        = VK_BLEND_OP_ADD;
-        ba.srcAlphaBlendFactor = VK_BLEND_FACTOR_ZERO;
-        ba.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE;
+        ba.srcAlphaBlendFactor = desc->blend == HW_BLEND_LAYER ? VK_BLEND_FACTOR_ONE
+                                                               : VK_BLEND_FACTOR_ZERO;
+        ba.dstAlphaBlendFactor = desc->blend == HW_BLEND_LAYER
+                               ? VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA : VK_BLEND_FACTOR_ONE;
         ba.alphaBlendOp        = VK_BLEND_OP_ADD;
     }
     memset(&cb, 0, sizeof(cb));
@@ -1632,7 +1814,13 @@ static qboolean vk_render_passes(void)
     att[0].format               = VK_FORMAT_R16G16_SFLOAT;
     sub.pDepthStencilAttachment = NULL;
     ci.attachmentCount          = 1;
-    return vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_mv_pass) == VK_SUCCESS;
+    if (vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_mv_pass) != VK_SUCCESS)
+        return false;
+    att[0].format               = VK_FORMAT_R8_UNORM;
+    if (vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_mask_pass) != VK_SUCCESS)
+        return false;
+    att[0].format               = VK_FORMAT_R8G8B8A8_UNORM;
+    return vkf.CreateRenderPass(vk_dev, &ci, NULL, &vk_layer_pass) == VK_SUCCESS;
 }
 
 /* The buffers and pipelines of the compute renderer, once there are slots */
@@ -1741,11 +1929,14 @@ static qboolean vk_cs_create(void)
     vk_cs_fs[0] = vk_module(spv_cs_final_fs, spv_cs_final_fs_size);
     vk_cs_fs[1] = vk_module(spv_cs_depth_fs, spv_cs_depth_fs_size);
     vk_cs_fs[2] = vk_module(spv_cs_motion_fs, spv_cs_motion_fs_size);
+    vk_cs_fs[3] = vk_module(spv_cs_mask_fs, spv_cs_mask_fs_size);
     vk_cs_final  = vk_pipeline(vk_cs_vs, vk_cs_fs[0], &final_desc, vk_pass, false, vk_cs_layout);
     vk_cs_depth  = vk_pipeline(vk_cs_vs, vk_cs_fs[1], &depth_desc, vk_pass, false, vk_cs_layout);
     vk_cs_motion = vk_pipeline(vk_cs_vs, vk_cs_fs[2], &final_desc, vk_mv_pass, false,
                                vk_cs_layout);
-    return vk_cs_final && vk_cs_depth && vk_cs_motion;
+    vk_cs_mask   = vk_pipeline(vk_cs_vs, vk_cs_fs[3], &final_desc, vk_mask_pass, false,
+                               vk_cs_layout);
+    return vk_cs_final && vk_cs_depth && vk_cs_motion && vk_cs_mask;
 }
 
 static void vk_cs_destroy(void)
@@ -1764,8 +1955,9 @@ static void vk_cs_destroy(void)
     if (vk_cs_final)      vkf.DestroyPipeline(vk_dev, vk_cs_final, NULL);
     if (vk_cs_depth)      vkf.DestroyPipeline(vk_dev, vk_cs_depth, NULL);
     if (vk_cs_motion)     vkf.DestroyPipeline(vk_dev, vk_cs_motion, NULL);
+    if (vk_cs_mask)       vkf.DestroyPipeline(vk_dev, vk_cs_mask, NULL);
     if (vk_cs_vs)         vkf.DestroyShaderModule(vk_dev, vk_cs_vs, NULL);
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < 4; i++)
     {
         if (vk_cs_fs[i])
             vkf.DestroyShaderModule(vk_dev, vk_cs_fs[i], NULL);
@@ -1774,7 +1966,7 @@ static void vk_cs_destroy(void)
     if (vk_cs_pool)       vkf.DestroyDescriptorPool(vk_dev, vk_cs_pool, NULL);
     if (vk_cs_layout)     vkf.DestroyPipelineLayout(vk_dev, vk_cs_layout, NULL);
     if (vk_cs_set_layout) vkf.DestroyDescriptorSetLayout(vk_dev, vk_cs_set_layout, NULL);
-    vk_cs_final      = vk_cs_depth = vk_cs_motion = VK_NULL_HANDLE;
+    vk_cs_final      = vk_cs_depth = vk_cs_motion = vk_cs_mask = VK_NULL_HANDLE;
     vk_cs_vs         = VK_NULL_HANDLE;
     vk_cs_pool       = VK_NULL_HANDLE;
     vk_cs_layout     = VK_NULL_HANDLE;
@@ -1858,11 +2050,11 @@ static qboolean vk_resources_create(void)
     sizes[0].type            = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
     sizes[0].descriptorCount = VK_MAX_SLOTS;
     sizes[1].type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-    sizes[1].descriptorCount = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS;
+    sizes[1].descriptorCount = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS * 2;
     memset(&dpci, 0, sizeof(dpci));
     dpci.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
     dpci.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-    dpci.maxSets       = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS * 2;
+    dpci.maxSets       = HW_MAX_TEXTURES * VK_TEX_SETS + VK_MAX_SLOTS * 3;
     dpci.poolSizeCount = 2;
     dpci.pPoolSizes    = sizes;
     if (vkf.CreateDescriptorPool(vk_dev, &dpci, NULL, &vk_desc_pool) != VK_SUCCESS)
@@ -1924,6 +2116,8 @@ static qboolean vk_resources_create(void)
     vk_motion_vs[1] = vk_module(spv_hw_motion_model_vs, spv_hw_motion_model_vs_size);
     vk_motion_vs[2] = vk_module(spv_hw_motion_particle_vs, spv_hw_motion_particle_vs_size);
     vk_motion_fs    = vk_module(spv_hw_motion_fs, spv_hw_motion_fs_size);
+    vk_mask_fs[0]   = vk_module(spv_hw_mask_fs, spv_hw_mask_fs_size);
+    vk_mask_fs[1]   = vk_module(spv_hw_mask_turb_fs, spv_hw_mask_turb_fs_size);
     vk_still_fs     = vk_module(spv_hw_still_fs, spv_hw_still_fs_size);
     vk_still_pipe   = vk_pipeline(vk_vs[HW_IN_VERTEX], vk_still_fs, &mv_desc, vk_mv_pass,
                                   true, vk_pipe_layout);
@@ -1932,6 +2126,34 @@ static qboolean vk_resources_create(void)
                                   &motion_desc[HW_IN_VERTEX], vk_mv_pass, true, vk_pipe_layout);
     if (!vk_still_pipe || !vk_cut_pipe)
         return false;
+    vk_layer_fs = vk_module(spv_hw_layer_fs, spv_hw_layer_fs_size);
+    for (i = 0; i < 2; i++)
+    {
+        hw_pipe_desc_t desc = hw_pipe_desc[i ? HW_PIPE_2D_ADD : HW_PIPE_2D];
+
+        if (!i)
+            desc.blend = HW_BLEND_LAYER;
+        vk_layer_pipe[i] = vk_pipeline(vk_vs[desc.input], vk_fs[desc.fs], &desc, vk_layer_pass,
+                                       true, vk_pipe_layout);
+    }
+    {
+        hw_pipe_desc_t desc = mv_desc;
+
+        desc.blend   = HW_BLEND_LAID;
+        vk_laid_pipe = vk_pipeline(vk_mv_vs, vk_layer_fs, &desc, vk_pass, false, vk_pipe_layout);
+    }
+    if (!vk_layer_pipe[0] || !vk_layer_pipe[1] || !vk_laid_pipe)
+        return false;
+    for (i = 0; i < 4; i++)
+    {
+        hw_pipe_desc_t desc = i == 3 ? mv_desc : motion_desc[HW_IN_VERTEX];
+
+        desc.cull       = i == 1 || i == 2;
+        vk_mask_pipe[i] = vk_pipeline(vk_vs[HW_IN_VERTEX], i == 3 ? vk_still_fs : vk_mask_fs[i == 2],
+                                      &desc, vk_mask_pass, true, vk_pipe_layout);
+        if (!vk_mask_pipe[i])
+            return false;
+    }
     for (i = 0; i < HW_IN_COUNT; i++)
     {
         vk_motion_pipe[i] = vk_pipeline(vk_motion_vs[i], vk_motion_fs,
@@ -1991,7 +2213,8 @@ static qboolean vk_resources_create(void)
         if (vkf.AllocateDescriptorSets(vk_dev, &ai, &s->ubo_set) != VK_SUCCESS)
             return false;
         ai.pSetLayouts = &vk_layout_tex[0];
-        if (vkf.AllocateDescriptorSets(vk_dev, &ai, &s->depth_set) != VK_SUCCESS)
+        if (vkf.AllocateDescriptorSets(vk_dev, &ai, &s->depth_set) != VK_SUCCESS
+            || vkf.AllocateDescriptorSets(vk_dev, &ai, &s->layer_set) != VK_SUCCESS)
             return false;
         bi.buffer = s->ubo.buf;
         bi.offset = 0;
@@ -2060,6 +2283,19 @@ static void vk_resources_destroy(void)
     if (vk_still_pipe)
         vkf.DestroyPipeline(vk_dev, vk_still_pipe, NULL);
     if (vk_motion_fs) vkf.DestroyShaderModule(vk_dev, vk_motion_fs, NULL);
+    for (i = 0; i < 4; i++)
+        if (vk_mask_pipe[i])
+            vkf.DestroyPipeline(vk_dev, vk_mask_pipe[i], NULL);
+    for (i = 0; i < 2; i++)
+        if (vk_layer_pipe[i])
+            vkf.DestroyPipeline(vk_dev, vk_layer_pipe[i], NULL);
+    if (vk_laid_pipe)
+        vkf.DestroyPipeline(vk_dev, vk_laid_pipe, NULL);
+    if (vk_layer_fs)
+        vkf.DestroyShaderModule(vk_dev, vk_layer_fs, NULL);
+    for (i = 0; i < 2; i++)
+        if (vk_mask_fs[i])
+            vkf.DestroyShaderModule(vk_dev, vk_mask_fs[i], NULL);
     if (vk_cut_pipe)
         vkf.DestroyPipeline(vk_dev, vk_cut_pipe, NULL);
     if (vk_cut_fs) vkf.DestroyShaderModule(vk_dev, vk_cut_fs, NULL);
@@ -2069,6 +2305,8 @@ static void vk_resources_destroy(void)
     if (vk_pass) vkf.DestroyRenderPass(vk_dev, vk_pass, NULL);
     if (vk_pass_on) vkf.DestroyRenderPass(vk_dev, vk_pass_on, NULL);
     if (vk_mv_pass) vkf.DestroyRenderPass(vk_dev, vk_mv_pass, NULL);
+    if (vk_mask_pass) vkf.DestroyRenderPass(vk_dev, vk_mask_pass, NULL);
+    if (vk_layer_pass) vkf.DestroyRenderPass(vk_dev, vk_layer_pass, NULL);
     for (i = 0; i < HW_SAMPLER_LEVEL(HW_FILTER_COUNT * HW_SHARP); i++)
         if (vk_sampler[i])
             vkf.DestroySampler(vk_dev, vk_sampler[i], NULL);
@@ -2089,7 +2327,12 @@ static void vk_resources_destroy(void)
     memset(vk_motion_vs, 0, sizeof(vk_motion_vs));
     vk_motion_fs  = vk_still_fs = vk_cut_fs = VK_NULL_HANDLE;
     vk_still_pipe = vk_cut_pipe = VK_NULL_HANDLE;
-    vk_pass = vk_pass_on = vk_mv_pass = VK_NULL_HANDLE;
+    memset(vk_mask_pipe, 0, sizeof(vk_mask_pipe));
+    memset(vk_mask_fs, 0, sizeof(vk_mask_fs));
+    vk_pass = vk_pass_on = vk_mv_pass = vk_mask_pass = vk_layer_pass = VK_NULL_HANDLE;
+    memset(vk_layer_pipe, 0, sizeof(vk_layer_pipe));
+    vk_laid_pipe = VK_NULL_HANDLE;
+    vk_layer_fs  = VK_NULL_HANDLE;
     memset(vk_sampler, 0, sizeof(vk_sampler));
     vk_desc_pool = VK_NULL_HANDLE;
     vk_pipe_layout = VK_NULL_HANDLE;

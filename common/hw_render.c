@@ -82,7 +82,7 @@ hw_view_t hw_view;
 qboolean  hw_upscale_active;
 qboolean  hw_gpu_poses, hw_gpu_lights, hw_gpu_particles;
 int       hw_can_grab, hw_level_filter;
-static unsigned hw_jitter_index;
+static unsigned hw_jitter_index, hw_jitter_places = 16;
 static int      hw_rt_w, hw_rt_h;      /* size of the image drawn into */
 
 #define HW_FAR  32768.0f
@@ -206,52 +206,49 @@ static void hw_mat_mul(float *out, const float *a, const float *b)
     memcpy(out, tmp, sizeof(tmp));
 }
 
-/* General 4x4 inverse; false when singular. */
-static qboolean hw_mat_inverse(float *out, const float *m)
+/* A view, without the part of a pixel that it is moved by: where the eye is
+ * and its axes, and what takes those to clip space (hw_setup_view) */
+typedef struct hw_eye_s {
+    float  origin[3], right[3], up[3], ahead[3];
+    double sx, sy, cx, cy, a, b;
+} hw_eye_t;
+static hw_eye_t hw_eye_now, hw_eye_was;
+
+/* From one view's clip space to another's.  From the eye, and not by way of
+ * the world, whose numbers are large: as little as a hundredth of a pixel
+ * that is not so, in every frame, makes a picture that stands still swim. */
+static void hw_from_eye_to_eye(float *out, const hw_eye_t *now, const hw_eye_t *was, double ysign)
 {
-    double inv[16], det;
-    int i;
+    double move[3], view[3];
+    int c, i;
 
-    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15]
-           + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
-    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15]
-           - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
-    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15]
-           + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
-    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14]
-            - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
-    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15]
-           - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
-    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15]
-           + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
-    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15]
-           - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
-    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14]
-            + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
-    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15]
-           + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
-    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15]
-           - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
-    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15]
-            + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
-    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14]
-            - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
-    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11]
-           - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
-    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11]
-           + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
-    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11]
-            - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
-    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10]
-            + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    if (!memcmp(now, was, sizeof(*now)))
+    {
+        memset(out, 0, 16 * sizeof(*out));
+        out[0] = out[5] = out[10] = out[15] = 1.0f;
+        return;
+    }
+    for (i = 0; i < 3; i++)
+        move[i] = (double)now->origin[i] - was->origin[i];
+    for (c = 0; c < 4; c++)
+    {
+        /* what a clip coordinate alone is from the eye, and its share of 1 */
+        const double z   = c == 3;
+        const double one = c == 2 ? 1.0 / now->b : c == 3 ? -now->a / now->b : 0.0;
+        const double x   = ((c == 0) - now->cx * z) / now->sx;
+        const double y   = (now->cy * z - ysign * (c == 1)) / now->sy;
+        double to[3];
 
-    det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
-    if (det == 0.0)
-        return false;
-    det = 1.0 / det;
-    for (i = 0; i < 16; i++)
-        out[i] = (float)(inv[i] * det);
-    return true;
+        for (i = 0; i < 3; i++)
+            to[i] = x * now->right[i] + y * now->up[i] + z * now->ahead[i] + one * move[i];
+        view[0] = to[0] * was->right[0] + to[1] * was->right[1] + to[2] * was->right[2];
+        view[1] = to[0] * was->up[0] + to[1] * was->up[1] + to[2] * was->up[2];
+        view[2] = to[0] * was->ahead[0] + to[1] * was->ahead[1] + to[2] * was->ahead[2];
+        out[c * 4 + 0] = (float)(was->sx * view[0] + was->cx * view[2]);
+        out[c * 4 + 1] = (float)(ysign * (was->cy * view[2] - was->sy * view[1]));
+        out[c * 4 + 2] = (float)(was->a * view[2] + was->b * one);
+        out[c * 4 + 3] = (float)view[2];
+    }
 }
 
 static void hw_tone(float *tone)
@@ -1525,6 +1522,18 @@ static void hw_setup_view(void)
         }
     }
 
+    memset(&hw_eye_now, 0, sizeof(hw_eye_now));
+    VectorCopy(r_origin, hw_eye_now.origin);
+    VectorCopy(vright, hw_eye_now.right);
+    VectorCopy(vup, hw_eye_now.up);
+    VectorCopy(vpn, hw_eye_now.ahead);
+    hw_eye_now.sx = sx;
+    hw_eye_now.sy = sy;
+    hw_eye_now.cx = (xcenter + 0.5) * 2.0 / w - 1.0;
+    hw_eye_now.cy = (ycenter + 0.5) * 2.0 / h - 1.0;
+    hw_eye_now.a  = a;
+    hw_eye_now.b  = b;
+
     hw_view_count++;
     if (GpuMotion_Leapt(hw_prev_origin))
         hw_prev_valid = false;
@@ -2139,7 +2148,7 @@ static void hw_flush_blend(void)
     for (i = 0; i < hw_num_blend; i++)
         hw_add_draw(HW_PIPE_TURB_BLEND, hw_blend[i].vb, hw_blend[i].tex,
                     hw_tex_white, hw_blend[i].consts, hw_blend[i].first,
-                    hw_blend[i].count, HW_DRAW_SCISSOR);
+                    hw_blend[i].count, HW_DRAW_SCISSOR | HW_DRAW_THROUGH);
     hw_num_blend = 0;
     for (i = 0; i < hw_num_glass; i++)
         hw_draw_glass(hw_glass[i]);
@@ -2476,7 +2485,8 @@ static void hw_draw_glass(const entity_t *e)
             hw_near_liquid(poly, s->numedges, r_origin, hw_viewproj, color);
         hw_add_draw(!look ? HW_PIPE_ALIAS : look->rendermode == HL_RENDER_ADD
                     ? HW_PIPE_ADD : HW_PIPE_SHADOW, HW_VB_STREAM, r->tex, hw_tex_white,
-                    hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
+                    hw_consts_world, first, hw_num_indices - first,
+                    HW_DRAW_SCISSOR | (look ? HW_DRAW_THROUGH : 0));
     }
     for (i = 0; i < m->nummodelsurfaces; i++)
         if (HL_SurfDecals(&m->surfaces[m->firstmodelsurface + i]))
@@ -3554,7 +3564,8 @@ void hw_render_alias(const hw_alias_t *a)
         hw_add_posed(a->phong ? HW_PIPE_MODEL_PHONG : HW_PIPE_MODEL, r->tex, mesh, &now, &was, ci, first);
     else
         hw_add_draw(a->mode > ALIAS_HOLEY ? HW_PIPE_OVER : HW_PIPE_ALIAS,
-                    HW_VB_STREAM, r->tex, hw_tex_white, ci, first, n, HW_DRAW_SCISSOR);
+                    HW_VB_STREAM, r->tex, hw_tex_white, ci, first, n,
+                    HW_DRAW_SCISSOR | (a->mode > ALIAS_HOLEY ? HW_DRAW_THROUGH : 0));
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -3732,7 +3743,8 @@ void hw_render_studio(const studiomesh_t *mesh, const entity_t *e)
         hw_draw_motion = hw_motion_by_vertex();
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_OVER : HW_PIPE_ALIAS, HW_VB_STREAM,
                 r->tex, hw_tex_white, hw_consts_world, first, num,
-                HW_DRAW_SCISSOR | (over || (mesh->flags & STUDIO_MASKED) ? HW_DRAW_CUT : 0));
+                HW_DRAW_SCISSOR | (over ? HW_DRAW_CUT | HW_DRAW_THROUGH
+                                   : (mesh->flags & STUDIO_MASKED) ? HW_DRAW_CUT : 0));
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -3780,7 +3792,7 @@ void hw_render_sprite(const float (*corner)[5], mspriteframe_t *frame)
     }
     hw_add_draw(adds ? HW_PIPE_ADD : over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE,
                 HW_VB_STREAM, r->tex, hw_tex_white, hw_consts_world, first, 6,
-                HW_DRAW_SCISSOR | HW_DRAW_CUT);
+                HW_DRAW_SCISSOR | HW_DRAW_CUT | (over ? HW_DRAW_THROUGH : 0));
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -3941,7 +3953,8 @@ static void hw_dispatch_particles(struct particle_s *head)
     if (moves)
         hw_draw_motion = hw_motion_by_vertex();
     hw_add_draw(over ? HW_PIPE_SHADOW : HW_PIPE_SPRITE, HW_VB_STREAM, hw_tex_white, hw_tex_white,
-                hw_consts_world, first, hw_num_indices - first, HW_DRAW_SCISSOR);
+                hw_consts_world, first, hw_num_indices - first,
+                HW_DRAW_SCISSOR | (over ? HW_DRAW_THROUGH : 0));
     hw_draw_motion = HW_NO_MOTION;
 }
 
@@ -4277,10 +4290,27 @@ void hw_sharpness(float bias)
     hw_view.sharp   = (float)pow(2.0, HW_SHARP_BIAS(hw_view.sharper));
 }
 
+unsigned hw_first_over(const hw_draw_t *draws, unsigned num_draws)
+{
+    while (num_draws && (draws[num_draws - 1].pipe == HW_PIPE_2D
+                         || draws[num_draws - 1].pipe == HW_PIPE_2D_ADD))
+        num_draws--;
+    return num_draws;
+}
+
+void hw_jitter_cycle(const struct retro_hw_upscaler_request *rq, int w, int h)
+{
+    const double more = w > 0 && h > 0
+        ? (double)rq->output_width * rq->output_height / ((double)w * h) : 1.0;
+
+    /* (what makers of upscalers ask for: eight for each) */
+    hw_jitter_places = more <= 2.0 ? 16 : more >= 9.0 ? 72 : (unsigned)(8.0 * more + 0.5);
+}
+
 void hw_jitter_next(void)
 {
-    /* Halton (2, 3), a cycle of 16. */
-    unsigned i = (hw_jitter_index++ & 15) + 1, n;
+    /* Halton (2, 3) */
+    unsigned i = hw_jitter_index++ % hw_jitter_places + 1, n;
     float f = 0.5f, x = 0.0f, y = 0.0f;
     for (n = i; n; n >>= 1, f *= 0.5f)
         if (n & 1)
@@ -4357,17 +4387,11 @@ static void hw_end_frame(void)
      * frame ago. */
     if (hw_view.valid)
     {
-        float inv[16];
         hw_view.reset = !hw_prev_valid;
-        if (hw_prev_valid && hw_mat_inverse(inv, hw_viewproj_still))
-            hw_mat_mul(hw_view.reproject, hw_prev_viewproj, inv);
-        else
-        {
-            memset(hw_view.reproject, 0, sizeof(hw_view.reproject));
-            hw_view.reproject[0] = hw_view.reproject[5] = 1.0f;
-            hw_view.reproject[10] = hw_view.reproject[15] = 1.0f;
-            hw_view.reset = true;
-        }
+        hw_from_eye_to_eye(hw_view.reproject, &hw_eye_now,
+                           hw_prev_valid ? &hw_eye_was : &hw_eye_now,
+                           hw_dev->y_up ? -1.0 : 1.0);
+        hw_eye_was = hw_eye_now;
         memcpy(hw_prev_viewproj, hw_viewproj_still, sizeof(hw_viewproj));
         hw_prev_valid = true;
     }

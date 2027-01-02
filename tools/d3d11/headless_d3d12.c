@@ -630,7 +630,7 @@ static void hld_upscale(void)
    static ID3D12Resource *late;
    static D3D12_RESOURCE_STATES late_state;
    const struct retro_hw_upscaler_inputs *in = hld_up_in;
-   ID3D12Resource *mv, *depth;
+   ID3D12Resource *mv, *depth, *mask;
    D3D12_RESOURCE_DESC desc;
    size_t pitch, n;
    unsigned x, y;
@@ -649,16 +649,36 @@ static void hld_upscale(void)
    hld_up_calls++;
    mv    = (ID3D12Resource *)(size_t)in->motion_vectors.image;
    depth = (ID3D12Resource *)(size_t)in->depth.image;
-   if (     !mv || !depth || in->jitter_x < -0.5f || in->jitter_x > 0.5f
+   mask  = (ID3D12Resource *)(size_t)in->transparency_mask.image;
+   if (     !mv || !depth || !mask || in->jitter_x < -0.5f || in->jitter_x > 0.5f
          || in->jitter_y < -0.5f || in->jitter_y > 0.5f
          || in->motion_vectors.width != hld_up_ask || in->motion_vectors.height != hld_up_h
-         || in->depth.width != hld_up_ask || in->depth.height != hld_up_h)
+         || in->depth.width != hld_up_ask || in->depth.height != hld_up_h
+         || in->transparency_mask.width != hld_up_ask || in->transparency_mask.height != hld_up_h)
    {
       hld_error("the upscaler would refuse what it is given");
       return;
    }
+   if (getenv("HL_SHOW_JITTER"))
+      printf("upscaler jitter %d %.4f %.4f\n", hld_frame, in->jitter_x, in->jitter_y);
    hld_in_state(mv, (D3D12_RESOURCE_STATES)in->motion_vectors.state, "the motion vectors");
    hld_in_state(depth, (D3D12_RESOURCE_STATES)in->depth.state, "the depth");
+   hld_in_state(mask, (D3D12_RESOURCE_STATES)in->transparency_mask.state, "the mask");
+   /* HL_SHOW_MASK=1: a byte a pixel, beside the picture */
+   if (getenv("HL_SHOW_MASK") && hld_wanted())
+   {
+      data = hld_read(mask, (D3D12_RESOURCE_STATES)in->transparency_mask.state, &desc, &pitch);
+      sprintf(name, "%.500s_%05d.mask", hld_out, hld_frame);
+      f = data ? fopen(name, "wb") : NULL;
+      for (y = 0; f && y < hld_up_h; y++)
+      {
+         n = fwrite((const char *)data + y * pitch, 1, hld_up_ask, f);
+         (void)n;
+      }
+      if (f)
+         fclose(f);
+      free(data);
+   }
    late       = mv;
    late_state = (D3D12_RESOURCE_STATES)in->motion_vectors.state;
    if (!getenv("HL_SHOW_MOTION_RAW") || !hld_wanted())

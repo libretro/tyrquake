@@ -102,7 +102,8 @@ enum {
 typedef struct hw_pipe_desc_s {
     unsigned char fs;
     unsigned char depth_test, depth_write;
-    unsigned char blend;    /* 1: by its alpha, 2: so much of it added */
+    unsigned char blend;    /* 1: by its alpha, 2: so much of it added,
+                             * or HW_BLEND_LAYER, HW_BLEND_LAID */
     unsigned char cull;      /* front faces go clockwise in the picture */
     unsigned char input;     /* HW_IN_* */
 } hw_pipe_desc_t;
@@ -128,6 +129,12 @@ extern const hw_pipe_desc_t hw_pipe_desc[HW_PIPE_COUNT];
 #define HW_DRAW_GRAB    2u
 /* Its motion is only where tex0 has it hide half of what is behind it */
 #define HW_DRAW_CUT     4u
+/* Blends of the layer that an upscaler's 2D goes into (hw_layer.frag): as 1,
+ * with the alpha kept, and a layer over what is there */
+#define HW_BLEND_LAYER 3
+#define HW_BLEND_LAID  4
+/* Light comes through it, which an upscaler is told (hw_mask.frag) */
+#define HW_DRAW_THROUGH 8u
 
 #define HW_NO_MOTION 0xFFFFu
 #define HW_STAYS     0xFFFEu  /* it is over the view and does not move with it */
@@ -155,6 +162,9 @@ typedef struct hw_draw_s {
      * are, set when motion is. */
     unsigned       was[2];
 } hw_draw_t;
+
+/* From which of the draws on all are over the view: num_draws for none */
+unsigned hw_first_over(const hw_draw_t *draws, unsigned num_draws);
 
 /* Storage the device lends for one frame, write only. */
 typedef struct hw_frame_s {
@@ -277,6 +287,10 @@ extern hw_view_t hw_view;
  * sampler for each of these, HW_SHARP_BIAS(0) is none. */
 #define HW_SHARP 4
 #define HW_SHARP_BIAS(i) ((i) ? -0.5f - 0.5f * (float)(i) : 0.0f)
+/* How many places in a pixel the frames go round: as many for each of those
+ * the upscaler makes of it, however large it makes them */
+struct retro_hw_upscaler_request;
+void hw_jitter_cycle(const struct retro_hw_upscaler_request *rq, int w, int h);
 void hw_sharpness(float bias);
 
 /* The next of the offsets that a view goes through */

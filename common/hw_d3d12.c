@@ -30,6 +30,7 @@
 #include "shaders/generated/dxil/cs_final_fs.h"
 #include "shaders/generated/dxil/cs_depth_fs.h"
 #include "shaders/generated/dxil/cs_motion_fs.h"
+#include "shaders/generated/dxil/cs_mask_fs.h"
 #include "shaders/generated/dxil/hw_vs.h"
 #include "shaders/generated/dxil/hw_model_vs.h"
 #include "shaders/generated/dxil/hw_particle_vs.h"
@@ -48,6 +49,9 @@
 #include "shaders/generated/dxil/hw_motion_fs.h"
 #include "shaders/generated/dxil/hw_motion_cut_fs.h"
 #include "shaders/generated/dxil/hw_still_fs.h"
+#include "shaders/generated/dxil/hw_mask_fs.h"
+#include "shaders/generated/dxil/hw_layer_fs.h"
+#include "shaders/generated/dxil/hw_mask_turb_fs.h"
 
 extern retro_environment_t environ_cb;
 extern retro_log_printf_t  log_cb;
@@ -79,7 +83,7 @@ typedef struct {
 typedef struct {
     ID3D12CommandAllocator    *alloc;
     ID3D12GraphicsCommandList *list;
-    ID3D12Resource *color, *depth, *mv;
+    ID3D12Resource *color, *depth, *mv, *mask, *layer;
     ID3D12Resource *verts, *indices, *consts, *staging;
     void           *verts_ptr, *indices_ptr, *consts_ptr, *staging_ptr;
     ID3D12Resource *extra[D12_MAX_EXTRA];
@@ -108,6 +112,11 @@ static ID3D12PipelineState *d12_pso[HW_PIPE_COUNT], *d12_mv_pso;
 static ID3D12PipelineState *d12_motion_pso[HW_IN_COUNT];   /* entities that moved, by HW_IN_* */
 static ID3D12PipelineState *d12_still_pso;                 /* what is over the view */
 static ID3D12PipelineState *d12_cut_pso;                   /* HW_DRAW_CUT */
+/* HW_DRAW_THROUGH: with both faces, with the front ones, and water; HW_STAYS,
+ * which hides them */
+static ID3D12PipelineState *d12_mask_pso[4];
+static ID3D12PipelineState *d12_layer_pso[2], *d12_laid_pso;   /* 2D and 2D_ADD */
+static qboolean             d12_w_up;      /* the targets have an upscaler's */
 static ID3D12DescriptorHeap *d12_srv_heap, *d12_sampler_heap, *d12_rtv_heap, *d12_dsv_heap;
 static UINT                d12_srv_size, d12_rtv_size, d12_dsv_size, d12_sampler_size;
 static ID3D12Fence        *d12_fence;
@@ -124,7 +133,7 @@ static unsigned            d12_vb_bytes[D12_MAX_VBS];
 /* The compute renderer's (hw_cs_t) */
 static ID3D12RootSignature *d12_cs_rootsig;
 static ID3D12PipelineState *d12_cs_pso[HW_CS_COUNT], *d12_cs_final, *d12_cs_depth,
-                           *d12_cs_motion;
+                           *d12_cs_motion, *d12_cs_mask;
 static ID3D12Resource      *d12_cs_frame, *d12_cs_texels;
 
 #define D12_RELEASE(p) do { if (p) { IUnknown_Release((IUnknown *)(p)); (p) = NULL; } } while (0)
@@ -164,6 +173,7 @@ static D3D12_GPU_DESCRIPTOR_HANDLE d12_gpu(ID3D12DescriptorHeap *h, UINT size, u
 /* What shaders read has its place in one heap: the textures', then the depth
  * of each slot.  None is written to while a frame in flight may read it. */
 #define D12_SRV_DEPTH(slot) (D12_VIEWS + (slot))
+#define D12_SRV_LAYER(slot) (D12_VIEWS + D12_MAX_SLOTS + (slot))
 #define D12_NO_VIEW D12_VIEWS
 static unsigned short d12_free_views[D12_VIEWS];
 static unsigned       d12_num_free_views;
@@ -508,6 +518,8 @@ static void d12_targets_drop(void)
         D12_RELEASE(d12_slots[i].color);
         D12_RELEASE(d12_slots[i].depth);
         D12_RELEASE(d12_slots[i].mv);
+        D12_RELEASE(d12_slots[i].mask);
+        D12_RELEASE(d12_slots[i].layer);
     }
     d12_w = d12_h = 0;
 }
@@ -525,14 +537,14 @@ static void d12_targets_destroy(void)
  * its upscaler: they are kept for a number of frames and then let go. */
 #define D12_RETIRE_FRAMES 16
 static struct {
-    ID3D12Resource *res[D12_MAX_SLOTS * 3];
+    ID3D12Resource *res[D12_MAX_SLOTS * 5];
     int             frames_left;
 } d12_retired[D12_MAX_RETIRED];
 
 static void d12_retired_release(unsigned k)
 {
     unsigned i;
-    for (i = 0; i < D12_MAX_SLOTS * 3; i++)
+    for (i = 0; i < D12_MAX_SLOTS * 5; i++)
         D12_RELEASE(d12_retired[k].res[i]);
     d12_retired[k].frames_left = 0;
 }
@@ -549,12 +561,16 @@ static qboolean d12_targets_retire(void)
         return false;
     for (i = 0; i < D12_MAX_SLOTS; i++)
     {
-        d12_retired[k].res[i * 3 + 0] = d12_slots[i].color;
-        d12_retired[k].res[i * 3 + 1] = d12_slots[i].depth;
-        d12_retired[k].res[i * 3 + 2] = d12_slots[i].mv;
+        d12_retired[k].res[i * 5 + 0] = d12_slots[i].color;
+        d12_retired[k].res[i * 5 + 1] = d12_slots[i].depth;
+        d12_retired[k].res[i * 5 + 2] = d12_slots[i].mv;
+        d12_retired[k].res[i * 5 + 3] = d12_slots[i].mask;
+        d12_retired[k].res[i * 5 + 4] = d12_slots[i].layer;
         d12_slots[i].color = NULL;
         d12_slots[i].depth = NULL;
         d12_slots[i].mv    = NULL;
+        d12_slots[i].mask  = NULL;
+        d12_slots[i].layer = NULL;
     }
     d12_retired[k].frames_left = D12_RETIRE_FRAMES;
     d12_w = d12_h = 0;
@@ -589,6 +605,23 @@ static qboolean d12_targets_create(int w, int h)
         s->mv = d12_texture(w, h, 1, DXGI_FORMAT_R16G16_FLOAT,
                             D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv);
+        if (hw_upscale_active)
+        {
+            cv.Format = DXGI_FORMAT_R8_UNORM;
+            s->mask   = d12_texture(w, h, 1, DXGI_FORMAT_R8_UNORM,
+                                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv);
+            cv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            s->layer  = d12_texture(w, h, 1, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                    D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &cv);
+            if (!s->mask || !s->layer)
+                return false;
+            ID3D12Device_CreateRenderTargetView(d12_dev, s->mask, NULL,
+                    d12_cpu(d12_rtv_heap, d12_rtv_size, i * 4 + 2));
+            ID3D12Device_CreateRenderTargetView(d12_dev, s->layer, NULL,
+                    d12_cpu(d12_rtv_heap, d12_rtv_size, i * 4 + 3));
+        }
         memset(&cv, 0, sizeof(cv));
         cv.Format             = DXGI_FORMAT_D32_FLOAT;
         cv.DepthStencil.Depth = 1.0f;
@@ -598,9 +631,9 @@ static qboolean d12_targets_create(int w, int h)
         if (!s->color || !s->mv || !s->depth)
             return false;
         ID3D12Device_CreateRenderTargetView(d12_dev, s->color, NULL,
-                d12_cpu(d12_rtv_heap, d12_rtv_size, i * 2));
+                d12_cpu(d12_rtv_heap, d12_rtv_size, i * 4));
         ID3D12Device_CreateRenderTargetView(d12_dev, s->mv, NULL,
-                d12_cpu(d12_rtv_heap, d12_rtv_size, i * 2 + 1));
+                d12_cpu(d12_rtv_heap, d12_rtv_size, i * 4 + 1));
         memset(&dv, 0, sizeof(dv));
         dv.Format        = DXGI_FORMAT_D32_FLOAT;
         dv.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D;
@@ -610,6 +643,7 @@ static qboolean d12_targets_create(int w, int h)
     }
     d12_w = w;
     d12_h = h;
+    d12_w_up = hw_upscale_active;
     return true;
 }
 
@@ -653,8 +687,10 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
             *pw = (int)rq.render_width;
             *ph = (int)rq.render_height;
         }
+        if (hw_upscale_active)
+            hw_jitter_cycle(&rq, *pw, *ph);
     }
-    if (*pw != d12_w || *ph != d12_h)
+    if (*pw != d12_w || *ph != d12_h || (hw_upscale_active && !d12_w_up))
     {
         /* The old targets are set aside, not released and not waited
          * for: the frontend may still be showing a frame made in them.
@@ -683,6 +719,12 @@ static qboolean hwd12_frame_begin(int *pw, int *ph, hw_frame_t *frame)
         sv.Texture2D.MipLevels     = 1;
         ID3D12Device_CreateShaderResourceView(d12_dev, s->depth, &sv,
                 d12_cpu(d12_srv_heap, d12_srv_size, D12_SRV_DEPTH(index)));
+        if (s->layer)
+        {
+            sv.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+            ID3D12Device_CreateShaderResourceView(d12_dev, s->layer, &sv,
+                    d12_cpu(d12_srv_heap, d12_srv_size, D12_SRV_LAYER(index)));
+        }
         s->depth_new = false;
     }
     if (   FAILED(ID3D12CommandAllocator_Reset(s->alloc))
@@ -803,6 +845,115 @@ static void d12_cs_record(d12_slot_t *s)
                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
+/* For an upscaler: what light comes through, over the depth it was drawn
+ * against.  The depth's views are bound (the motion pass). */
+static void d12_mask_record(d12_slot_t *s, const hw_draw_t *draws, unsigned num_draws,
+                            unsigned num_verts, const D3D12_RECT *rects)
+{
+    static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ID3D12GraphicsCommandList *l = s->list;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv
+        = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 4 + 2);
+    int pipe = -1, cur_vb = -2;
+    unsigned i;
+
+    d12_transition(s->mask, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(l, 1, &rtv, FALSE, NULL);
+    if (hw_cs)
+    {
+        ID3D12GraphicsCommandList_SetPipelineState(l, d12_cs_mask);
+        ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+        num_draws = 0;
+    }
+    else
+        ID3D12GraphicsCommandList_ClearRenderTargetView(l, rtv, none, 0, NULL);
+    for (i = 0; i < num_draws; i++)
+    {
+        const hw_draw_t *d = &draws[i];
+        const qboolean stays = d->motion == HW_STAYS;
+        const int want = stays ? 3 : d->pipe == HW_PIPE_TURB_BLEND ? 2
+                                   : hw_pipe_desc[d->pipe].cull;
+
+        /* (nothing to hide before there is something) */
+        if (!(stays ? pipe >= 0 : d->flags & HW_DRAW_THROUGH)
+            || d->tex0 < 0 || !d12_tex[d->tex0].used)
+            continue;
+        if (d->vb != HW_VB_STREAM && (d->vb < 0 || !d12_vbs[d->vb]))
+            continue;
+        if (pipe < 0 || (pipe == 3) != stays)
+        {
+            ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[!stays]);
+            if (!stays)
+                ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1,
+                        d12_gpu(d12_srv_heap, d12_srv_size, D12_SRV_DEPTH(d12_cur_index)));
+        }
+        if (pipe != want)
+            ID3D12GraphicsCommandList_SetPipelineState(l, d12_mask_pso[want]);
+        pipe = want;
+        d12_bind_vertices(s, d, num_verts, false, &cur_vb);
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
+                ID3D12Resource_GetGPUVirtualAddress(s->consts)
+                + (UINT64)d->consts * D12_CB_STRIDE);
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, stays ? 1 : 2,
+                d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[d->tex0].view));
+        ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, d->instances, d->first, 0, 0);
+    }
+    d12_transition(s->mask, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
+/* For an upscaler: what is over the view goes into a layer of its own, which
+ * is then laid over it a part of a pixel off, as the view is */
+/* The texture of what is over the view, for both of hw_flat.frag's */
+static void d12_bind_flat(ID3D12GraphicsCommandList *l, int tex)
+{
+    const D3D12_GPU_DESCRIPTOR_HANDLE view = d12_gpu(d12_srv_heap, d12_srv_size, d12_tex[tex].view);
+    const D3D12_GPU_DESCRIPTOR_HANDLE how  = d12_gpu(d12_sampler_heap, d12_sampler_size,
+            (unsigned)HW_SAMPLER(d12_tex[tex].levels, d12_tex[tex].linear));
+
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1, view);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 2, view);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 3, how);
+    ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 4, how);
+}
+
+static void d12_layer_record(d12_slot_t *s, const hw_draw_t *draws, unsigned first,
+                             unsigned num_draws, unsigned num_verts, const D3D12_RECT *full)
+{
+    static const float none[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    ID3D12GraphicsCommandList *l = s->list;
+    const D3D12_CPU_DESCRIPTOR_HANDLE rtv
+        = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 4 + 3);
+    int pipe = -1, cur_vb = -2;
+    unsigned i;
+
+    d12_transition(s->layer, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ID3D12GraphicsCommandList_OMSetRenderTargets(l, 1, &rtv, FALSE, NULL);
+    ID3D12GraphicsCommandList_ClearRenderTargetView(l, rtv, none, 0, NULL);
+    ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, full);
+    for (i = first; i < num_draws; i++)
+    {
+        const hw_draw_t *d = &draws[i];
+        const int want     = d->pipe == HW_PIPE_2D_ADD;
+
+        if (d->tex0 < 0 || !d12_tex[d->tex0].used)
+            continue;
+        if (pipe != want)
+            ID3D12GraphicsCommandList_SetPipelineState(l, d12_layer_pso[want]);
+        pipe = want;
+        d12_bind_vertices(s, d, num_verts, false, &cur_vb);
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
+                ID3D12Resource_GetGPUVirtualAddress(s->consts)
+                + (UINT64)d->consts * D12_CB_STRIDE);
+        d12_bind_flat(l, d->tex0);
+        ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, d->instances, d->first, 0, 0);
+    }
+    d12_transition(s->layer, 0, D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+}
+
 static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                             unsigned num_verts, unsigned num_indices,
                             unsigned num_consts, const int *scissor)
@@ -820,7 +971,7 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     qboolean mv_pass = hw_upscale_active && hw_view.valid && num_consts < HW_MAX_CONSTS;
     unsigned i;
     int cur_pipe = -1, cur_vb = -2, cur_t0 = -1, cur_t1 = -1, cur_sc = -1;
-    unsigned cur_consts = ~0u;
+    unsigned cur_consts = ~0u, over = num_draws;
 
     if (!s)
         return;
@@ -828,8 +979,8 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     if (hw_cs)
         d12_cs_record(s);
 
-    rtv    = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2);
-    mv_rtv = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 2 + 1);
+    rtv    = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 4);
+    mv_rtv = d12_cpu(d12_rtv_heap, d12_rtv_size, d12_cur_index * 4 + 1);
     dsv    = d12_cpu(d12_dsv_heap, d12_dsv_size, d12_cur_index);
 
     d12_transition(s->color, 0, d12_if->required_state, D3D12_RESOURCE_STATE_RENDER_TARGET);
@@ -878,8 +1029,15 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
     ibv.SizeInBytes    = (num_indices ? num_indices : 1) * (UINT)sizeof(unsigned);
     ibv.Format         = DXGI_FORMAT_R32_UINT;
     ID3D12GraphicsCommandList_IASetIndexBuffer(l, &ibv);
+    if (mv_pass && !hw_cs)
+        over = hw_first_over(draws, num_draws);
+    if (over < num_draws)
+    {
+        d12_layer_record(s, draws, over, num_draws, num_verts, &rects[0]);
+        ID3D12GraphicsCommandList_OMSetRenderTargets(l, 1, &rtv, FALSE, &dsv);
+    }
 
-    for (i = 0; i < num_draws; i++)
+    for (i = 0; i < over; i++)
     {
         const hw_draw_t *d = &draws[i];
         int sc = (d->flags & HW_DRAW_SCISSOR) ? 1 : 0;
@@ -941,6 +1099,18 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         }
         ID3D12GraphicsCommandList_DrawIndexedInstanced(l, d->count, d->instances, d->first, 0, 0);
     }
+    if (over < num_draws)
+    {
+        /* (the block of the motion pass has the way) */
+        ID3D12GraphicsCommandList_SetPipelineState(l, d12_laid_pso);
+        ID3D12GraphicsCommandList_RSSetScissorRects(l, 1, &rects[0]);
+        ID3D12GraphicsCommandList_SetGraphicsRootConstantBufferView(l, 0,
+                ID3D12Resource_GetGPUVirtualAddress(s->consts)
+                + (UINT64)num_consts * D12_CB_STRIDE);
+        ID3D12GraphicsCommandList_SetGraphicsRootDescriptorTable(l, 1,
+                d12_gpu(d12_srv_heap, d12_srv_size, D12_SRV_LAYER(d12_cur_index)));
+        ID3D12GraphicsCommandList_DrawInstanced(l, 3, 1, 0, 0);
+    }
 
     d12_transition(s->color, 0, D3D12_RESOURCE_STATE_RENDER_TARGET, d12_if->required_state);
     d12_transition(s->depth, 0, D3D12_RESOURCE_STATE_DEPTH_WRITE,
@@ -965,6 +1135,10 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         mvc.params[0] = hw_view.jitter[0] * 2.0f / (float)d12_w;
         mvc.params[1] = -hw_view.jitter[1] * 2.0f / (float)d12_h;
         mvc.color[0]  = 1.0f;   /* clip space +Y is up */
+        mvc.tone[0]   = hw_view.jitter[0];
+        mvc.tone[1]   = hw_view.jitter[1];
+        mvc.tone[2]   = (float)(d12_w - 1);
+        mvc.tone[3]   = (float)(d12_h - 1);
         memcpy((char *)s->consts_ptr + (size_t)num_consts * D12_CB_STRIDE, &mvc, sizeof(mvc));
 
         d12_transition(s->mv, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -1047,6 +1221,9 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     }
 
+    if (mv_pass)
+        d12_mask_record(s, draws, num_draws, num_verts, rects);
+
     ID3D12GraphicsCommandList_Close(l);
     lists[0] = (ID3D12CommandList *)l;
     ID3D12CommandQueue_ExecuteCommandLists(d12_queue, 1, lists);
@@ -1068,6 +1245,9 @@ static void hwd12_frame_end(const hw_draw_t *draws, unsigned num_draws,
         in->depth.state  = (unsigned)D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         in->depth.width  = (unsigned)d12_w;
         in->depth.height = (unsigned)d12_h;
+        in->transparency_mask        = in->motion_vectors;
+        in->transparency_mask.image  = (uint64_t)(size_t)s->mask;
+        in->transparency_mask.format = (unsigned)DXGI_FORMAT_R8_UNORM;
         in->jitter_x     = hw_view.jitter[0];
         in->jitter_y     = hw_view.jitter[1];
         in->mv_scale_x   = (float)d12_w;
@@ -1125,6 +1305,11 @@ static void d12_resources_destroy(void)
     D12_RELEASE(d12_mv_pso);
     D12_RELEASE(d12_still_pso);
     D12_RELEASE(d12_cut_pso);
+    for (i = 0; i < 4; i++)
+        D12_RELEASE(d12_mask_pso[i]);
+    for (i = 0; i < 2; i++)
+        D12_RELEASE(d12_layer_pso[i]);
+    D12_RELEASE(d12_laid_pso);
     for (i = 0; i < HW_IN_COUNT; i++)
         D12_RELEASE(d12_motion_pso[i]);
     for (i = 0; i < HW_CS_COUNT; i++)
@@ -1132,6 +1317,7 @@ static void d12_resources_destroy(void)
     D12_RELEASE(d12_cs_final);
     D12_RELEASE(d12_cs_depth);
     D12_RELEASE(d12_cs_motion);
+    D12_RELEASE(d12_cs_mask);
     D12_RELEASE(d12_cs_rootsig);
     D12_RELEASE(d12_cs_frame);
     D12_RELEASE(d12_cs_texels);
@@ -1293,11 +1479,15 @@ static ID3D12PipelineState *d12_pipeline(const void *vs, size_t vs_len,
     if (p->blend)
     {
         d.BlendState.RenderTarget[0].BlendEnable    = TRUE;
-        d.BlendState.RenderTarget[0].SrcBlend       = D3D12_BLEND_SRC_ALPHA;
+        d.BlendState.RenderTarget[0].SrcBlend       = p->blend == HW_BLEND_LAID
+                                                       ? D3D12_BLEND_ONE : D3D12_BLEND_SRC_ALPHA;
         d.BlendState.RenderTarget[0].DestBlend      = p->blend == 2 ? D3D12_BLEND_ONE
                                                        : D3D12_BLEND_INV_SRC_ALPHA;
-        d.BlendState.RenderTarget[0].SrcBlendAlpha  = D3D12_BLEND_ZERO;
-        d.BlendState.RenderTarget[0].DestBlendAlpha = D3D12_BLEND_ONE;
+        d.BlendState.RenderTarget[0].SrcBlendAlpha  = p->blend == HW_BLEND_LAYER
+                                                       ? D3D12_BLEND_ONE : D3D12_BLEND_ZERO;
+        d.BlendState.RenderTarget[0].DestBlendAlpha = p->blend == HW_BLEND_LAYER
+                                                       ? D3D12_BLEND_INV_SRC_ALPHA
+                                                       : D3D12_BLEND_ONE;
     }
     d.SampleMask                       = 0xffffffffu;
     d.RasterizerState.FillMode         = D3D12_FILL_MODE_SOLID;
@@ -1361,7 +1551,10 @@ static qboolean d12_cs_create(void)
     d12_cs_motion = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_motion_fs,
                                  sizeof(dxil_cs_motion_fs), &final_desc,
                                  DXGI_FORMAT_R16G16_FLOAT, false, false, d12_cs_rootsig);
-    return d12_cs_final && d12_cs_depth && d12_cs_motion;
+    d12_cs_mask = d12_pipeline(dxil_cs_final_vs, sizeof(dxil_cs_final_vs), dxil_cs_mask_fs,
+                               sizeof(dxil_cs_mask_fs), &final_desc,
+                               DXGI_FORMAT_R8_UNORM, false, false, d12_cs_rootsig);
+    return d12_cs_final && d12_cs_depth && d12_cs_motion && d12_cs_mask;
 }
 
 static qboolean d12_resources_create(void)
@@ -1400,9 +1593,9 @@ static qboolean d12_resources_create(void)
     d12_sampler_size = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
     d12_rtv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
     d12_dsv_size     = ID3D12Device_GetDescriptorHandleIncrementSize(d12_dev, D3D12_DESCRIPTOR_HEAP_TYPE_DSV);
-    d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D12_VIEWS + D12_MAX_SLOTS, true);
+    d12_srv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, D12_VIEWS + D12_MAX_SLOTS * 2, true);
     d12_sampler_heap = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, D12_SAMPLERS, true);
-    d12_rtv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D12_MAX_SLOTS * 2, false);
+    d12_rtv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_RTV, D12_MAX_SLOTS * 4, false);
     d12_dsv_heap     = d12_heap(D3D12_DESCRIPTOR_HEAP_TYPE_DSV, D12_MAX_SLOTS, false);
     if (!d12_srv_heap || !d12_sampler_heap || !d12_rtv_heap || !d12_dsv_heap)
         return false;
@@ -1439,6 +1632,28 @@ static qboolean d12_resources_create(void)
         if (!d12_pso[i])
             return false;
     }
+    for (i = 0; i < 2; i++)
+    {
+        hw_pipe_desc_t desc = hw_pipe_desc[i ? HW_PIPE_2D_ADD : HW_PIPE_2D];
+
+        if (!i)
+            desc.blend = HW_BLEND_LAYER;
+        d12_layer_pso[i] = d12_pipeline(vs[desc.input], vs_len[desc.input], fs[desc.fs],
+                                        fs_len[desc.fs], &desc, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                        true, false, d12_rootsig);
+        if (!d12_layer_pso[i])
+            return false;
+    }
+    {
+        hw_pipe_desc_t desc = mv_desc;
+
+        desc.blend   = HW_BLEND_LAID;
+        d12_laid_pso = d12_pipeline(dxil_hw_mv_vs, sizeof(dxil_hw_mv_vs), dxil_hw_layer_fs,
+                                    sizeof(dxil_hw_layer_fs), &desc, DXGI_FORMAT_R8G8B8A8_UNORM,
+                                    false, true, d12_rootsig);
+        if (!d12_laid_pso)
+            return false;
+    }
     d12_mv_pso = d12_pipeline(dxil_hw_mv_vs, sizeof(dxil_hw_mv_vs), dxil_hw_mv_fs,
                               sizeof(dxil_hw_mv_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, false,
                               false, d12_rootsig);
@@ -1457,6 +1672,20 @@ static qboolean d12_resources_create(void)
     d12_cut_pso   = d12_pipeline(dxil_hw_motion_vs, sizeof(dxil_hw_motion_vs),
             dxil_hw_motion_cut_fs, sizeof(dxil_hw_motion_cut_fs), &motion_desc[0],
             DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
+    for (i = 0; i < 4; i++)
+    {
+        static const void *const mask[4] = { dxil_hw_mask_fs, dxil_hw_mask_fs,
+                                             dxil_hw_mask_turb_fs, dxil_hw_still_fs };
+        static const size_t len[4] = { sizeof(dxil_hw_mask_fs), sizeof(dxil_hw_mask_fs),
+                                       sizeof(dxil_hw_mask_turb_fs), sizeof(dxil_hw_still_fs) };
+        hw_pipe_desc_t desc = i == 3 ? mv_desc : motion_desc[0];
+
+        desc.cull       = i == 1 || i == 2;
+        d12_mask_pso[i] = d12_pipeline(dxil_hw_vs, sizeof(dxil_hw_vs), mask[i], len[i],
+                &desc, DXGI_FORMAT_R8_UNORM, true, false, d12_rootsig);
+        if (!d12_mask_pso[i])
+            return false;
+    }
     d12_still_pso = d12_pipeline(dxil_hw_vs, sizeof(dxil_hw_vs), dxil_hw_still_fs,
             sizeof(dxil_hw_still_fs), &mv_desc, DXGI_FORMAT_R16G16_FLOAT, true, false, d12_rootsig);
     if (!d12_motion_pso[0] || !d12_motion_pso[1] || !d12_motion_pso[2] || !d12_still_pso

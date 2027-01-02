@@ -246,6 +246,7 @@ void GpuWalls_Gone(const void *data, int size);
  * written for cs_motion.frag: 12 floats each, GPU_MOTIONS of them at most.
  * False: there is no last view to tell it by. */
 #define GPU_MOTIONS 256
+#define GPU_MOTIONS_MOST 128	/* in use: a pixel has 7 bits for them */
 /* A model whose shape changes has moved as well: the two poses it stands
  * between (where in it they are), and how far it is from the first.  Comes
  * back as it was in the last view. */

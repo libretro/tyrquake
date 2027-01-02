@@ -119,14 +119,18 @@ void main()
                 uint blue  = min((a >> 16) + (b >> 16), 255u) >> 2;
                 frame[pix] = texel(data[m + 19u] + red * 4096u + green * 64u + blue)
                            | (flags < 0x1000000u ? was & 0xffffff00u
-                              : (was & 0xffff0000u) | ((flags >> 24) << 8));
+                              : (was & 0xffff0000u) | ((flags >> 24) << 8))
+                           | 0x8000u;      /* (light comes through: cs_mask.frag) */
                 continue;
             }
+            uint thr = 0x8000u;
             if ((flags & TINT) != 0u)
                 lc = texel(data[m + 21u] + c * 256u + there);
             else if ((flags & ODD) == 0u || (c & 1u) != 0u)
                 lc = texel(data[m + 21u] + lc * 256u + there);
-            frame[pix] = lc | ((flags >> 24) << 8) | (uint(z) << 16);
+            else
+                thr = 0u;
+            frame[pix] = lc | thr | ((flags >> 24) << 8) | (uint(z) << 16);
             continue;
         }
         if (pc.a.w == 1u) {

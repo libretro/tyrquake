@@ -77,6 +77,9 @@
  * and back.  What the core shows is to be what it would have been.
  * --reset N is the frontend's Restart, before frame N.
  *
+ * HL_SHOW_JITTER=1 with --upscale prints each frame's part of a pixel.
+ * HL_SHOW_MASK=1 with --upscale writes its mask of what light comes through
+ * beside each picture that is dumped (.mask, a byte a pixel), and as it.
  * HL_UPSCALE_RESIZE=N with --upscale asks for another size every N frames.
  * HL_UPSCALE_TOGGLE=N with --upscale switches the stand-in upscaler off
  * and on every N frames, as from the frontend's menu during play, and
@@ -227,7 +230,8 @@ static void up_take_inputs(void)
    if (!in)
       return;
    up_scribble();
-   if (!in->motion_vectors.image || !in->depth.image
+   if (!in->motion_vectors.image || !in->depth.image || !in->transparency_mask.image
+         || in->transparency_mask.width != up_ask || in->transparency_mask.height != up_h
          || in->motion_vectors.width != up_ask || in->depth.height != up_h
          || in->jitter_x < -0.5f || in->jitter_x > 0.5f || in->jitter_y < -0.5f || in->jitter_y > 0.5f)
    {
@@ -237,6 +241,8 @@ static void up_take_inputs(void)
    up_prev = up_cur; up_have_prev = up_have_cur; up_prev_frame = up_cur_frame;
    up_cur  = *in;    up_have_cur  = 1;
    up_cur_frame = frame_no;
+   if (getenv("HL_SHOW_JITTER"))
+      printf("upscaler jitter %d %.4f %.4f\n", frame_no, in->jitter_x, in->jitter_y);
 }
 static struct retro_hw_render_upscaler_interface up_if = { 1, NULL, up_get_request, up_set_inputs };
 static EGLDisplay egl_dpy;
@@ -946,6 +952,8 @@ static void vk_readback(unsigned w, unsigned h)
     * to the upscaler, S grey levels to the pixel around mid grey, x in
     * red and y in green. */
    int show_mv = getenv("HL_SHOW_MOTION") && up_have_cur && up_cur_frame == frame_no;
+   /* HL_SHOW_MASK: they are its mask of what light comes through */
+   int show_mask = getenv("HL_SHOW_MASK") && up_have_cur && up_cur_frame == frame_no;
 
    /* HL_STUCK_SYNC: the frame is neither read nor waited for, and the
     * sync index stands still. */
@@ -955,6 +963,12 @@ static void vk_readback(unsigned w, unsigned h)
       return;
    }
 
+   if (show_mask)
+   {
+      show_mv = 0;
+      image   = (VkImage)(uintptr_t)up_cur.transparency_mask.image;
+      layout  = (VkImageLayout)up_cur.transparency_mask.state;
+   }
    if (show_mv)
    {
       image  = (VkImage)(uintptr_t)up_cur.motion_vectors.image;
@@ -1088,7 +1102,21 @@ static void vk_readback(unsigned w, unsigned h)
          }
          rgb[k * 3 + 2] = 128;
       }
-      for (k = 0; !show_mv && k < n; k++)
+      if (show_mask && should_dump())
+      {
+         char path[1024];
+         FILE *f;
+         snprintf(path, sizeof(path), "%s_%05d.mask", out_prefix, frame_no);
+         f = fopen(path, "wb");
+         if (f)
+         {
+            fwrite(s, 1, n, f);
+            fclose(f);
+         }
+      }
+      for (k = 0; show_mask && k < n; k++)
+         rgb[k * 3] = rgb[k * 3 + 1] = rgb[k * 3 + 2] = s[k];
+      for (k = 0; !show_mv && !show_mask && k < n; k++)
       {
          rgb[k * 3 + 0] = s[k * 4 + (bgr ? 2 : 0)];
          rgb[k * 3 + 1] = s[k * 4 + 1];

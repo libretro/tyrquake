@@ -85,7 +85,8 @@ if [ -n "${RSLC_DIR:-}" ]; then
         dir=${dst}; [ "${dst}" = spirv ] && dir=spv
         echo "rslc: common/shaders/src/cs_* -> generated/${dir}/cs_*.h"
         for s in comp:cs_spans:cs comp:cs_pixels:cs comp:cs_warp:cs comp:cs_models:cs vert:cs_final:vs \
-                 frag:cs_final:fs frag:cs_depth:fs frag:cs_motion:fs; do
+                 frag:cs_final:fs frag:cs_depth:fs frag:cs_motion:fs \
+                 frag:cs_mask:fs; do
             stage=${s%%:*} name=${s#*:}
             name=${name%:*}
             "${RSLC_GEN}" "${dst}" "${stage}" "common/shaders/src/${name}.${stage}" \
@@ -111,6 +112,9 @@ if [ -n "${RSLC_DIR:-}" ]; then
     rslc_shader frag hw_motion fs
     rslc_shader frag hw_motion_cut fs
     rslc_shader frag hw_still fs
+    rslc_shader frag hw_mask fs
+    rslc_shader frag hw_layer fs
+    rslc_shader frag hw_mask_turb fs
     rm -f "${RSLC_GEN}"
 else
     echo "RSLC_DIR not set: shaders for Vulkan and Direct3D left as they are"
